@@ -1,7 +1,7 @@
 # pyheic_struct/heic_types.py
 
 import struct
-from base import Box, FullBox
+from .base import Box, FullBox
 from io import BytesIO
 from typing import List, Optional # <-- 添加 List, Optional 导入
 

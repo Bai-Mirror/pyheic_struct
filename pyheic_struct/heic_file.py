@@ -8,16 +8,16 @@ from io import BytesIO
 from dataclasses import dataclass
 from PIL import Image
 
-from base import Box
-from parser import parse_boxes
-from heic_types import (
+from .base import Box
+from .parser import parse_boxes
+from .heic_types import (
     ItemLocationBox, PrimaryItemBox, ItemInfoBox, ItemPropertiesBox,
     ImageSpatialExtentsBox, ItemReferenceBox, ItemInfoEntryBox,
     _read_int
 )
-from handlers.base_handler import VendorHandler
-from handlers.apple_handler import AppleHandler
-from handlers.samsung_handler import SamsungHandler
+from .handlers.base_handler import VendorHandler
+from .handlers.apple_handler import AppleHandler
+from .handlers.samsung_handler import SamsungHandler
 
 @dataclass
 class Grid:

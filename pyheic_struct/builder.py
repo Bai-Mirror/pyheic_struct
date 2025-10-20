@@ -1,8 +1,8 @@
 # pyheic_struct/builder.py
 
 import struct
-from heic_file import HEICFile
-from heic_types import ItemLocationBox
+from .heic_file import HEICFile
+from .heic_types import ItemLocationBox
 
 class HEICBuilder:
     def __init__(self, heic_file: HEICFile):

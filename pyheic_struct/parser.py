@@ -4,8 +4,8 @@ import struct
 from typing import List, BinaryIO
 from io import BytesIO
 
-from base import Box, FullBox
-from heic_types import (
+from .base import Box, FullBox
+from .heic_types import (
     ItemLocationBox, PrimaryItemBox, ItemInfoBox, ItemPropertiesBox,
     ItemPropertyContainerBox, ItemPropertyAssociationBox, ImageSpatialExtentsBox,
     ItemReferenceBox, ItemInfoEntryBox # <-- 导入新的 'infe' 盒

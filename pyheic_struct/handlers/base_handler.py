@@ -2,7 +2,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from heic_file import HEICFile
+    from ..heic_file import HEICFile
 
 class VendorHandler:
     """
