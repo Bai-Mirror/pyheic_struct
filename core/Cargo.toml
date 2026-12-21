@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+
+[workspace.dependencies]
+motion-core = { path = "crates/motion-core" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+
+# The random-damage tests run far more cases per second this way, and still trap on integer overflow.
+[profile.test]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+[profile.dev]
+opt-level = 1

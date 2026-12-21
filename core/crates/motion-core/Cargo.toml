@@ -1,0 +1,11 @@
+[package]
+name = "motion-core"
+description = "Recognise motion photos and convert between Samsung and iPhone containers without re-encoding"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# Renaming without replacing is not in the standard library, and Android apps may not create hard links.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", default-features = false, features = ["fs", "std"] }
