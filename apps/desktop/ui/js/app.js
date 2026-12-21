@@ -116,6 +116,10 @@
     var n = S.tally.known; if (!n) { return null; }
     return { icon: 'ok', tone: 'success', title: t('其中 ' + photos(n) + '以前转过', photos(n) + ' were converted before'), meta: t('按内容认出来的，用的是原来那份，没有重复存。', 'Recognised by their content. The earlier files are used, nothing was stored twice.'), count: num(n), unit: t('张', '') };
   }
+  function spoiledRow() {
+    var n = S.tally.spoiled; if (!n) { return null; }
+    return { icon: 'warn', tone: 'warning', title: t('有 ' + photos(n) + '以前那份坏了', photos(n) + ' had a damaged earlier file'), meta: t('已经另存了一份好的，坏的没动。点开看是哪几个文件。', 'A good one was made. The damaged ones were left alone; open this to see which.'), count: num(n), unit: t('张', ''), act: 'losses:earlier_spoiled' };
+  }
   function beforeRows() {
     var b = S.tally.before_by;
     return Object.keys(b).map(function (k) {
@@ -232,6 +236,7 @@
     if (m.error === 'denied') { out += banner('warning', t('系统没让照样往“照片”里放', 'Photos did not let Still Moves in'), t('在“系统设置 → 隐私与安全性 → 照片”里打开照样，再点一次。也可以', 'Allow it in System Settings → Privacy & Security → Photos and try again. Or: ') + drag, 'alert'); }
     else if (m.error === 'notes') { out += banner('danger', t('记不了账，先停下了', 'Cannot keep notes, so it stopped'), t('导过哪几张要先记下来，免得存两遍。这台电脑的盘可能满了，腾出一点地方再点一次。', 'What was imported has to be noted first, so that nothing is stored twice. This computer’s disk may be full. Free some space and try again.'), 'alert'); }
     else if (m.refused) { out += banner('danger', t('“照片”没收下 ' + photos(m.refused), 'Photos did not take ' + photos(m.refused)), t('收下的都记着，不会再导一遍。可以再点一次，只导没收下的。也可以', 'What it took is noted and not added again. Try again for the others. Or: ') + drag + ' <span class="rn-caption">' + esc(m.error || '') + '</span>', 'alert'); }
+    if (m.spoiled) { out += banner('danger', t('有 ' + photos(m.spoiled) + '的新文件坏了，没导入', photos(m.spoiled) + ' not imported: the new files are damaged'), t('转好以后内容又变了，可能是盘有问题。原片没动。把原来的文件夹再拖进来转一次，会另存一份好的。', 'Their content changed after they were made; the disk may be failing. The originals are untouched. Drop the original folder again and a good one will be made.'), 'alert'); }
     if (T.unsure) { out += banner('warning', t('有 ' + photos(T.unsure) + '说不准进没进“照片”', photos(T.unsure) + ' may or may not be in Photos'), t('导到一半程序断了。为了不存两遍，没有再导：', 'The program ended in the middle. To avoid storing it twice, it was not added again: ') + '<span class="rn-numeric">' + esc(T.unsure_name || '') + '</span>' + t('。到“照片”里看一眼，没有就自己拖进去。', '. Have a look in Photos, and drag it in if it is missing.')); }
     return out;
   }
@@ -252,7 +257,7 @@
     var bill = h2(t('这一批的账', 'The bill')) + list([
       { icon: 'ok', tone: 'success', title: t('转好', 'Converted'), count: num(T.done), unit: t('张', '') },
       T.failed && { icon: 'bad', tone: 'danger', title: t('没转成', 'Not converted'), meta: kindsText(T.failed_by) + t('。', '.'), count: num(T.failed), unit: t('张', ''), act: 'problems' },
-      knownRow(), twinRow(),
+      knownRow(), spoiledRow(), twinRow(),
       open && { icon: 'clock', title: t('还没转', 'Not tried yet'), meta: t('停下的时候还没轮到，照旧留着。', 'It was not their turn. They are still waiting.'), count: num(open), unit: t('张', '') },
       T.before && { icon: 'warn', tone: 'warning', title: t('查的时候就有问题，没去转', 'Left out from the start'), meta: join(Object.keys(T.before_by).map(function (k) { return problem(k)[0] + ' ' + num(T.before_by[k]) + t(' 个', ''); })) + t('。', '.'), count: num(T.before), unit: t('个', ''), act: 'problems' },
       skippedRow()
@@ -282,9 +287,9 @@
       var more = r.code === 'half' ? (r.detail === 'no movie' ? t('缺 MOV。', 'The MOV is missing. ') : t('缺照片。', 'The photo is missing. ')) : '';
       todo = more + x[2] + (/^(unsupported|other)$/.test(r.code) && r.detail ? ' <span class="rn-caption">' + esc(r.detail) + '</span>' : '');
     } else {
-      var big = r.notes.filter(function (n) { return n.important || !r.keep; }), seen = {};
+      var big = r.notes.filter(function (n) { return n.important || !r.keep || n.code === 'earlier_spoiled'; }), seen = {};
       var kinds = big.map(function (n) { return n.code; }).filter(function (c) { return seen[c] ? false : (seen[c] = true); });
-      kind = kinds.map(function (c) { return tag(r.keep ? 'warning' : '', loss(c)[0]); }).join('');
+      kind = kinds.map(function (c) { return tag(r.keep || c === 'earlier_spoiled' ? 'warning' : '', loss(c)[0]); }).join('');
       todo = kinds.map(function (c) { return loss(c)[1]; }).join(' ') + ' <span class="rn-caption">' + esc(big.map(function (n) { return n.detail; }).join(zh ? '、' : ', ')) + '</span>';
     }
     return '<li data-row="' + r.i + '"><span class="rn-numeric zy-issue__name">' + esc(r.name) + '</span><span class="zy-issue__dir">' + esc(r.folder) + '</span><span class="zy-issue__kind">' + kind + '</span><span class="zy-issue__todo">' + todo + '</span><span class="zy-issue__acts">' + mini('copy:' + r.i, W.copy + t('路径', ' Path'), 'copy') + mini('reveal:' + r.i, W.reveal, 'reveal') + '</span></li>';
@@ -293,18 +298,18 @@
     var T = S.tally, n = {}, order = [];
     var put = function (k, v) { if (!n[k]) { n[k] = 0; order.push(k); } n[k] += v; };
     if (view === 'problems') { [T.failed_by, T.before_by].forEach(function (o) { Object.keys(o).forEach(function (k) { put(k, o[k]); }); }); }
-    else { if (T.keep) { put('keep', T.keep); } if (T.minor) { put('minor', T.minor); } Object.keys(T.keep_by).forEach(function (k) { put(k, T.keep_by[k]); }); }
+    else { if (T.keep) { put('keep', T.keep); } if (T.minor) { put('minor', T.minor); } if (T.spoiled) { put('earlier_spoiled', T.spoiled); } Object.keys(T.keep_by).forEach(function (k) { put(k, T.keep_by[k]); }); }
     var name = function (k) { return view === 'problems' ? problem(k)[0] : k === 'keep' ? t('建议留原片', 'Keep the original') : k === 'minor' ? t('只少了小记录', 'Only small notes') : loss(k)[0]; };
     return order.map(function (k) { return '<li><button type="button" class="rn-chip" data-act="chip:' + k + '" aria-pressed="' + (P.kinds.indexOf(k) >= 0) + '">' + ic('ok') + name(k) + ' ' + num(n[k]) + '</button></li>'; }).join('');
   }
   function listView() {
     var bad = view === 'problems', done = S.stage !== 'review', busy = S.stage === 'working';
-    var title = bad ? t('问题清单', 'Problems') : S.tally.keep ? (done ? t(photos(S.tally.keep) + '丢了一点东西', photos(S.tally.keep) + ' lost something') : t(photos(S.tally.keep) + '会丢一点东西', photos(S.tally.keep) + ' will lose something')) : t('少了什么', 'What is missing');
+    var worn = !bad && P.kinds[0] === 'earlier_spoiled', title = worn ? t('以前那份坏了的', 'Damaged earlier files') : bad ? t('问题清单', 'Problems') : S.tally.keep ? (done ? t(photos(S.tally.keep) + '丢了一点东西', photos(S.tally.keep) + ' lost something') : t(photos(S.tally.keep) + '会丢一点东西', photos(S.tally.keep) + ' will lose something')) : t('少了什么', 'What is missing');
     var head = bad ? [t('文件', 'File'), t('在哪个文件夹', 'Folder'), t('怎么回事', 'What happened'), t('怎么办', 'What to do')] : [t('原片', 'Original'), t('在哪个文件夹', 'Folder'), t('丢了什么', 'What is lost'), t('说明', 'Explanation')];
     var review = S.stage === 'review';
     return '<div class="zy-stage zy-stage--wide"><div class="zy-tools"><div class="zy-tools__head">' + btn('outline', review || busy ? t('回去', 'Back') : t('回到结果', 'Back to the Result'), act('back'), 'left') + '<h1 class="rn-title-compact" tabindex="-1">' + title + '</h1><span class="rn-caption" id="count" role="status"></span></div>' +
       '<div class="zy-tools__bulk">' + btn('outline', W.copy + t('这些路径', ' These Paths'), act('copyall'), 'copy') + (bad && movable() ? btn('outline', t('换个地方再试…', 'Try Another Place…'), act('dest'), 'folder') : '') + (bad ? review ? btn('primary', t('再查一遍', 'Look Again'), act('rescan'), 'retry') : btn('primary', '<span id="retry">' + t('只重试这些', 'Try These Again') + '</span>', act('retry') + ' id="retry-button"', 'retry') : '') + '</div></div>' +
-      (bad ? '' : banner('warning', t('画面和那段视频都原样', 'Picture and clip are unchanged'), t('新文件里放不下下面这几样东西。原片里都还在，写着“建议留原片”的，别删原片。', 'The new files have no place for the things below. They are all still in the originals, so keep those.'))) +
+      (bad || worn ? '' : banner('warning', t('画面和那段视频都原样', 'Picture and clip are unchanged'), t('新文件里放不下下面这几样东西。原片里都还在，写着“建议留原片”的，别删原片。', 'The new files have no place for the things below. They are all still in the originals, so keep those.'))) +
       '<div class="zy-tools"><span class="rn-input-wrap rn-input-wrap--lead zy-tools__search">' + ic('search') + '<input class="rn-input" type="search" id="q" spellcheck="false" autocomplete="off" aria-label="' + t('查文件名或文件夹', 'Find by name or folder') + '" placeholder="' + t('查文件名或文件夹', 'Find by name or folder') + '"></span><ul class="rn-chips" aria-label="' + t('只看这几种', 'Show only') + '" id="chips">' + chips() + '</ul></div>' +
       (bad ? '<p class="rn-caption" id="why"></p>' : '') +
       '<ul class="zy-issues" id="list" aria-label="' + title + '"><li class="zy-issues__head" aria-hidden="true">' + head.map(function (x) { return '<span>' + x + '</span>'; }).join('') + '<span></span></li></ul>' +
@@ -409,7 +414,7 @@
   var frame = '', place = '';
   function draw() {
     if (!S) { return; }
-    if (view !== 'main') { var T = S.tally, any = view === 'problems' ? T.failed + T.before : T.keep + T.minor; if (!any || /^(empty|scanning|resume)$/.test(S.stage)) { view = 'main'; } }
+    if (view !== 'main') { var T = S.tally, any = view === 'problems' ? T.failed + T.before : T.keep + T.minor + T.spoiled; if (!any || /^(empty|scanning|resume)$/.test(S.stage)) { view = 'main'; } }
     var x = html(), bones = x.replace(/(<span data-live="[^"]*">)[^<]*/g, '$1'), here = [!!drag, view, S.stage, S.stop].join();
     if (here === place && bones === frame) {
       var fresh = document.createElement('template'); fresh.innerHTML = x;

@@ -67,6 +67,11 @@ print('results', len(a), len(b), 'identical:', a == b, 'marker:', da[2] == db[2]
 print('left over', [p for p in b if p.endswith('.part')])
 same = {k: v for k, v in end['tally'].items()} == t
 print('same bill:', same)
+if not same:
+    # what the program would tell the user after an interruption, and what it should
+    for k in sorted(t.keys() | end['tally'].keys()):
+        if t.get(k) != end['tally'].get(k):
+            print('  %s: in one go %s, interrupted %s' % (k, t.get(k), end['tally'].get(k)))
 after = digest(at('src'))
 print('originals untouched:', after == before)
 ok = a == b and book and same and after == before and n == kills

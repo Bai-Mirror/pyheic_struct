@@ -351,7 +351,10 @@ fn a_journal_cut_anywhere_still_works() {
     for i in 0..5 {
         p.put(&format!("{i}.heic"), &samsung(i));
     }
-    assert_eq!(run(&p.job()), Stop::Finished);
+    let j = p.job();
+    assert_eq!(run(&j), Stop::Finished);
+    let bill = j.tally();
+    drop(j);
     let want = tree(&p.out());
     let file = p.top.join("state/batch.jsonl");
     let full = fs::read(&file).unwrap();
@@ -365,7 +368,12 @@ fn a_journal_cut_anywhere_still_works() {
         fs::write(&file, t).unwrap();
         let j = Job::open(&p.top.join("state")).unwrap().unwrap();
         assert_eq!(run(&j), Stop::Finished);
-        assert_eq!(j.tally().done, 5);
+        // what this batch had finished before it was killed is not "converted before"; only an original whose
+        // beginning is not on record either cannot be told apart
+        let text = String::from_utf8_lossy(&full[..full[..cut].iter().rposition(|b| *b == b'\n').unwrap() + 1]).into_owned();
+        let noted = |i: usize| text.contains(&format!("\"begin\",\"i\":{i},"));
+        let known = (0..5).filter(|i| !noted(*i)).count() as u64;
+        assert_eq!(j.tally(), Tally { known, ..bill.clone() }, "cut at {cut}");
         assert!(want == tree(&p.out()), "cut at {cut}");
     }
     // the plan itself was never complete: nothing to go on with

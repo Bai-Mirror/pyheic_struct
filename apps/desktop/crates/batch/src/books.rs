@@ -14,23 +14,37 @@ use std::sync::{Condvar, Mutex};
 pub const RESULTS: &str = ".stillmoves-results";
 pub const IMPORTED: &str = ".stillmoves-imported";
 
-/// The content of an original, whatever it is called: SHA-256 of the photo, or of photo and movie.
+fn hex(d: impl AsRef<[u8]>) -> String {
+    d.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// SHA-256 of a file's content.
+pub(crate) fn sum(p: &Path) -> std::io::Result<String> {
+    let mut f = File::open(p)?;
+    let mut buf = vec![0; 1 << 18];
+    let mut h = Sha256::new();
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            return Ok(hex(h.finalize()));
+        }
+        h.update(buf.get(..n).unwrap_or(&[]));
+    }
+}
+
+/// The content of an original, whatever it is called: of the photo, or of photo and movie.
 pub(crate) fn key(files: &[&Path]) -> std::io::Result<String> {
     let mut all = Sha256::new();
-    let mut buf = vec![0; 1 << 18];
     for p in files {
-        let mut one = Sha256::new();
-        let mut f = File::open(p)?;
-        loop {
-            let n = f.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            one.update(buf.get(..n).unwrap_or(&[]));
-        }
-        all.update(one.finalize());
+        all.update(sum(p)?);
     }
-    Ok(all.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(hex(all.finalize()))
+}
+
+/// Are these files, in this order, still what they were when they were written?
+pub(crate) fn intact(files: &[&Path], sums: &[String]) -> bool {
+    let same = |(p, s): (&&Path, &String)| sum(p).is_ok_and(|x| x == *s);
+    files.len() == sums.len() && files.iter().zip(sums).all(same)
 }
 
 fn append(path: &Path, line: &str, durable: bool) -> std::io::Result<()> {
@@ -53,14 +67,18 @@ pub(crate) struct Made {
     pub folder: PathBuf,
     #[serde(with = "names::os")]
     pub stem: std::ffi::OsString,
-    sizes: Vec<u64>,
+    /// Of every file, right after the converter had compared it with the original.
+    pub sums: Vec<String>,
     pub pair: Option<String>,
     pub lost: Vec<Note>,
 }
 
-fn sizes(files: &[PathBuf]) -> Option<Vec<u64>> {
-    let size = |p: &PathBuf| fs::metadata(p).ok().filter(|m| m.is_file()).map(|m| m.len());
-    files.iter().map(size).collect()
+/// What became of an earlier result.
+pub(crate) enum Earlier {
+    None,
+    Good(Made),
+    /// At least one of its files is there with other content. Those files.
+    Spoiled(Vec<PathBuf>),
 }
 
 /// The results in one new folder, by the content of their originals.
@@ -107,25 +125,40 @@ pub(crate) struct Claim<'a> {
 }
 
 impl Claim<'_> {
-    /// The result from before, if its files are still there. `files` names them for a folder and a stem.
-    pub fn found(&self, files: &dyn Fn(&Made) -> Vec<PathBuf>) -> Option<Made> {
-        let m = lock(&self.all.state).0.get(&self.key).cloned()?;
-        (sizes(&files(&m))? == m.sizes).then_some(m)
+    /// The result from before, read again completely: a copy that broke off or a failing disk leaves files of the
+    /// right size with the wrong content. `files` names them for a folder and a stem.
+    pub fn found(&self, files: &dyn Fn(&Made) -> Vec<PathBuf>) -> Earlier {
+        let Some(m) = lock(&self.all.state).0.get(&self.key).cloned() else {
+            return Earlier::None;
+        };
+        let files = files(&m);
+        let there: Vec<bool> = files.iter().map(|f| f.is_file()).collect();
+        let list = files.iter().zip(&m.sums).zip(&there);
+        let spoiled: Vec<PathBuf> = list
+            .filter(|((f, s), there)| **there && !intact(&[f], std::slice::from_ref(s)))
+            .map(|((f, _), _)| f.clone())
+            .collect();
+        if !spoiled.is_empty() {
+            Earlier::Spoiled(spoiled)
+        } else if files.len() == m.sums.len() && there.iter().all(|t| *t) {
+            Earlier::Good(m)
+        } else {
+            Earlier::None
+        }
     }
     pub fn note(
         &self,
-        files: &[PathBuf],
         folder: &Path,
         stem: &std::ffi::OsStr,
+        sums: &[String],
         pair: Option<String>,
         lost: &[Note],
     ) {
-        let Some(sizes) = sizes(files) else { return };
         let m = Made {
             k: self.key.clone(),
             folder: folder.into(),
             stem: stem.into(),
-            sizes,
+            sums: sums.to_vec(),
             pair,
             lost: lost.to_vec(),
         };
@@ -170,20 +203,31 @@ impl Imported {
     /// Also what a new folder remembers itself, in case the program's own book was lost. The other way round, too:
     /// what is learned here goes into the program's book, because the folder may be the next to disappear.
     pub fn learn(&mut self, folder: &Path) {
-        let (done, unsure) = (self.done.clone(), self.unsure.clone());
-        self.read(&folder.join(IMPORTED));
-        for (mark, now, was) in [('+', &self.done, &done), ('?', &self.unsure, &unsure)] {
-            for id in now.difference(was) {
-                let _ = append(&self.book, &format!("{mark}{id}"), false);
+        // Read by itself first. A `-` settles a `?` of this folder only: the same photo may have been cut off on
+        // its way from another folder, and only the program's own book knows that.
+        let mut here = Self::default();
+        here.read(&folder.join(IMPORTED));
+        for (mark, ids) in [('+', &here.done), ('?', &here.unsure)] {
+            for id in ids {
+                let known = match mark {
+                    '+' => self.done.contains(id),
+                    _ => self.knows(id),
+                };
+                if !known {
+                    let _ = append(&self.book, &format!("{mark}{id}"), false);
+                    self.apply(Some(mark), id);
+                }
             }
         }
     }
     fn read(&mut self, path: &Path) {
-        let text = fs::read_to_string(path).unwrap_or_default();
-        for l in text.lines() {
+        // line by line: one that is garbage costs itself and nothing else
+        let text = fs::read(path).unwrap_or_default();
+        for l in text.split(|b| *b == b'\n') {
+            let l = std::str::from_utf8(l).unwrap_or_default();
             let mut c = l.chars();
             let (mark, id) = (c.next(), c.as_str());
-            if id.len() != 36 {
+            if id.len() != 36 || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
                 continue;
             }
             self.apply(mark, id);

@@ -1,5 +1,5 @@
 //! Convert what is pending.
-use crate::books::{self, Results};
+use crate::books::{self, Earlier, Results};
 use crate::dest;
 use crate::disk::{Code, Fault, Stamp, core_fault, fault};
 use crate::job::{Entry, Finished, Job, Note, State, Way};
@@ -268,23 +268,40 @@ impl Run<'_> {
         let claim = self.results.claim(&key);
         let place = |folder: &Path, stem: &OsStr| t.e.results(&self.to.join(folder), stem);
         // the same content has a result already, under whatever name
-        if let Some(m) = claim.found(&|m| place(&m.folder, &m.stem)) {
-            let made = Finished {
-                folder: m.folder,
-                pair: m.pair,
-                known: true,
-                lost: m.lost,
-            };
-            return Ok((m.stem, made));
-        }
-        let (stem, made) = match self.attempt(t, false) {
+        let spoiled = match claim.found(&|m| place(&m.folder, &m.stem)) {
+            Earlier::Good(m) => {
+                let made = Finished {
+                    folder: m.folder,
+                    pair: m.pair,
+                    known: !self.ours(t),
+                    sums: m.sums,
+                    lost: m.lost,
+                };
+                return Ok((m.stem, made));
+            }
+            Earlier::Spoiled(files) => files,
+            Earlier::None => vec![],
+        };
+        let (stem, mut made) = match self.attempt(t, false) {
             Err(None) => self.attempt(t, true).map_err(|e| {
                 e.unwrap_or_else(|| One(Code::DestRefused, "name not accepted".into()))
             }),
             r => r.map_err(|e| e.unwrap_or(One(Code::Other, String::new()))),
         }?;
+        // the converter has just compared these files with the original
         let files = place(&made.folder, &stem);
-        claim.note(&files, &made.folder, &stem, made.pair.clone(), &made.lost);
+        let sums: std::io::Result<Vec<_>> = files.iter().map(|f| books::sum(f)).collect();
+        made.sums = sums.map_err(|e| {
+            let r = self.dest_trouble(fault(&e), e.to_string());
+            r.unwrap_or_else(|()| One(Code::Other, e.to_string()))
+        })?;
+        claim.note(&made.folder, &stem, &made.sums, made.pair.clone(), &made.lost);
+        // The spoiled ones stay where they are; this one has another name. Said once, for this batch.
+        made.lost.extend(spoiled.iter().map(|f| Note {
+            code: SPOILED.into(),
+            detail: f.to_string_lossy().into_owned(),
+            important: false,
+        }));
         Ok((stem, made))
     }
 
@@ -333,6 +350,12 @@ impl Run<'_> {
         }
     }
 
+    /// Begun in this place before the program was killed: then a result that is there is this batch's own, and
+    /// saying "converted before" would be wrong.
+    fn ours(&self, t: &Task) -> bool {
+        t.e.begun.as_ref().is_some_and(|b| b.1 == self.d)
+    }
+
     fn finish(
         &self,
         t: &Task,
@@ -366,8 +389,8 @@ impl Run<'_> {
         let made = Finished {
             folder,
             pair: saved.content_id,
-            // begun by a run that was killed: that one was this batch, too
-            known: saved.outcome == Outcome::AlreadyDone && t.e.begun.is_none(),
+            known: saved.outcome == Outcome::AlreadyDone && !self.ours(t),
+            sums: vec![],
             lost,
         };
         Ok((stem, made))
@@ -397,8 +420,10 @@ impl Run<'_> {
     }
 }
 
-/// The one note that is not from the converter.
+/// Notes that are not from the converter: the date of the original could not be set, and …
 pub const FILE_DATE: &str = "file_date";
+/// … an earlier result of the same original is there, but its content is not what was written.
+pub const SPOILED: &str = "earlier_spoiled";
 
 /// Name of the result, and what is known about it.
 type Finding = (OsString, Finished);

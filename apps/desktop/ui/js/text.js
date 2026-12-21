@@ -75,6 +75,7 @@ function loss(code) {
     movie_tag: [t('视频的标签', 'Clip tags'), t('视频里的一项标签不在新文件里。', 'A tag in the clip is not in the new file.')],
     movie_layout: [t('视频的内部排法', 'Clip layout'), t('只是文件内部的排法，画面和声音都在。', 'Only the inner order of the file. Picture and sound are both there.')],
     hdr_index: [t('HDR 的登记', 'HDR record'), t('原片里 HDR 那一层登记的大小对不上。画面照原样搬了。', 'The recorded size of the HDR layer did not match. The picture was copied as it is.')],
+    earlier_spoiled: [t('以前那份坏了', 'Earlier file is damaged'), t('新文件夹里以前转好的这个文件，内容已经不对了，可能是拷贝中断或盘有问题。没动它，另存了一份好的。确认以后可以自己删掉：', 'This earlier result in the new folder no longer has the right content, perhaps from a broken copy or a failing disk. It was left alone and a good one was made next to it. You can delete it yourself:')],
     file_date: [t('文件日期', 'File date'), t('新文件的日期没能写成原片的日期，拍摄时间还在照片里。', 'The new file’s date could not be set. The time it was taken is still in the photo.')]
   })[code] || [t('其他附加数据', 'Other attached data'), t('新文件里没有这一项，原片里还在。', 'Not in the new file. It is still in the original.')];
 }

@@ -13,7 +13,7 @@ serde.workspace = true
 serde_json.workspace = true
 dunce = "1"
 fs4 = "0.13"
-sha2 = "0.10"
+sha2 = "0.11"
 unicode-normalization = "0.1"
 
 [target.'cfg(unix)'.dependencies]

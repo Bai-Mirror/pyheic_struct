@@ -10,7 +10,7 @@ const here = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const read = f => fs.readFileSync(path.join(here, f), 'utf8');
 const core = ['notice', 'convert', 'mp4'].map(f => read(`../../core/crates/motion-core/src/${f}.rs`)).join('\n');
 // `drop("code", …)`, and the pairs `("code", important)` whose first part is handed to it
-const losses = new Set(['file_date']);
+const losses = new Set(['file_date', 'earlier_spoiled']);
 for (const m of core.matchAll(/\bdrop\(\s*"([a-z_]+)"/g)) losses.add(m[1]);
 for (const m of core.matchAll(/[^\w]\(\s*"([a-z]+(?:_[a-z0-9]+)+)",\s*(?:true|false|!|photo\.)/g)) losses.add(m[1]);
 const disk = read('crates/batch/src/disk.rs');

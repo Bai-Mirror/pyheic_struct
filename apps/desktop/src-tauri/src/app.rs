@@ -52,6 +52,8 @@ pub struct Import {
     pub total: u64,
     /// Photos did not take these.
     pub refused: u64,
+    /// Not handed over, because the files are not what was written.
+    pub spoiled: u64,
     /// `denied`, `notes` (nothing can be written down), or what Photos said.
     pub error: Option<String>,
 }
@@ -646,6 +648,12 @@ impl App {
                 for x in &list {
                     if me.control.stopped() {
                         break;
+                    }
+                    if !x.intact() {
+                        let mut g = lock(&me.import);
+                        g.done += 1;
+                        g.spoiled += 1;
+                        continue;
                     }
                     if job.importing(x).is_err() {
                         error = Some("notes".to_string());

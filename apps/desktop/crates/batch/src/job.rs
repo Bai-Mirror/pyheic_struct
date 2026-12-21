@@ -10,7 +10,8 @@ use crate::scan::{
     Buffers, Counts, Dir, Found, Folders, Look, NO_MOVIE, NO_PHOTO, Progress, Start, forecast,
     go, look,
 };
-use crate::{Control, dest, lock};
+use crate::run::SPOILED;
+use crate::{Control, books, dest, lock};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
@@ -95,6 +96,9 @@ pub struct Entry {
     pub pair: Option<String>,
     /// The result was there from an earlier batch.
     pub known: bool,
+    /// Content of the result's files, movie first.
+    #[serde(default)]
+    pub sums: Vec<String>,
     pub state: State,
     /// Work on it began, and the names were free at that moment. So half a result there is this program's.
     #[serde(skip)]
@@ -116,6 +120,7 @@ impl Entry {
             made: PathBuf::new(),
             pair: None,
             known: false,
+            sums: Vec::new(),
             state: State::Pending,
             begun: None,
         }
@@ -213,6 +218,8 @@ pub(crate) struct Finished {
     pub folder: PathBuf,
     pub pair: Option<String>,
     pub known: bool,
+    #[serde(default)]
+    pub sums: Vec<String>,
     pub lost: Vec<Note>,
 }
 
@@ -249,6 +256,14 @@ pub struct Import {
     pub photo: PathBuf,
     pub movie: PathBuf,
     root: PathBuf,
+    sums: Vec<String>,
+}
+
+impl Import {
+    /// Reads both files completely. Whatever is not what the converter wrote does not go to Photos.
+    pub fn intact(&self) -> bool {
+        books::intact(&[&self.movie, &self.photo], &self.sums)
+    }
 }
 
 struct Journal {
@@ -284,6 +299,8 @@ pub struct Tally {
     pub left: u64,
     /// Done before, and recognised.
     pub known: u64,
+    /// Made again because the earlier result was spoiled.
+    pub spoiled: u64,
     pub to_iphone: u64,
     pub to_samsung: u64,
     pub done_iphone: u64,
@@ -628,6 +645,7 @@ impl Job {
                             photo: p.clone(),
                             movie: m.clone(),
                             root: root.clone(),
+                            sums: e.sums.clone(),
                         })
                     }
                     _ => None,
@@ -880,6 +898,7 @@ impl Inner {
                 e.state = State::Done;
                 (e.stem, e.dest, e.lost) = (n.clone(), d, made.lost.clone());
                 (e.made, e.pair, e.known) = (made.folder.clone(), made.pair.clone(), made.known);
+                e.sums = made.sums.clone();
                 e.begun = None;
             }),
             Line::Fail { i, c, m } => set(&mut self.entries, i, &mut |e| {
@@ -957,7 +976,15 @@ impl Rows<'_> {
             })
         };
         page(self.entries, from, most, row, |r| {
-            let mut words: Vec<&str> = vec![if r.keep { "keep" } else { "minor" }];
+            let mut words = Vec::new();
+            if r.keep {
+                words.push("keep");
+            } else if r.notes.iter().any(|n| n.code != SPOILED) {
+                words.push("minor");
+            }
+            if r.notes.iter().any(|n| n.code == SPOILED) {
+                words.push(SPOILED);
+            }
             // only what matters can be picked by name
             words.extend(r.notes.iter().filter(|n| n.important).map(|n| &*n.code));
             (f.has(&words) && f.finds(&r.name, &r.folder), false)
@@ -1021,6 +1048,7 @@ pub(crate) fn tally(list: &[Entry]) -> Tally {
                 t.done_iphone += iphone;
                 t.done_samsung += 1 - iphone;
                 t.known += u64::from(e.known);
+                t.spoiled += u64::from(e.lost.iter().any(|n| n.code == SPOILED));
             }
             State::Left => {
                 t.left += 1;
@@ -1044,7 +1072,7 @@ pub(crate) fn tally(list: &[Entry]) -> Tally {
             for k in kinds.keys() {
                 *t.keep_by.entry(k.to_string()).or_default() += 1;
             }
-        } else if !e.lost.is_empty() {
+        } else if e.lost.iter().any(|n| n.code != SPOILED) {
             t.minor += 1;
         }
     }
