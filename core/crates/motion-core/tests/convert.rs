@@ -1506,3 +1506,92 @@ fn round2_1_repeated_maker_note_entries_are_compared_by_value() {
         ("movie_tag", true)
     );
 }
+
+/// Counts what is read.
+struct Meter<'a>(&'a [u8], std::cell::Cell<u64>);
+impl Source for Meter<'_> {
+    fn size(&self) -> u64 {
+        self.0.len() as u64
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        self.1.set(self.1.get() + buf.len() as u64);
+        self.0.read_at(offset, buf)
+    }
+}
+
+#[test]
+fn the_forecast_is_the_report_of_the_conversion() {
+    let clip = Clip {
+        id: None,
+        still: None,
+        qt: false,
+        ..Clip::default()
+    };
+    let c = clip.build();
+    let mut singles = vec![
+        example("samsung.heic"),
+        samsung_heic(&Photo::default(), &Clip::default()),
+    ];
+    for exif_data in [None, Some(exif("samsung", None))] {
+        for (name, value) in [
+            ("Image_UTC_Data", &b"garbage"[..]),
+            ("Image_UTC_Data", b"1735689600000"),
+            ("SoundShot_Meta_Info", b"zz"),
+            ("Something_New", b"zz"),
+        ] {
+            let mut d = jpeg(exif_data.as_deref(), None, true);
+            d.extend(b"UNLISTED");
+            d.extend(trailer(&[
+                (1, name, value),
+                (0x0a30, "MotionPhoto_Data", &c),
+            ]));
+            singles.push(d);
+        }
+    }
+    for d in &singles {
+        let real = to_iphone(d, &ToIphone::default()).unwrap().report;
+        assert_eq!(forecast(&d.as_slice(), None).unwrap(), real);
+    }
+    let keys = vec![
+        "com.apple.quicktime.location.ISO6709",
+        "com.apple.quicktime.creationdate",
+        "com.apple.quicktime.model",
+        "com.apple.quicktime.camera.lens_model",
+        "made.up",
+    ];
+    let movie = Clip {
+        keys,
+        ..Clip::default()
+    }
+    .build();
+    for still in [Photo::default().build(), example("apple.HEIC")] {
+        let m = if still.len() > 20_000 {
+            example("apple.MOV")
+        } else {
+            movie.clone()
+        };
+        let real = to_samsung(&still, &m, &ToSamsung::default())
+            .unwrap()
+            .report;
+        assert_eq!(
+            forecast(&still.as_slice(), Some(&m.as_slice())).unwrap(),
+            real
+        );
+    }
+    // what cannot be converted has no forecast either
+    let plain = Photo::default().build();
+    assert_eq!(
+        forecast(&plain.as_slice(), None),
+        Err(Error::NotMotionPhoto)
+    );
+    // neither the clip nor, in a HEIC, the picture is read
+    let d = example("samsung.heic");
+    let m = Meter(&d, 0.into());
+    forecast(&m, None).unwrap();
+    assert!(
+        m.1.get() < d.len() as u64 / 4,
+        "{} of {}",
+        m.1.get(),
+        d.len()
+    );
+}

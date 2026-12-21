@@ -1,0 +1,779 @@
+//! Look through folders. Reads only the two ends of ordinary files, and never writes anything.
+use crate::disk::{Code, Fault, Stamp, common_parent, core_fault, fault, in_cloud};
+use crate::job::{Entry, Note, Src, State, Way};
+use crate::pace::{Gate, Pace};
+use crate::{Control, books, dest, lock};
+use motion_core::{Container, Error, FileSource, Kind, QUICK_HEAD, QUICK_TAIL, Source};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel, sync_channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Files that need nothing, by kind. With the entries they add up to `files`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Counts {
+    /// Every file that was met.
+    pub files: u64,
+    /// Photos without a clip.
+    pub plain: u64,
+    /// Pairs that came from a Samsung phone: already converted before.
+    pub live: u64,
+    /// Motion photos with the same content as another one of these. Converted once.
+    pub twins: u64,
+    /// Their files.
+    pub twin_files: u64,
+    /// Movies that belong to no photo.
+    pub videos: u64,
+    /// Everything that is neither photo nor movie.
+    pub others: u64,
+    /// Links are not followed, so loops cannot happen.
+    pub links: u64,
+    /// Folders the system hides, such as a disk's trash.
+    pub hidden: u64,
+    /// Folders with earlier results of this program.
+    pub ours: u64,
+}
+
+impl Counts {
+    pub(crate) fn add(&mut self, o: &Counts) {
+        self.files += o.files;
+        self.plain += o.plain;
+        self.live += o.live;
+        self.twins += o.twins;
+        self.twin_files += o.twin_files;
+        self.videos += o.videos;
+        self.others += o.others;
+        self.links += o.links;
+        self.hidden += o.hidden;
+        self.ours += o.ours;
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Progress {
+    pub files: u64,
+    pub to_iphone: u64,
+    pub to_samsung: u64,
+    pub plain: u64,
+    pub trouble: u64,
+    pub folder: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dir {
+    pub path: PathBuf,
+    /// The same place below the new folder.
+    pub rel: PathBuf,
+}
+
+/// Result of a scan: everything that can be converted or needs attention, in a fixed order.
+#[derive(Debug, Clone, Default)]
+pub struct Found {
+    pub roots: Vec<PathBuf>,
+    /// The folder all roots have in common, if there is a sensible one.
+    pub base: Option<PathBuf>,
+    pub counts: Counts,
+    pub took: Duration,
+    pub(crate) dirs: Vec<Dir>,
+    pub(crate) entries: Vec<Entry>,
+}
+
+#[derive(Debug)]
+pub enum ScanEnd {
+    Done(Box<Found>),
+    Stopped,
+}
+
+/// What one file is.
+#[derive(Debug, Clone)]
+pub(crate) enum Look {
+    Other,
+    Plain,
+    Video,
+    Clip { jpeg: bool, lost: Vec<Note> },
+    Still { jpeg: bool, id: String, samsung: bool },
+    Movie { id: String },
+    Bad(Code, String),
+}
+
+pub(crate) fn error_code(e: &Error) -> Code {
+    match e {
+        Error::Truncated | Error::Damaged(_) | Error::UnknownFormat => Code::Broken,
+        Error::VideoMissing => Code::NoClip,
+        Error::PairMismatch | Error::PairIdMissing => Code::Half,
+        Error::Unsupported(_) | Error::TooLarge | Error::AlreadyMotionPhoto => Code::Unsupported,
+        Error::Io(_) => core_fault(e).map_or(Code::Other, fault_code),
+        _ => Code::Other,
+    }
+}
+
+/// A fault while reading an original.
+pub(crate) fn fault_code(f: Fault) -> Code {
+    match f {
+        Fault::Denied => Code::Denied,
+        Fault::Missing => Code::Missing,
+        Fault::TooLong => Code::TooLong,
+        Fault::Busy => Code::Busy,
+        _ => Code::Other,
+    }
+}
+
+/// Reusable buffers for one worker.
+#[derive(Default)]
+pub(crate) struct Buffers {
+    head: Vec<u8>,
+    tail: Vec<u8>,
+}
+
+fn fill(f: &mut File, buf: &mut Vec<u8>, at: u64, n: usize) -> std::io::Result<()> {
+    buf.resize(n, 0);
+    f.seek(SeekFrom::Start(at))?;
+    f.read_exact(buf)
+}
+
+/// Also returns how many bytes were read, roughly, and the file's size and date.
+pub(crate) fn look(path: &Path, b: &mut Buffers) -> (Look, Stamp, u64) {
+    let bad = |e: std::io::Error| Look::Bad(fault_code(fault(&e)), e.to_string());
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) => return (bad(e), Stamp::default(), 0),
+    };
+    let stamp = Stamp::of(&meta);
+    if !meta.is_file() {
+        return (Look::Other, stamp, 0);
+    }
+    if in_cloud(&meta) {
+        // judged by its name, because reading it would download it
+        let look = if photo_name(path) || is_mov(path) {
+            Look::Bad(Code::Cloud, String::new())
+        } else {
+            Look::Other
+        };
+        return (look, stamp, 0);
+    }
+    let r = (|| -> std::io::Result<(Look, u64)> {
+        let mut f = File::open(path)?;
+        let total = stamp.0;
+        fill(&mut f, &mut b.head, 0, total.min(4096) as usize)?;
+        let jpeg = b.head.starts_with(&[0xff, 0xd8, 0xff]);
+        if !jpeg && b.head.get(4..8) != Some(b"ftyp") {
+            // a copy that never got its content; other pictures with a wrong ending are not our business
+            let hollow = b.head.iter().take(64).all(|x| *x == 0);
+            let look = if hollow && photo_name(path) {
+                Look::Bad(Code::Broken, "empty".into())
+            } else {
+                Look::Other
+            };
+            return Ok((look, 4096));
+        }
+        fill(&mut f, &mut b.head, 0, total.min(QUICK_HEAD as u64) as usize)?;
+        let n = total.min(QUICK_TAIL as u64);
+        fill(&mut f, &mut b.tail, total - n, n as usize)?;
+        let used = (QUICK_HEAD + QUICK_TAIL) as u64;
+        let q = motion_core::inspect_quick(&b.head, &b.tail, total);
+        let look = match q.kind {
+            Some(Kind::SamsungHeic | Kind::SamsungJpeg) => ready(path, jpeg),
+            Some(Kind::Ordinary) if jpeg => Look::Plain,
+            _ => closer(path),
+        };
+        Ok((look, used))
+    })();
+    match r {
+        Ok((l, n)) => (l, stamp, n),
+        // shorter than a moment ago
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+            (Look::Bad(Code::Changed, String::new()), stamp, 0)
+        }
+        Err(e) => (bad(e), stamp, 0),
+    }
+}
+
+/// The two ends were not enough: read the file's structure, on demand.
+fn closer(path: &Path) -> Look {
+    let fail = |e: Error| Look::Bad(error_code(&e), e.to_string());
+    let i = match motion_core::inspect_file(path) {
+        Ok(i) => i,
+        Err(e) => return fail(e),
+    };
+    let jpeg = i.container == Container::Jpeg;
+    match i.container {
+        Container::Movie => {
+            return match motion_core::inspect_video_file(path) {
+                Ok(v) => v.content_id.map_or(Look::Video, |id| Look::Movie {
+                    id: id.to_ascii_uppercase(),
+                }),
+                // Not every movie has to be understood, only halves of a Live Photo. What cannot be read is
+                // reported if it has the ending of such a half; this program ignores all other movies.
+                Err(e @ (Error::Truncated | Error::Damaged(_) | Error::Io(_))) if is_mov(path) => {
+                    fail(e)
+                }
+                Err(_) => Look::Video,
+            };
+        }
+        Container::Heic | Container::Jpeg => {}
+        _ => return Look::Other,
+    }
+    let samsung = i.make.is_some_and(|m| m.trim().eq_ignore_ascii_case("samsung"));
+    // Samsung's trailer makes it Samsung's, even if the photo does not say who made it
+    let other = matches!(i.kind, Kind::AndroidHeic | Kind::AndroidJpeg) && !samsung;
+    match (i.issue, i.kind) {
+        _ if other => Look::Bad(Code::Coming, String::new()),
+        (Some(e), _) => fail(e),
+        (None, k) if k.has_clip() => ready(path, jpeg),
+        (None, _) => match i.content_id {
+            Some(id) => Look::Still {
+                jpeg,
+                id: id.to_ascii_uppercase(),
+                samsung,
+            },
+            None => Look::Plain,
+        },
+    }
+}
+
+fn ready(path: &Path, jpeg: bool) -> Look {
+    match forecast(path, None) {
+        Ok(lost) => Look::Clip { jpeg, lost },
+        Err((code, detail)) => Look::Bad(code, detail),
+    }
+}
+
+/// What the converter would leave out, from the converter itself.
+pub(crate) fn forecast(photo: &Path, movie: Option<&Path>) -> Result<Vec<Note>, (Code, String)> {
+    let r = || {
+        let photo = FileSource::open(photo)?;
+        let movie = movie.map(FileSource::open).transpose()?;
+        motion_core::forecast(&photo, movie.as_ref().map(|m| m as &dyn Source))
+    };
+    match r() {
+        Ok(r) => Ok(r.dropped.into_iter().map(Note::from).collect()),
+        Err(e) => Err((error_code(&e), e.to_string())),
+    }
+}
+
+fn photo_name(p: &Path) -> bool {
+    let ext = p.extension().unwrap_or_default().to_ascii_lowercase();
+    ["heic", "heif", "jpg", "jpeg"].iter().any(|e| ext == *e)
+}
+
+fn is_mov(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mov"))
+}
+
+/// Where to look, and where that is below the new folder.
+pub(crate) struct Start {
+    pub path: PathBuf,
+    pub rel: PathBuf,
+    /// A single file in `path`.
+    pub file: Option<OsString>,
+}
+
+type Opener<'a> = dyn FnMut(&Path, &Path) -> (u32, Arc<PathBuf>) + 'a;
+type Job = (u32, Arc<PathBuf>, OsString);
+enum Said {
+    Dir(PathBuf, PathBuf),
+    /// A folder that could not be read, or is left alone on purpose: number of the folder above, and its name.
+    Shut(u32, OsString, Code, String),
+    Link,
+    Hidden,
+    Ours,
+    File(u32, OsString, Look, Stamp),
+}
+
+fn skip(name: &OsStr) -> bool {
+    let n = name.to_string_lossy();
+    n.starts_with('.')
+        || n.eq_ignore_ascii_case("$RECYCLE.BIN")
+        || n.eq_ignore_ascii_case("System Volume Information")
+}
+
+fn library(p: &Path) -> bool {
+    p.extension().is_some_and(|e| {
+        ["photoslibrary", "aplibrary", "migratedphotolibrary"]
+            .iter()
+            .any(|x| e.eq_ignore_ascii_case(x))
+    })
+}
+
+fn split(p: &Path) -> (PathBuf, PathBuf) {
+    (
+        p.parent().unwrap_or(p).into(),
+        p.file_name().unwrap_or_default().into(),
+    )
+}
+
+/// Look through everything in `roots`. `told` is called a few times per second.
+pub fn scan(roots: &[PathBuf], control: &Control, told: &mut dyn FnMut(&Progress)) -> ScanEnd {
+    let began = Instant::now();
+    // a link is followed if the user chose it, and only then
+    let mut list: Vec<PathBuf> = roots
+        .iter()
+        .map(|r| dunce::canonicalize(r).unwrap_or_else(|_| r.clone()))
+        .collect();
+    list.sort();
+    list.dedup();
+    let all = list.clone();
+    list.retain(|r| !all.iter().any(|o| o != r && r.starts_with(o)));
+
+    let folder = |r: &PathBuf| if r.is_dir() { r.clone() } else { split(r).0 };
+    let folders: Vec<PathBuf> = list.iter().map(folder).collect();
+    let base = common_parent(&folders);
+    let starts = list.iter().zip(&folders).map(|(r, f)| {
+        let rel = match &base {
+            Some(b) => f.strip_prefix(b).unwrap_or(Path::new("")).to_path_buf(),
+            // different disks: each folder keeps its name
+            None => f.file_name().map(PathBuf::from).unwrap_or_default(),
+        };
+        Start {
+            path: f.clone(),
+            rel,
+            file: (r != f).then(|| split(r).1.into_os_string()),
+        }
+    });
+    let Some((dirs, entries, counts)) = go(starts.collect(), control, told) else {
+        return ScanEnd::Stopped;
+    };
+    ScanEnd::Done(Box::new(Found {
+        roots: list,
+        base,
+        counts,
+        took: began.elapsed(),
+        dirs,
+        entries,
+    }))
+}
+
+/// Folders and files, in order, handed out one at a time.
+fn walk(starts: Vec<Start>, control: &Control, say: &dyn Fn(Said), work: &dyn Fn(Job) -> bool) {
+    let mut dirs = 0u32;
+    let mut open = |path: &Path, rel: &Path| {
+        say(Said::Dir(path.into(), rel.into()));
+        dirs += 1;
+        (dirs - 1, Arc::new(path.to_path_buf()))
+    };
+    let shut = |open: &mut Opener<'_>, path: &Path, rel: &Path, code, detail| {
+        let (above, name) = split(path);
+        let (n, _) = open(&above, rel.parent().unwrap_or(Path::new("")));
+        say(Said::Shut(n, name.into_os_string(), code, detail));
+    };
+    let mut todo: Vec<(PathBuf, PathBuf)> = Vec::new();
+    // files from one folder share its number
+    let mut single: HashMap<PathBuf, (u32, Arc<PathBuf>)> = HashMap::new();
+    for s in starts {
+        match s.file {
+            Some(name) => {
+                let (n, dir) = single
+                    .entry(s.path.clone())
+                    .or_insert_with(|| open(&s.path, &s.rel))
+                    .clone();
+                if !work((n, dir, name)) {
+                    return;
+                }
+            }
+            None => todo.push((s.path, s.rel)),
+        }
+    }
+    todo.reverse();
+    while let Some((path, rel)) = todo.pop() {
+        if control.stopped() {
+            return;
+        }
+        if library(&path) {
+            shut(&mut open, &path, &rel, Code::Library, String::new());
+            continue;
+        }
+        let list = fs::read_dir(&path).and_then(|d| d.collect::<std::io::Result<Vec<_>>>());
+        let mut list = match list {
+            Ok(l) => l,
+            Err(e) => {
+                let code = fault_code(fault(&e));
+                shut(&mut open, &path, &rel, code, e.to_string());
+                continue;
+            }
+        };
+        list.sort_by_key(|e| e.file_name());
+        let (n, dir) = open(&path, &rel);
+        let mut below = Vec::new();
+        for e in list {
+            let name = e.file_name();
+            match e.file_type() {
+                Ok(t) if t.is_symlink() => say(Said::Link),
+                Ok(t) if t.is_dir() => {
+                    let p = path.join(&name);
+                    if skip(&name) {
+                        say(Said::Hidden);
+                    } else if dest::is_marked(&p) {
+                        say(Said::Ours);
+                    } else {
+                        below.push((p, rel.join(&name)));
+                    }
+                }
+                // pipes and devices are never opened; `look` checks again
+                _ => {
+                    if !work((n, dir.clone(), name)) {
+                        return;
+                    }
+                }
+            }
+        }
+        todo.extend(below.into_iter().rev());
+    }
+}
+
+type Parts = (Vec<Dir>, Vec<Entry>, Counts);
+
+/// `None` if stopped.
+pub(crate) fn go(
+    starts: Vec<Start>,
+    control: &Control,
+    told: &mut dyn FnMut(&Progress),
+) -> Option<Parts> {
+    let (say, said) = channel();
+    let (give, take) = sync_channel::<Job>(256);
+    let take = Mutex::new(take);
+    let (gate, bytes) = (Gate::new(1), AtomicU64::new(0));
+    let mut c = Collect::default();
+    std::thread::scope(|s| {
+        let walker = say.clone();
+        s.spawn(move || {
+            walk(starts, control, &|m| drop(walker.send(m)), &|j| {
+                !control.stopped() && give.send(j).is_ok()
+            });
+        });
+        for _ in 0..Pace::most() {
+            let (say, take, gate, bytes) = (say.clone(), &take, &gate, &bytes);
+            s.spawn(move || {
+                let mut b = Buffers::default();
+                while let Some(_pass) = gate.enter() {
+                    let Ok((n, dir, name)) = lock(take).recv() else {
+                        return;
+                    };
+                    // after a stop: empty the queue, so that the walker can end
+                    if control.stopped() {
+                        continue;
+                    }
+                    let (l, stamp, used) = look(&dir.join(&name), &mut b);
+                    // small files cost time, too
+                    bytes.fetch_add(used + 100_000, Ordering::Relaxed);
+                    let _ = say.send(Said::File(n, name, l, stamp));
+                }
+            });
+        }
+        drop(say);
+        c.listen(&said, &gate, &bytes, told);
+    });
+    c.finish(control)
+}
+
+struct Half {
+    src: Src,
+    jpeg: bool,
+    samsung: bool,
+    id: String,
+}
+
+#[derive(Default)]
+struct Collect {
+    dirs: Vec<Dir>,
+    entries: Vec<Entry>,
+    counts: Counts,
+    stills: Vec<Half>,
+    movies: Vec<Half>,
+    ids: HashMap<String, u8>,
+    progress: Progress,
+}
+
+impl Collect {
+    fn listen(
+        &mut self,
+        said: &Receiver<Said>,
+        gate: &Gate,
+        bytes: &AtomicU64,
+        told: &mut dyn FnMut(&Progress),
+    ) {
+        let mut pace = Pace::new(Instant::now());
+        let mut last = Instant::now();
+        loop {
+            match said.recv_timeout(Duration::from_millis(100)) {
+                Ok(m) => self.take(m),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            if last.elapsed() >= Duration::from_millis(100) {
+                last = Instant::now();
+                told(&self.progress);
+                if pace.tick(last, bytes.load(Ordering::Relaxed)) {
+                    gate.set(pace.width());
+                }
+            }
+        }
+    }
+
+    fn take(&mut self, m: Said) {
+        let p = &mut self.progress;
+        match m {
+            Said::Dir(path, rel) => {
+                p.folder = path.to_string_lossy().into_owned();
+                self.dirs.push(Dir { path, rel });
+            }
+            Said::Shut(dir, name, code, detail) => {
+                p.trouble += 1;
+                let stamp = Stamp::default();
+                let mut e = Entry::bad(Src { dir, name, stamp }, code, detail);
+                e.folder = true;
+                self.entries.push(e);
+            }
+            Said::Link => self.counts.links += 1,
+            Said::Hidden => self.counts.hidden += 1,
+            Said::Ours => self.counts.ours += 1,
+            Said::File(dir, name, look, stamp) => {
+                self.counts.files += 1;
+                p.files += 1;
+                let src = Src { dir, name, stamp };
+                let both = &mut self.ids;
+                let mut half = |id: &str, bit: u8| {
+                    let b = both.entry(id.to_string()).or_default();
+                    let new = *b | bit == 3 && *b != 3;
+                    *b |= bit;
+                    p.to_samsung += u64::from(new);
+                };
+                match look {
+                    Look::Other => self.counts.others += 1,
+                    Look::Video => self.counts.videos += 1,
+                    Look::Plain => {
+                        p.plain += 1;
+                        self.counts.plain += 1;
+                    }
+                    Look::Clip { jpeg, lost } => {
+                        p.to_iphone += 1;
+                        self.entries.push(Entry::ready(src, None, Way::Iphone, jpeg, lost));
+                    }
+                    Look::Still { jpeg, id, samsung } => {
+                        half(&id, 1);
+                        self.stills.push(Half {
+                            src,
+                            jpeg,
+                            samsung,
+                            id,
+                        });
+                    }
+                    Look::Movie { id } => {
+                        half(&id, 2);
+                        self.movies.push(Half {
+                            src,
+                            jpeg: false,
+                            samsung: false,
+                            id,
+                        });
+                    }
+                    Look::Bad(code, detail) => {
+                        p.trouble += 1;
+                        self.entries.push(Entry::bad(src, code, detail));
+                    }
+                }
+            }
+        }
+    }
+
+    /// `None` if stopped.
+    fn finish(mut self, control: &Control) -> Option<Parts> {
+        // pairs, by identifier only; the name decides just between copies
+        let order = |h: &Half| (h.src.dir, h.src.name.clone());
+        self.stills.sort_by_key(order);
+        self.movies.sort_by_key(order);
+        let mut by_id: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, m) in self.movies.iter().enumerate() {
+            by_id.entry(&m.id).or_default().push(i);
+        }
+        let mut pairs = Vec::new();
+        let with_still: HashSet<&str> = self.stills.iter().map(|s| &*s.id).collect();
+        for s in &self.stills {
+            let Some(m) = by_id
+                .get(&*s.id)
+                .and_then(|l| best(&s.src, l.iter().filter_map(|i| self.movies.get(*i))))
+            else {
+                self.entries
+                    .push(Entry::bad(s.src.clone(), Code::Half, NO_MOVIE.into()));
+                continue;
+            };
+            if s.samsung {
+                self.counts.live += 1;
+                continue;
+            }
+            pairs.push((s.src.clone(), m.src.clone(), s.jpeg));
+        }
+        let path = |s: &Src| {
+            let d = self.dirs.get(s.dir as usize);
+            d.map_or_else(PathBuf::new, |d| d.path.join(&s.name))
+        };
+        let notes = each(&pairs, control, |(s, m, _)| forecast(&path(s), Some(&path(m))));
+        for ((s, m, jpeg), notes) in pairs.into_iter().zip(notes) {
+            self.entries.push(match notes? {
+                Ok(lost) => Entry::ready(s, Some(m), Way::Samsung, jpeg, lost),
+                Err((code, detail)) => Entry {
+                    movie: Some(m),
+                    ..Entry::bad(s, code, detail)
+                },
+            });
+        }
+        for m in &self.movies {
+            if !with_still.contains(&*m.id) {
+                self.entries
+                    .push(Entry::bad(m.src.clone(), Code::Half, NO_PHOTO.into()));
+            }
+        }
+        let dirs = &self.dirs;
+        self.entries.sort_by_cached_key(|e| {
+            let d = dirs.get(e.file.dir as usize).map(|d| d.path.clone());
+            (d, e.file.name.clone())
+        });
+        self.drop_twins(control)?;
+        (!control.stopped()).then_some((self.dirs, self.entries, self.counts))
+    }
+
+    /// Copies of one photo in several folders give one result: the first one stays. Only files of the same size
+    /// are read for this, and hardly any two photos have the same size without being the same.
+    fn drop_twins(&mut self, control: &Control) -> Option<()> {
+        let size = |e: &Entry| (e.file.stamp.0, e.movie.as_ref().map(|m| m.stamp.0));
+        let mut same: HashMap<_, Vec<usize>> = HashMap::new();
+        for (i, e) in self.entries.iter().enumerate() {
+            if e.state == State::Pending {
+                same.entry(size(e)).or_default().push(i);
+            }
+        }
+        let mut list: Vec<usize> = same.into_values().filter(|v| v.len() > 1).flatten().collect();
+        list.sort();
+        let path = |s: &Src| Some(self.dirs.get(s.dir as usize)?.path.join(&s.name));
+        let keys = each(&list, control, |i| {
+            let e = self.entries.get(*i)?;
+            let movie = e.movie.as_ref().and_then(path);
+            let files: Vec<PathBuf> = path(&e.file).into_iter().chain(movie).collect();
+            let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+            books::key(&files).ok()
+        });
+        let (mut seen, mut twins) = (HashSet::new(), HashSet::new());
+        for (i, k) in list.into_iter().zip(keys) {
+            if k?.is_some_and(|k| !seen.insert(k)) {
+                twins.insert(i);
+            }
+        }
+        let mut n = 0;
+        self.entries.retain(|e| {
+            n += 1;
+            let twin = twins.contains(&(n - 1));
+            if twin {
+                self.counts.twins += 1;
+                self.counts.twin_files += 1 + u64::from(e.movie.is_some());
+            }
+            !twin
+        });
+        Some(())
+    }
+}
+
+/// A few at a time, results in order. Entries are `None` after a stop.
+fn each<T: Sync, R: Send>(
+    list: &[T],
+    control: &Control,
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<Option<R>> {
+    let next = AtomicU64::new(0);
+    let out: Vec<Mutex<Option<R>>> = list.iter().map(|_| Mutex::new(None)).collect();
+    std::thread::scope(|s| {
+        for _ in 0..3.min(list.len()) {
+            s.spawn(|| {
+                while !control.stopped() {
+                    let i = next.fetch_add(1, Ordering::Relaxed) as usize;
+                    let (Some(x), Some(o)) = (list.get(i), out.get(i)) else {
+                        return;
+                    };
+                    *lock(o) = Some(f(x));
+                }
+            });
+        }
+    });
+    out.into_iter()
+        .map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner()))
+        .collect()
+}
+
+pub(crate) const NO_MOVIE: &str = "no movie";
+pub(crate) const NO_PHOTO: &str = "no photo";
+
+/// Between copies: the same folder, then the same name.
+fn best<'a>(s: &Src, list: impl Iterator<Item = &'a Half>) -> Option<&'a Half> {
+    let stem = |n: &OsStr| Path::new(n).file_stem().map(OsStr::to_ascii_lowercase);
+    let want = stem(&s.name);
+    list.max_by_key(|m| {
+        (
+            m.src.dir == s.dir,
+            stem(&m.src.name) == want,
+            std::cmp::Reverse((m.src.dir, m.src.name.clone())),
+        )
+    })
+}
+
+type Near = (OsString, Stamp, Look);
+
+/// Halves of Live Photos, folder by folder, each looked through once.
+#[derive(Default)]
+pub(crate) struct Folders(HashMap<PathBuf, Vec<Near>>);
+
+impl Folders {
+    /// After the user put the other half back: look for it in the same folder.
+    pub fn partner(&mut self, folder: &Path, id: &str, movie: bool, near: &OsStr) -> Option<Near> {
+        let list = self.0.entry(folder.into()).or_insert_with(|| {
+            let mut b = Buffers::default();
+            let files = fs::read_dir(folder).into_iter().flatten().flatten();
+            let mut v: Vec<Near> = files
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                .map(|e| {
+                    let (l, stamp, _) = look(&e.path(), &mut b);
+                    (e.file_name(), stamp, l)
+                })
+                .filter(|x| matches!(x.2, Look::Movie { .. } | Look::Still { .. }))
+                .collect();
+            v.sort_by(|a, b| a.0.cmp(&b.0));
+            v
+        });
+        let stem = |n: &OsStr| Path::new(n).file_stem().map(OsStr::to_ascii_lowercase);
+        let fits = |l: &Look| match l {
+            Look::Movie { id: i } => movie && i == id,
+            Look::Still { id: i, .. } => !movie && i == id,
+            _ => false,
+        };
+        let hits = list.iter().filter(|x| fits(&x.2));
+        hits.min_by_key(|x| stem(&x.0) != stem(near)).cloned()
+    }
+}
+
+impl Entry {
+    fn bad(file: Src, code: Code, detail: String) -> Self {
+        Self {
+            at_scan: true,
+            state: State::Failed { code, detail },
+            ..Self::new(file)
+        }
+    }
+    pub(crate) fn ready(
+        file: Src,
+        movie: Option<Src>,
+        way: Way,
+        jpeg: bool,
+        lost: Vec<Note>,
+    ) -> Self {
+        Self {
+            movie,
+            way: Some(way),
+            jpeg,
+            lost,
+            ..Self::new(file)
+        }
+    }
+}

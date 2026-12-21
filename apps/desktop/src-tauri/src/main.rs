@@ -1,0 +1,371 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! The window around `stillmoves-batch`. The page in `ui/` shows what [`app::App`] says and sends back clicks.
+mod app;
+#[cfg(target_os = "macos")]
+mod mac;
+mod menu;
+mod settings;
+
+use app::{App, Change, Place, Snapshot, lock};
+use settings::Settings;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::channel;
+use stillmoves_batch::{Filter, LossRow, Page, Row};
+use tauri::{
+    AppHandle, DragDropEvent, Emitter, Manager, RunEvent, State, Theme, WebviewUrl,
+    WebviewWindowBuilder, WindowEvent,
+};
+
+type S<'a> = State<'a, Arc<App>>;
+
+#[tauri::command]
+fn state(a: S) -> Snapshot {
+    a.snapshot()
+}
+
+/// The page is drawn: show the window.
+#[tauri::command]
+fn ready(h: AppHandle) {
+    if let Some(w) = h.get_webview_window("main") {
+        let _ = w.show();
+    }
+}
+
+struct Ask {
+    /// `both`, `files` or `folder`. Windows has no dialog for both.
+    kind: String,
+    many: bool,
+    button: String,
+    near: Option<PathBuf>,
+}
+
+/// The system's own dialog, on the main thread as it has to be.
+fn dialog(h: &AppHandle, ask: Ask) -> Option<Vec<PathBuf>> {
+    let (tell, answer) = channel();
+    #[cfg(target_os = "macos")]
+    let run = move || {
+        let _ = tell.send(mac::open(&mac::Ask {
+            files: ask.kind != "folder",
+            many: ask.many,
+            button: &ask.button,
+            near: ask.near.as_deref(),
+        }));
+    };
+    #[cfg(not(target_os = "macos"))]
+    let run = {
+        let window = h.get_webview_window("main");
+        move || {
+            let mut d = rfd::FileDialog::new().set_title(&ask.button);
+            if let Some(w) = &window {
+                d = d.set_parent(w);
+            }
+            if let Some(n) = &ask.near {
+                d = d.set_directory(n);
+            }
+            let r = match (&*ask.kind, ask.many) {
+                ("files", _) => d
+                    .add_filter("HEIC, JPG, MOV", &["heic", "heif", "jpg", "jpeg", "mov"])
+                    .pick_files(),
+                (_, true) => d.pick_folders(),
+                _ => d.pick_folder().map(|p| vec![p]),
+            };
+            let _ = tell.send(r);
+        }
+    };
+    h.run_on_main_thread(run).ok()?;
+    answer.recv().ok()?
+}
+
+// Commands marked `async` run beside the main thread, which the dialogs need for themselves.
+#[tauri::command(async)]
+fn pick(a: S, kind: String) {
+    let button = a.say("就查这些", "Look");
+    let ask = Ask { kind, many: true, button, near: None };
+    if let Some(list) = dialog(&a.handle, ask) {
+        a.begin(list);
+    }
+}
+
+#[tauri::command]
+fn cancel_scan(a: S) {
+    a.cancel_scan();
+}
+#[tauri::command]
+fn rescan(a: S) {
+    a.rescan();
+}
+#[tauri::command(async)]
+fn reset(a: S) {
+    a.reset();
+}
+
+#[tauri::command(async)]
+fn try_dest(a: S, parent: Option<PathBuf>) -> Place {
+    a.place(parent.as_deref())
+}
+#[tauri::command(async)]
+fn pick_dest(a: S, near: Option<PathBuf>) -> Option<Place> {
+    let button = a.say("放这里", "Put Them Here");
+    let ask = Ask { kind: "folder".into(), many: false, button, near };
+    let list = dialog(&a.handle, ask)?;
+    Some(a.place(Some(list.first()?)))
+}
+#[tauri::command(async)]
+fn set_dest(a: S, parent: Option<PathBuf>) -> bool {
+    a.set_dest(parent)
+}
+
+#[tauri::command(async)]
+fn start(a: S) -> Result<(), String> {
+    a.start()
+}
+#[tauri::command]
+fn pause(a: S) {
+    a.pause();
+}
+#[tauri::command(async)]
+fn stop_here(a: S) {
+    a.stop_here();
+}
+#[tauri::command(async)]
+fn rest(a: S) {
+    a.rest();
+}
+#[tauri::command(async)]
+fn retry(a: S, filter: Filter) -> Option<u64> {
+    a.retry(&filter)
+}
+#[tauri::command(async)]
+fn problems(a: S, filter: Filter, from: usize) -> Option<Page<Row>> {
+    a.problems(&filter, from)
+}
+#[tauri::command(async)]
+fn losses(a: S, filter: Filter, from: usize) -> Option<Page<LossRow>> {
+    a.losses(&filter, from)
+}
+
+fn copy(text: String) -> bool {
+    arboard::Clipboard::new().and_then(|mut c| c.set_text(text)).is_ok()
+}
+#[tauri::command(async)]
+fn copy_path(a: S, i: u32) -> bool {
+    a.path_of(i).is_some_and(|p| copy(p.to_string_lossy().into_owned()))
+}
+#[tauri::command(async)]
+fn copy_paths(a: S, losses: bool, filter: Filter) -> u64 {
+    let (n, text) = a.paths(losses, &filter);
+    if n > 0 && copy(text) { n } else { 0 }
+}
+
+/// Show a file where it is. If it is gone, the folder it was in.
+fn show(h: &AppHandle, p: PathBuf) -> bool {
+    let Some(p) = p.ancestors().find(|p| p.exists()).map(PathBuf::from) else {
+        return false;
+    };
+    #[cfg(target_os = "macos")]
+    {
+        h.run_on_main_thread(move || {
+            mac::reveal(&[p]);
+        })
+        .is_ok()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = h;
+        tauri_plugin_opener::reveal_item_in_dir(p).is_ok()
+    }
+}
+#[tauri::command(async)]
+fn reveal(a: S, i: u32) -> bool {
+    a.path_of(i).is_some_and(|p| show(&a.handle, p))
+}
+#[tauri::command(async)]
+fn reveal_new(a: S) -> bool {
+    a.new_folder().is_some_and(|p| show(&a.handle, p))
+}
+#[tauri::command(async)]
+fn import(a: S) {
+    a.import();
+}
+
+#[tauri::command(async)]
+fn set_settings(a: S, change: Change) {
+    let (s, lang) = {
+        let mut s = lock(&a.settings);
+        let was = s.chinese();
+        if let Some(v) = change.ask_dest {
+            s.ask_dest = v;
+        }
+        if let Some(v) = change.notify {
+            s.notify = v;
+        }
+        if let Some(v) = change.import {
+            s.import = v;
+        }
+        if let Some(v) = change.theme.filter(|v| ["auto", "day", "night"].contains(&&**v)) {
+            s.theme = v;
+        }
+        if let Some(v) = change.lang.filter(|v| ["auto", "zh", "en"].contains(&&**v)) {
+            s.lang = v;
+        }
+        (s.clone(), s.chinese() != was)
+    };
+    s.save(&a.dir);
+    if let Some(w) = a.handle.get_webview_window("main") {
+        let _ = w.set_theme(theme(&s));
+        if lang {
+            let _ = w.set_title(title(&s));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if lang {
+        let h = a.handle.clone();
+        let _ = a.handle.run_on_main_thread(move || {
+            let _ = menu::build(&h, s.chinese());
+        });
+    }
+    a.told();
+}
+
+fn theme(s: &Settings) -> Option<Theme> {
+    match &*s.theme {
+        "day" => Some(Theme::Light),
+        "night" => Some(Theme::Dark),
+        _ => None,
+    }
+}
+fn title(s: &Settings) -> &'static str {
+    if s.chinese() { "照样" } else { "Still Moves" }
+}
+
+fn window(h: &AppHandle, s: &Settings) -> tauri::Result<()> {
+    let first = serde_json::json!({
+        "theme": s.theme, "lang": if s.chinese() { "zh" } else { "en" },
+        "os": if cfg!(target_os = "macos") { "mac" } else { "win" },
+    });
+    // set before the first paint, so that the window never flashes in the wrong colours
+    let script = format!(
+        "(function(f){{var d=document.documentElement;d.dataset.os=f.os;d.lang=f.lang==='zh'?'zh-CN':'en';\
+         d.dataset.theme=f.theme==='auto'?(matchMedia('(prefers-color-scheme: dark)').matches?'night':'day'):f.theme}})({first})"
+    );
+    let b = WebviewWindowBuilder::new(h, "main", WebviewUrl::App("index.html".into()))
+        .title(title(s))
+        .inner_size(s.width.clamp(640.0, 4000.0), s.height.clamp(480.0, 3000.0))
+        .min_inner_size(640.0, 480.0)
+        .center()
+        .visible(false)
+        .theme(theme(s))
+        .initialization_script(script)
+        // nothing in this program leads anywhere else
+        .on_navigation(|u| {
+            u.scheme() == "tauri" || u.host_str() == Some("tauri.localhost") || u.as_str() == "about:blank"
+        });
+    #[cfg(target_os = "macos")]
+    let b = b
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .traffic_light_position(tauri::LogicalPosition::new(20.0, 28.0));
+    b.build()?;
+    Ok(())
+}
+
+fn events(a: &Arc<App>, e: &WindowEvent) {
+    match e {
+        WindowEvent::DragDrop(DragDropEvent::Enter { paths, .. }) => {
+            let folders = paths.iter().filter(|p| p.is_dir()).count();
+            let n = [folders, paths.len() - folders];
+            let _ = a.handle.emit("drag", Some(n));
+        }
+        WindowEvent::DragDrop(DragDropEvent::Leave) => {
+            let _ = a.handle.emit("drag", None::<[usize; 2]>);
+        }
+        WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
+            let _ = a.handle.emit("drag", None::<[usize; 2]>);
+            a.begin(paths.clone());
+        }
+        WindowEvent::Focused(f) => a.focused.store(*f, Ordering::SeqCst),
+        WindowEvent::CloseRequested { api, .. } => {
+            if let Some(w) = a.handle.get_webview_window("main") {
+                let scale = w.scale_factor().unwrap_or(1.0);
+                if let (Ok(size), Ok(false)) = (w.inner_size(), w.is_fullscreen()) {
+                    let size = size.to_logical::<f64>(scale);
+                    let mut s = lock(&a.settings);
+                    (s.width, s.height) = (size.width, size.height);
+                    s.save(&a.dir);
+                }
+            }
+            if !a.leave() {
+                // ends by itself once the files in progress are finished
+                api.prevent_close();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn main() {
+    let b = tauri::Builder::default();
+    #[cfg(not(target_os = "macos"))]
+    let b = b
+        .plugin(tauri_plugin_single_instance::init(|h, _, _| {
+            if let Some(w) = h.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_notification::init());
+    let app = b
+        .invoke_handler(tauri::generate_handler![
+            state, pick, cancel_scan, reset, rescan, try_dest, pick_dest, set_dest, start, pause,
+            stop_here, rest, retry, problems, losses, copy_path, copy_paths, reveal, reveal_new, import,
+            set_settings, ready
+        ])
+        .on_menu_event(|h, e| match e.id().as_ref() {
+            "quit" => {
+                if h.state::<Arc<App>>().leave() {
+                    h.exit(0);
+                }
+            }
+            id => {
+                let _ = h.emit("menu", id);
+            }
+        })
+        .on_window_event(|w, e| events(&w.state::<Arc<App>>(), e))
+        .setup(|t| {
+            let h = t.handle().clone();
+            let dir = match std::env::var_os("STILLMOVES_STATE_DIR") {
+                Some(d) => d.into(),
+                None => h.path().app_local_data_dir()?,
+            };
+            std::fs::create_dir_all(&dir)?;
+            // Two programs writing one journal would spoil it. Released by the system when this one ends.
+            let guard = std::fs::File::create(dir.join("lock"))?;
+            if !matches!(fs4::fs_std::FileExt::try_lock_exclusive(&guard), Ok(true)) {
+                std::process::exit(0);
+            }
+            t.manage(guard);
+            let s = Settings::load(&dir);
+            #[cfg(target_os = "macos")]
+            menu::build(&h, s.chinese())?;
+            t.manage(App::new(h.clone(), dir, s.clone()));
+            window(&h, &s)?;
+            h.state::<Arc<App>>().told();
+            Ok(())
+        })
+        .build(tauri::generate_context!());
+    match app {
+        Ok(a) => a.run(|h, e| {
+            if let RunEvent::ExitRequested { api, code: None, .. } = e
+                && !h.state::<Arc<App>>().leave()
+            {
+                api.prevent_exit();
+            }
+        }),
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    }
+}

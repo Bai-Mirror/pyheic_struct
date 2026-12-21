@@ -1,0 +1,3 @@
+"CFBundleDisplayName" = "Still Moves";
+"CFBundleName" = "Still Moves";
+"NSPhotoLibraryAddUsageDescription" = "Adds the converted Live Photos to Photos. Only adds, never looks at or removes anything.";

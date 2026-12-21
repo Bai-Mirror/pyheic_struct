@@ -1,0 +1,13 @@
+{
+  "name": "stillmoves-desktop",
+  "private": true,
+  "description": "Only the Tauri command line tool; the program itself has no JavaScript dependencies.",
+  "scripts": {
+    "build": "tauri build",
+    "app": "tauri build --bundles app",
+    "mac": "scripts/build-mac.sh"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  }
+}

@@ -1,0 +1,23 @@
+[package]
+name = "stillmoves-batch"
+description = "Finds motion photos in folders, pairs, converts and keeps the books. Knows nothing about windows."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+motion-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+dunce = "1"
+fs4 = "0.13"
+sha2 = "0.10"
+unicode-normalization = "0.1"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[lints]
+workspace = true

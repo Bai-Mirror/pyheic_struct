@@ -9,3 +9,6 @@ dist/
 *.egg-info/
 .DS_Store
 .venv/
+# the apps keep test photos and licence texts in the tree
+!apps/**/*.jpg
+!apps/**/*.txt

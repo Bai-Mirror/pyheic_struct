@@ -1,0 +1,6 @@
+# the page splits the licences at line ends, and checks compare files byte for byte
+* text=auto eol=lf
+*.woff2 binary
+*.png binary
+*.ico binary
+*.icns binary

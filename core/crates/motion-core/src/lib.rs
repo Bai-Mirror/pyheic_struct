@@ -31,7 +31,7 @@ mod tiff;
 mod xmp;
 
 pub use convert::{
-    IphonePair, IphonePlan, SamsungPhoto, SamsungPlan, ToIphone, ToSamsung, plan_iphone,
+    IphonePair, IphonePlan, SamsungPhoto, SamsungPlan, ToIphone, ToSamsung, forecast, plan_iphone,
     plan_samsung, to_iphone, to_samsung,
 };
 pub use error::{Error, Result};

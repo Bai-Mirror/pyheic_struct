@@ -112,6 +112,23 @@ pub fn plan_samsung<'a>(
     Ok(p)
 }
 
+/// What a conversion would leave out, without making anything: the same report as [`plan_iphone`] or, with the
+/// movie of a Live Photo, [`plan_samsung`]. The results are not checked, and clips are not read beyond their
+/// index, so it is quick enough for a whole folder. Fails where the conversion would fail before writing.
+pub fn forecast(photo: &dyn Source, movie: Option<&dyn Source>) -> Result<Report> {
+    match movie {
+        // with an identifier given, the photo's content does not have to be read for one
+        None => {
+            let any = ToIphone {
+                content_id: Some("00000000-0000-8000-8000-000000000000".into()),
+                ..ToIphone::default()
+            };
+            draft_iphone(photo, &any).map(|p| p.report)
+        }
+        Some(movie) => draft_samsung(photo, movie, &ToSamsung::default()).map(|p| p.report),
+    }
+}
+
 const REREAD: Error = Error::SelfCheck("the result cannot be read back");
 
 /// Read a finished pair back and compare it with the original. Knows nothing about how it was made.

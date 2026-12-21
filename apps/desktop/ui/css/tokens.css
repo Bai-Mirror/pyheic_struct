@@ -1,0 +1,112 @@
+/* generated from tokens.json */
+:root, [data-theme="day"] {
+  --surface: #edf1ff;
+  --surface-raised: #ffffff;
+  --surface-sunken: #d8e0fc;
+  --ink: #1e2356;
+  --ink-muted: #414a9c;
+  --line: #cfd9f8;
+  --line-strong: #6272d6;
+  --accent: #4a3fc4;
+  --accent-on: #ffffff;
+  --accent-text: #4236b8;
+  --accent-soft: #e6e4fb;
+  --secondary-text: #6a3fb8;
+  --secondary-soft: #f2ebfc;
+  --success: #0b6f6a;
+  --success-soft: #daf3ee;
+  --success-fill: #0f8f86;
+  --warning: #8a4b00;
+  --warning-soft: #fdf1da;
+  --warning-fill: #b56a00;
+  --danger: #b3203a;
+  --danger-soft: #fde6ea;
+  --danger-fill: #c9283f;
+  --data: #5569d8;
+  --track: #dae2fd;
+  --focus: #4a3fc4;
+  --scrim: rgba(52,50,170,0.46);
+  --ribbon: #3046c8;
+  --ribbon-back: #7b52d6;
+  --satin-1: #c8f1ef;
+  --satin-2: #f6fdff;
+  --satin-3: #b0e2ef;
+  --satin-4: #c0cdff;
+  --shadow-rest: 0 1px 2px rgba(48,60,140,0.06), 0 8px 18px -10px rgba(48,60,140,0.22);
+  --shadow-float: 0 2px 6px rgba(48,60,140,0.10), 0 20px 36px -14px rgba(48,60,140,0.42);
+  --shadow-accent: inset 0 1px 0 rgba(255,255,255,0.30), 0 10px 18px -10px rgba(74,63,196,0.60);
+}
+[data-theme="night"] {
+  --surface: #290610;
+  --surface-raised: #4a0e20;
+  --surface-sunken: #110207;
+  --ink: #f5f0e1;
+  --ink-muted: #e4c7bc;
+  --line: #7a243c;
+  --line-strong: #d25f7f;
+  --accent: #d72440;
+  --accent-on: #fff6ea;
+  --accent-text: #ff7b71;
+  --accent-soft: #6d0e27;
+  --secondary-text: #dccdf2;
+  --secondary-soft: #381d4c;
+  --success: #b7d17b;
+  --success-soft: #0f3b2c;
+  --success-fill: #9dbb5c;
+  --warning: #f0bf5e;
+  --warning-soft: #4a2a00;
+  --warning-fill: #e3ac45;
+  --danger: #ffa3c2;
+  --danger-soft: #5e1449;
+  --danger-fill: #ff7fae;
+  --data: #c9b4f5;
+  --track: #7a1b34;
+  --focus: #f5f0e1;
+  --scrim: rgba(12,2,4,0.68);
+  --ribbon: #dc3049;
+  --ribbon-back: #a3308a;
+  --satin-1: #450b1b;
+  --satin-2: #8e1c38;
+  --satin-3: #1e040b;
+  --satin-4: #570f2c;
+  --shadow-rest: inset 0 1px 0 rgba(255,214,200,0.10), 0 10px 20px -14px rgba(0,0,0,0.9);
+  --shadow-float: inset 0 1px 0 rgba(255,214,200,0.16), 0 22px 36px -14px rgba(0,0,0,0.95);
+  --shadow-accent: inset 0 1px 0 rgba(255,214,200,0.30), 0 0 12px -4px rgba(215,36,64,0.75);
+}
+:root {
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 72px;
+  --radius-sm: 6px;
+  --radius-md: 12px;
+  --radius-lg: 20px;
+  --radius-pill: 999px;
+  --breakpoint-medium: 600px;
+  --breakpoint-expanded: 1024px;
+  --touch-target: 44px;
+  --measure: 640px;
+  --satin-angle: 112deg;
+  --hem-pitch: 20px;
+  --hem-depth: 10px;
+  --stitch-inset: 7px;
+  --ribbon-width: 12px;
+  --font-sans: "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --font-title: "Noto Serif SC", "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", "STSong", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+}
+.display { font-family: var(--font-title); font-size: 56px; line-height: 64px; font-weight: 600; letter-spacing: 0.04em; }
+.display-compact { font-family: var(--font-title); font-size: 36px; line-height: 44px; font-weight: 600; letter-spacing: 0.04em; }
+.title { font-family: var(--font-title); font-size: 28px; line-height: 36px; font-weight: 600; letter-spacing: 0.02em; }
+.title-compact { font-family: var(--font-title); font-size: 22px; line-height: 30px; font-weight: 600; letter-spacing: 0.02em; }
+.voice { font-family: var(--font-title); font-size: 18px; line-height: 30px; font-weight: 600; letter-spacing: 0.02em; }
+.heading { font-family: var(--font-sans); font-size: 18px; line-height: 28px; font-weight: 700; }
+.body { font-family: var(--font-sans); font-size: 16px; line-height: 28px; font-weight: 400; }
+.label { font-family: var(--font-sans); font-size: 14px; line-height: 20px; font-weight: 500; }
+.caption { font-family: var(--font-sans); font-size: 13px; line-height: 20px; font-weight: 400; }
+.figure { font-family: var(--font-sans); font-size: 28px; line-height: 36px; font-weight: 700; }
+.numeric { font-family: var(--font-mono); font-size: 14px; line-height: 20px; font-weight: 500; }

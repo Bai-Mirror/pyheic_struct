@@ -1,0 +1,414 @@
+//! Convert what is pending.
+use crate::books::{self, Results};
+use crate::dest;
+use crate::disk::{Code, Fault, Stamp, core_fault, fault};
+use crate::job::{Entry, Finished, Job, Note, State, Way};
+use crate::names;
+use crate::pace::{Gate, Pace};
+use crate::scan::{error_code, fault_code};
+use crate::{Control, lock};
+use motion_core::{Error, Outcome, Saved, ToIphone, ToSamsung};
+use serde::Serialize;
+use std::collections::VecDeque;
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File, FileTimes, OpenOptions};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+/// Why a run ended. After anything but `Finished` the rest is still pending and can go on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stop {
+    Finished,
+    Paused,
+    /// No space where the new files go.
+    DiskFull,
+    /// The new folder or its disk is gone.
+    DestGone,
+    /// The new folder cannot be made or written to.
+    DestDenied,
+    /// The originals' folder or its disk is gone.
+    SourceGone,
+    /// The program cannot write its own notes; going on without them could mean doing things twice.
+    Journal,
+}
+
+/// Shown while running.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Live {
+    pub done: u64,
+    pub failed: u64,
+    pub total: u64,
+    pub bytes: u64,
+    pub bytes_left: u64,
+    /// The original being worked on.
+    pub current: String,
+    pub width: usize,
+    pub ms: u64,
+}
+
+enum Trouble {
+    One(Code, String),
+    All(Stop),
+}
+use Trouble::{All, One};
+
+struct Task {
+    i: u32,
+    e: Entry,
+    file: PathBuf,
+    movie: Option<PathBuf>,
+    rel: PathBuf,
+}
+
+impl Job {
+    /// Work until everything has been tried, something stops the whole batch, or `control` says stop. Files in
+    /// progress are always finished. `told` is called a few times per second.
+    pub fn run(&self, control: &Control, told: &mut dyn FnMut(&Live)) -> Stop {
+        let began = Instant::now();
+        let (to, source, d) = {
+            let g = lock(&self.inner);
+            let to = g.dests.last().cloned().unwrap_or_default();
+            (to, g.source.clone(), g.dests.len().saturating_sub(1) as u16)
+        };
+        let todo: VecDeque<u32> = {
+            let g = lock(&self.inner);
+            let pending = g.entries.iter().enumerate();
+            pending
+                .filter(|(_, e)| e.state == State::Pending)
+                .map(|(i, _)| i as u32)
+                .collect()
+        };
+        let start = self.tally();
+        if !todo.is_empty() {
+            self.tidy();
+            let resumed = lock(&self.inner).entries.iter().any(|e| {
+                e.state == State::Done && e.dest == d || e.begun.as_ref().is_some_and(|b| b.1 == d)
+            });
+            // a folder that was there and is not any more has to be put back by the user
+            if resumed && !dest::is_marked(&to) {
+                return Stop::DestGone;
+            }
+            if let Err(f) = dest::prepare(&to, &source) {
+                return match f {
+                    Fault::Full => Stop::DiskFull,
+                    Fault::Missing => Stop::DestGone,
+                    _ => Stop::DestDenied,
+                };
+            }
+        }
+        let run = Run {
+            job: self,
+            results: Results::load(&to),
+            to,
+            d,
+            control,
+            gate: Gate::new(1),
+            todo: Mutex::new(todo),
+            stop: Mutex::new(None),
+            bytes: AtomicU64::new(0),
+            done: AtomicU64::new(start.done),
+            failed: AtomicU64::new(start.failed),
+            current: Mutex::new(PathBuf::new()),
+        };
+        std::thread::scope(|s| {
+            let workers: Vec<_> = (0..Pace::most()).map(|_| s.spawn(|| run.work())).collect();
+            let mut pace = Pace::new(Instant::now());
+            while !workers.iter().all(|w| w.is_finished()) {
+                std::thread::sleep(Duration::from_millis(100));
+                let bytes = run.bytes.load(Ordering::Relaxed);
+                if pace.tick(Instant::now(), bytes) {
+                    run.gate.set(pace.width());
+                }
+                told(&Live {
+                    done: run.done.load(Ordering::Relaxed),
+                    failed: run.failed.load(Ordering::Relaxed),
+                    total: start.total,
+                    bytes,
+                    bytes_left: start.bytes_left.saturating_sub(bytes),
+                    current: lock(&run.current).to_string_lossy().into_owned(),
+                    width: pace.width(),
+                    ms: began.elapsed().as_millis() as u64,
+                });
+            }
+        });
+        let stop = *lock(&run.stop);
+        let noted = self.ran(began.elapsed()).is_ok();
+        match stop {
+            Some(s) => s,
+            None if self.tally().pending > 0 => Stop::Paused,
+            None if noted => Stop::Finished,
+            None => Stop::Journal,
+        }
+    }
+}
+
+struct Run<'a> {
+    job: &'a Job,
+    results: Results,
+    to: PathBuf,
+    d: u16,
+    control: &'a Control,
+    gate: Gate,
+    todo: Mutex<VecDeque<u32>>,
+    stop: Mutex<Option<Stop>>,
+    bytes: AtomicU64,
+    done: AtomicU64,
+    failed: AtomicU64,
+    current: Mutex<PathBuf>,
+}
+
+impl Run<'_> {
+    fn work(&self) {
+        while let Some(_pass) = self.gate.enter() {
+            let next = if self.control.stopped() {
+                None
+            } else {
+                lock(&self.todo).pop_front()
+            };
+            let Some(t) = next.and_then(|i| self.task(i)) else {
+                self.gate.close();
+                return;
+            };
+            lock(&self.current).clone_from(&t.file);
+            let size = t.e.file.stamp.0 + t.e.movie.as_ref().map_or(0, |m| m.stamp.0);
+            let written = match self.convert(&t) {
+                Ok((stem, made)) => {
+                    self.done.fetch_add(1, Ordering::Relaxed);
+                    self.job.finished(t.i, stem, self.d, made)
+                }
+                Err(One(code, detail)) => {
+                    self.failed.fetch_add(1, Ordering::Relaxed);
+                    self.job.failed(t.i, code, detail)
+                }
+                Err(All(s)) => {
+                    self.halt(s);
+                    return;
+                }
+            };
+            self.bytes.fetch_add(size, Ordering::Relaxed);
+            if written.is_err() {
+                self.halt(Stop::Journal);
+                return;
+            }
+        }
+    }
+
+    fn halt(&self, s: Stop) {
+        lock(&self.stop).get_or_insert(s);
+        self.gate.close();
+    }
+
+    fn task(&self, i: u32) -> Option<Task> {
+        let g = lock(&self.job.inner);
+        let e = g.entries.get(i as usize)?.clone();
+        Some(Task {
+            i,
+            file: g.path(&e.file),
+            movie: e.movie.as_ref().map(|m| g.path(m)),
+            rel: g.rel(&e),
+            e,
+        })
+    }
+
+    /// Is the original still the file that was looked at, and readable?
+    fn check(&self, path: &Path, want: Stamp) -> Result<(), Trouble> {
+        let bad = |e: std::io::Error| self.source_trouble(fault(&e), e.to_string());
+        let m = fs::symlink_metadata(path).map_err(bad)?;
+        if Stamp::of(&m) != want || !m.is_file() {
+            return Err(One(Code::Changed, String::new()));
+        }
+        let mut one = [0];
+        File::open(path).and_then(|mut f| f.read(&mut one)).map_err(bad)?;
+        Ok(())
+    }
+
+    fn source_trouble(&self, f: Fault, detail: String) -> Trouble {
+        // one missing file, or the whole disk?
+        let roots = lock(&self.job.inner).roots.clone();
+        if f != Fault::Denied && !roots.iter().any(|r| r.symlink_metadata().is_ok()) {
+            return All(Stop::SourceGone);
+        }
+        One(fault_code(f), detail)
+    }
+
+    fn unchanged(&self, t: &Task) -> Result<(), Trouble> {
+        self.check(&t.file, t.e.file.stamp)?;
+        match (&t.movie, &t.e.movie) {
+            (Some(p), Some(m)) => self.check(p, m.stamp),
+            _ => Ok(()),
+        }
+    }
+
+    /// A problem with the new place. `Err(None)`: the name is the problem, a tamer one may work.
+    fn dest_trouble(&self, f: Fault, detail: String) -> Result<Trouble, ()> {
+        Ok(match f {
+            Fault::Full => All(Stop::DiskFull),
+            _ if !dest::is_marked(&self.to) => All(Stop::DestGone),
+            Fault::TooLong => One(Code::TooLong, detail),
+            Fault::BadName => return Err(()),
+            Fault::Denied if !crate::disk::writable(&self.to) => All(Stop::DestDenied),
+            Fault::Denied | Fault::Missing => One(Code::DestRefused, detail),
+            Fault::Busy => One(Code::Busy, detail),
+            Fault::Other => One(Code::Other, detail),
+        })
+    }
+
+    fn convert(&self, t: &Task) -> Result<Finding, Trouble> {
+        self.unchanged(t)?;
+        if !dest::is_marked(&self.to) {
+            return Err(All(Stop::DestGone));
+        }
+        let files = std::iter::once(&t.file).chain(&t.movie);
+        let files: Vec<&Path> = files.map(PathBuf::as_path).collect();
+        let key = books::key(&files).map_err(|e| self.source_trouble(fault(&e), e.to_string()))?;
+        let claim = self.results.claim(&key);
+        let place = |folder: &Path, stem: &OsStr| t.e.results(&self.to.join(folder), stem);
+        // the same content has a result already, under whatever name
+        if let Some(m) = claim.found(&|m| place(&m.folder, &m.stem)) {
+            let made = Finished {
+                folder: m.folder,
+                pair: m.pair,
+                known: true,
+                lost: m.lost,
+            };
+            return Ok((m.stem, made));
+        }
+        let (stem, made) = match self.attempt(t, false) {
+            Err(None) => self.attempt(t, true).map_err(|e| {
+                e.unwrap_or_else(|| One(Code::DestRefused, "name not accepted".into()))
+            }),
+            r => r.map_err(|e| e.unwrap_or(One(Code::Other, String::new()))),
+        }?;
+        let files = place(&made.folder, &stem);
+        claim.note(&files, &made.folder, &stem, made.pair.clone(), &made.lost);
+        Ok((stem, made))
+    }
+
+    /// `Err(None)`: the new place does not take a name like this.
+    fn attempt(&self, t: &Task, tame: bool) -> Result<Finding, Option<Trouble>> {
+        let rel = if tame {
+            names::safe_path(&t.rel)
+        } else {
+            t.rel.clone()
+        };
+        let folder = self.to.join(&rel);
+        let place = |f: Fault, m: String| self.dest_trouble(f, m).ok();
+        if let Err(e) = fs::create_dir_all(&folder) {
+            return Err(place(fault(&e), e.to_string()));
+        }
+        let fit = |s: &OsStr| if tame { names::safe(s) } else { s.to_os_string() };
+        // Results without a line in the book, as after a crash or if it was deleted: compared byte for byte.
+        let plain = Path::new(&t.e.file.name).file_stem().unwrap_or_default();
+        for n in 1.. {
+            let stem = fit(&names::numbered(plain, n));
+            let files = t.e.results(&folder, &stem);
+            if !files.iter().all(|f| f.is_file()) {
+                break;
+            }
+            if let Ok(s) = self.call(t, &files) {
+                return self.finish(t, &files, rel, stem, s);
+            }
+        }
+        let mut stem = fit(&t.e.stem);
+        let mut n = 1;
+        loop {
+            let files = t.e.results(&folder, &stem);
+            let fresh = !files.iter().any(|f| f.symlink_metadata().is_ok());
+            if self.job.begin(t.i, stem.clone(), self.d, fresh).is_err() {
+                return Err(Some(All(Stop::Journal)));
+            }
+            match self.call(t, &files) {
+                Ok(s) => return self.finish(t, &files, rel, stem, s),
+                Err(Error::OutputExists) => {
+                    // somebody else's file
+                    let next = lock(&self.job.inner).rename(t.i, &mut n);
+                    stem = fit(&next.ok_or(Some(One(Code::DestRefused, "no free name".into())))?);
+                }
+                Err(e) => return Err(self.explain(t, &e)),
+            }
+        }
+    }
+
+    fn finish(
+        &self,
+        t: &Task,
+        files: &[PathBuf],
+        folder: PathBuf,
+        stem: OsString,
+        saved: Saved,
+    ) -> Result<Finding, Option<Trouble>> {
+        // An original that changed meanwhile may be half old, half new in the result.
+        if let Err(x) = self.unchanged(t) {
+            if saved.outcome != Outcome::AlreadyDone {
+                for f in files.iter().rev() {
+                    let _ = fs::remove_file(f);
+                }
+            }
+            return Err(Some(x));
+        }
+        // some network disks refuse; the files are complete all the same
+        let dated: std::io::Result<Vec<()>> = files
+            .iter()
+            .map(|f| same_time(f, t.e.file.stamp))
+            .collect();
+        let mut lost: Vec<Note> = saved.report.dropped.into_iter().map(Note::from).collect();
+        if let Err(e) = dated {
+            lost.push(Note {
+                code: FILE_DATE.into(),
+                detail: e.to_string(),
+                important: false,
+            });
+        }
+        let made = Finished {
+            folder,
+            pair: saved.content_id,
+            // begun by a run that was killed: that one was this batch, too
+            known: saved.outcome == Outcome::AlreadyDone && t.e.begun.is_none(),
+            lost,
+        };
+        Ok((stem, made))
+    }
+
+    fn call(&self, t: &Task, files: &[PathBuf]) -> motion_core::Result<Saved> {
+        match (t.e.way, &t.movie, files) {
+            (Some(Way::Iphone), _, [video, still]) => {
+                motion_core::to_iphone_file(&t.file, still, video, &ToIphone::default())
+            }
+            (Some(Way::Samsung), Some(movie), [out]) => {
+                motion_core::to_samsung_file(&t.file, movie, out, &ToSamsung::default())
+            }
+            _ => Err(Error::NotMotionPhoto),
+        }
+    }
+
+    /// The converter does not say which side failed, so look.
+    fn explain(&self, t: &Task, e: &Error) -> Option<Trouble> {
+        if let Err(x) = self.unchanged(t) {
+            return Some(x);
+        }
+        match core_fault(e) {
+            Some(f) => self.dest_trouble(f, e.to_string()).ok(),
+            None => Some(One(error_code(e), e.to_string())),
+        }
+    }
+}
+
+/// The one note that is not from the converter.
+pub const FILE_DATE: &str = "file_date";
+
+/// Name of the result, and what is known about it.
+type Finding = (OsString, Finished);
+
+/// Give a new file the date of its original.
+fn same_time(path: &Path, stamp: Stamp) -> std::io::Result<()> {
+    let Some(t) = stamp.time() else { return Ok(()) };
+    if fs::metadata(path)?.modified().is_ok_and(|m| m == t) {
+        return Ok(());
+    }
+    let f = OpenOptions::new().write(true).open(path)?;
+    f.set_times(FileTimes::new().set_modified(t))
+}

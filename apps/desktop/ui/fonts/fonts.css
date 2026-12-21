@@ -1,0 +1,4 @@
+/* 自带字体，不连网。由 scripts/fonts.py 裁出；没有的字用系统字体。许可文本在同一个文件夹。 */
+@font-face { font-family: "Noto Sans SC"; font-weight: 400 700; font-display: block; src: url("noto-sans-sc.woff2") format("woff2"); }
+@font-face { font-family: "Noto Serif SC"; font-weight: 600; font-display: block; src: url("noto-serif-sc-600.woff2") format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-weight: 500; font-display: block; src: url("jetbrains-mono-500.woff2") format("woff2"); }

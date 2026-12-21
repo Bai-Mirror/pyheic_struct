@@ -1,0 +1,141 @@
+/* 窗口里的内容按设计稿（design/desktop）。标题栏上的三个钮、Mac 的菜单栏、Windows 的标题栏都是系统自己画的，这里没有。 */
+html, body { height: 100%; }
+[class^="zy-"], [class*=" zy-"] { box-sizing: border-box; }
+body { margin: 0; overflow: hidden; background: var(--surface); -webkit-user-select: none; user-select: none; cursor: default; }
+/* 路径、文件名和说明要能选中拷贝 */
+.zy-path, .zy-issue__name, .zy-issue__dir, .rn-body, .rn-caption, .zy-license, .rn-banner__body { -webkit-user-select: text; user-select: text; }
+.zy-window { position: relative; display: flex; flex-direction: column; height: 100%; overflow: hidden; background: var(--surface); }
+
+/* Mac：标题栏和工具栏合成一条，52px，左边给系统的三个钮留出位置 */
+.zy-titlebar { display: flex; flex: none; align-items: center; gap: var(--space-3); min-height: 52px; padding: 0 var(--space-2) 0 88px; border-bottom: 1px solid var(--line); background: var(--surface-raised); }
+.zy-titlebar__title { flex: 1 1 0; min-width: 0; margin: 0; color: var(--ink); font: 700 14px/20px var(--font-sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.zy-titlebar__title small, .zy-cmdbar__sub { color: var(--ink-muted); font-size: 13px; font-weight: 400; }
+.zy-titlebar__title small { margin-left: var(--space-2); }
+
+/* Windows：窗口里的菜单栏 */
+.zy-menubar__group { position: relative; display: flex; }
+.zy-menubar__btn { margin: 0; border: 0; border-radius: var(--radius-sm); background: none; color: var(--ink); font: 400 14px/20px var(--font-sans); cursor: pointer; }
+.zy-menubar__btn:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.zy-cmdbar .rn-menu { position: absolute; z-index: 60; top: 100%; left: 0; min-width: 264px; max-width: 440px; }
+.zy-cmdbar .rn-menu__item { white-space: nowrap; }
+.zy-menu__key { margin-left: auto; padding-left: var(--space-4); color: var(--ink-muted); font: 500 13px/20px var(--font-sans); letter-spacing: 0.04em; white-space: nowrap; }
+.rn-menu__item[aria-disabled="true"] { color: var(--ink-muted); opacity: .6; cursor: default; }
+.zy-nochev { flex: none; width: 20px; }
+.zy-cmdbar { display: flex; flex: none; align-items: center; gap: var(--space-1); min-height: 52px; padding: 0 var(--space-2); border-bottom: 1px solid var(--line); background: var(--surface-raised); }
+.zy-cmdbar .zy-menubar__btn { min-height: 44px; min-width: 44px; padding: 0 var(--space-3); font-size: 14px; }
+.zy-cmdbar .zy-menubar__btn[aria-expanded="true"] { background: var(--surface); }
+.zy-cmdbar__gap { flex: 1 1 0; }
+@media (hover: hover) {
+  .zy-cmdbar .zy-menubar__btn:hover { background: var(--surface); }
+}
+
+/* ---------- 窗口里的内容 ---------- */
+.zy-main { position: relative; flex: 1 1 0; min-height: 0; overflow-x: hidden; overflow-y: auto; container: zy-main / inline-size; }
+.zy-main:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.zy-stage { display: grid; gap: var(--space-6); width: 100%; max-width: 760px; margin: 0 auto; padding: var(--space-5) var(--space-4) var(--space-6); }
+.zy-stage--one { max-width: 720px; }
+.zy-stage--fill { max-width: none; min-height: 100%; }
+.zy-stage--wide { max-width: 1560px; gap: var(--space-4); }
+.zy-hero, .zy-detail { display: flex; flex-direction: column; min-width: 0; }
+.zy-hero { gap: var(--space-4); }
+.zy-detail { gap: var(--space-3); }
+.zy-hero > h1:focus, .zy-stage h1:focus { outline: none; }
+.zy-kicker { margin: 0; }
+.zy-lede { margin: 0; color: var(--ink); font: 400 16px/28px var(--font-sans); max-width: var(--measure); }
+.zy-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.zy-actions > .rn-caption { flex: 1 1 200px; }
+.zy-kbd { color: var(--ink-muted); font: 500 14px/20px var(--font-sans); letter-spacing: 0.04em; white-space: nowrap; }
+.zy-path { margin: 0; overflow-wrap: anywhere; }
+.zy-dest { display: flex; flex-direction: column; gap: var(--space-2); }
+.zy-dest__row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); }
+.zy-count { color: var(--ink); font: 500 14px/20px var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.zy-count small { margin-left: var(--space-1); color: var(--ink-muted); font: 400 13px/20px var(--font-sans); }
+.zy-flow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); margin-top: var(--space-1); color: var(--ink-muted); }
+.zy-flow > .rn-icon { width: 16px; height: 16px; }
+.zy-row-icon--success { color: var(--success) !important; }
+.zy-row-icon--warning { color: var(--warning) !important; }
+.zy-row-icon--danger { color: var(--danger) !important; }
+.zy-row-icon--accent { color: var(--accent-text) !important; }
+.zy-big { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); }
+.zy-big .rn-figure { font-size: 36px; line-height: 44px; }
+.zy-progress { display: flex; flex-direction: column; gap: var(--space-2); }
+.zy-satin-text { display: flex; flex-direction: column; gap: var(--space-3); }
+.zy-satin-text .rn-body { color: var(--ink); }
+.zy-drop { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-3); min-height: 360px; background: var(--accent-soft); text-align: center; }
+.zy-drop > .rn-icon { width: 32px; height: 32px; color: var(--accent-text); }
+.zy-drop .rn-body { color: var(--ink); }
+.zy-note { display: flex; align-items: flex-start; gap: var(--space-2); margin: 0; color: var(--ink-muted); font: 400 14px/20px var(--font-sans); }
+.zy-note > .rn-icon { margin-top: 0; }
+
+@container zy-main (min-width: 600px) {
+  .zy-stage { padding: var(--space-6) var(--space-5) var(--space-7); }
+}
+@container zy-main (min-width: 1024px) {
+  .zy-stage { padding: var(--space-7) var(--space-6); }
+  .zy-stage--split { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: var(--space-7); max-width: 1320px; align-items: start; }
+  .zy-stage--split > .zy-hero { position: sticky; top: var(--space-7); }
+  .zy-stage--wide { padding-top: var(--space-5); }
+}
+
+/* ---------- 问题清单：一份内容，窄的时候每条竖着排，宽的时候排成几栏 ---------- */
+.zy-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); }
+.zy-tools__head { display: flex; flex: 1 1 260px; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); min-width: 0; }
+.zy-tools__search { flex: 1 1 260px; max-width: 420px; }
+.zy-tools__bulk { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.zy-issues { margin: 0; padding: 0; overflow: hidden; list-style: none; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-raised); }
+.zy-issues > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name acts" "dir acts" "kind kind" "todo todo"; gap: var(--space-1) var(--space-3); align-items: start; padding: var(--space-3) var(--space-4); }
+.zy-issues > li + li { border-top: 1px solid var(--line); }
+.zy-issues > .zy-issues__head { display: none; }
+.zy-issues > li[hidden] { display: none; }
+.zy-issue__name { grid-area: name; color: var(--ink); overflow-wrap: anywhere; }
+.zy-issue__dir { grid-area: dir; color: var(--ink-muted); font: 500 13px/20px var(--font-mono); overflow-wrap: anywhere; }
+.zy-issue__kind { grid-area: kind; display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.zy-issue__todo { grid-area: todo; color: var(--ink); font: 400 14px/20px var(--font-sans); }
+.zy-issue__acts { grid-area: acts; display: flex; gap: var(--space-1); }
+/* 紧凑目标：行里的两个图标钮 36px，只给鼠标和键盘。 */
+.zy-mini { display: grid; place-items: center; width: 36px; height: 36px; margin: 0; padding: 0; border: 1px solid var(--line-strong); border-radius: var(--radius-pill); background: var(--surface-raised); color: var(--ink); cursor: pointer; }
+.zy-mini > .rn-icon { width: 18px; height: 18px; }
+.zy-mini:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.zy-mini:active { background: var(--surface-sunken); }
+@media (hover: hover) { .zy-mini:hover { background: var(--surface); } }
+.zy-more { margin: 0; padding: var(--space-3) var(--space-4); color: var(--ink-muted); font: 400 14px/20px var(--font-sans); }
+@container zy-main (min-width: 1024px) {
+  .zy-issues > li { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr) 136px minmax(0, 5fr) auto; grid-template-areas: "name dir kind todo acts"; gap: var(--space-4); }
+  .zy-issues > .zy-issues__head { display: grid; padding-top: var(--space-2); padding-bottom: var(--space-2); color: var(--ink-muted); font: 400 13px/20px var(--font-sans); }
+  .zy-issues__head > span:last-child { width: 76px; }
+}
+
+/* ---------- 浮层留在窗口里 ---------- */
+.zy-window > .rn-scrim { position: absolute; }
+.zy-dialog--wide { width: min(100%, 560px); }
+.zy-dialog__body { display: flex; flex-direction: column; gap: var(--space-4); margin-top: var(--space-4); }
+.zy-group { display: flex; flex-direction: column; gap: var(--space-1); margin: 0; padding: 0; border: 0; min-width: 0; }
+.zy-group > legend, .zy-group__name { padding: 0; color: var(--ink); font: 500 14px/20px var(--font-sans); }
+.zy-pick { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding-left: 37px; }
+.zy-pick > .rn-well { flex: 1 1 220px; min-width: 0; padding: var(--space-2) var(--space-3); }
+.rn-field__error.zy-pick { gap: var(--space-1); }
+.zy-license { max-height: 132px; overflow: auto; }
+.zy-license:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.zy-keys { margin: 0; padding: 0; list-style: none; }
+.zy-keys > li { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-4); padding: var(--space-2) 0; font: 400 14px/20px var(--font-sans); }
+.zy-keys > li + li { border-top: 1px solid var(--line); }
+.zy-toast { position: absolute; z-index: 50; left: 50%; bottom: var(--space-5); width: max-content; max-width: calc(100% - var(--space-6)); transform: translateX(-50%); box-shadow: var(--shadow-float); }
+
+@media (prefers-reduced-motion: reduce) { .zy-window *, .zy-window *::before, .zy-window *::after { transition: none !important; animation: none !important; } }
+/* 只给读屏听的那一句，放在标题栏的纯色底上（看不见，位置只为了量对比度时不落在窗口边上）。 */
+.zy-window > .rn-sr { top: 2px; left: 120px; }
+
+.zy-cmdbar__sub { flex: 1 1 0; min-width: 0; padding: 0 var(--space-3); text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: 400 13px/20px var(--font-sans); }
+.zy-more { display: flex; justify-content: center; }
+.zy-notes { margin: 0; padding: 0; list-style: none; }
+.zy-dest .rn-banner { margin-top: var(--space-1); }
+.zy-license { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; }
+.zy-paths { display: flex; flex-direction: column; gap: var(--space-2); }
+button:disabled { cursor: default; }
+.rn-dialog__title:focus, .rn-empty__title:focus { outline: none; }
+/* 缎面本来全由花边那一层画。Mac 的网页引擎偶尔漏画那一层的上半截（遮罩图晚到），所以底下再垫一块同样的缎面；高度到扇贝的孔为止，孔还是透的。 */
+.rn-satin.rn-has-hem { background: linear-gradient(var(--satin-angle), var(--satin-1) 0%, var(--satin-3) 28%, var(--satin-2) 44%, var(--satin-1) 60%, var(--satin-4) 100%) 0 0 / 100% calc(100% - 6px) no-repeat; }
+.zy-license > div { content-visibility: auto; contain-intrinsic-size: auto 420px; }
+.zy-license > div + div { margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--line-strong); }
+/* Mac 的红黄绿三个钮是系统画在网页上面的，对话框不要伸到它们底下 */
+[data-os="mac"] .rn-scrim { padding-top: 56px; }

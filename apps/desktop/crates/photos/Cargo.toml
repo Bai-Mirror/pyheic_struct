@@ -1,0 +1,17 @@
+[package]
+name = "stillmoves-photos"
+description = "Hands finished Live Photos to Apple's Photos app through the system's own interface"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSError", "NSString", "NSURL"] }
+objc2-photos = { version = "0.3", default-features = false, features = ["std", "PHPhotoLibrary", "PHAssetCreationRequest", "PHAssetChangeRequest", "PHAssetResource", "PHChangeRequest", "PhotosTypes", "block2", "dispatch2"] }
+
+[lints]
+workspace = true

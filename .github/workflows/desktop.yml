@@ -1,0 +1,137 @@
+name: Desktop app
+
+# Builds and tests the Mac and Windows app. The results are only kept as artifacts of the run:
+# nothing is released or uploaded anywhere else. Packages are only built if every test passed.
+# The Mac app is signed and notarised once the secrets below exist; until then it is not, and its name says so.
+# Do not tag the desktop app `v…`: that name starts publish.yml, which uploads the Python package to PyPI.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "apps/desktop/**"
+      - "core/**"
+      - ".github/workflows/desktop.yml"
+  pull_request:
+    paths:
+      - "apps/desktop/**"
+      - "core/**"
+      - ".github/workflows/desktop.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: apps/desktop
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            apps/desktop/target
+          key: test-${{ matrix.os }}-${{ hashFiles('apps/desktop/Cargo.lock') }}
+      - name: Every loss and problem has words in both languages
+        run: node scripts/check-text.mjs
+      - name: Licences are complete and up to date
+        if: runner.os == 'macOS'
+        run: cargo fetch --locked && python3 scripts/licences.py --check
+      - name: Lint
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Tests of the batch engine
+        run: cargo test --locked -p stillmoves-batch
+      - name: Full, unplugged and foreign disks
+        if: runner.os == 'macOS'
+        run: cargo test --locked -p stillmoves-batch --test disks -- --ignored --test-threads 1
+      - name: Kill it halfway, again and again
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --locked --release -p stillmoves-batch --example drive
+          python3 scripts/stress.py target/release/examples/drive "$RUNNER_TEMP/stress" 3000 20
+
+  windows:
+    name: Windows ${{ matrix.arch }}
+    # Not waiting for the tests until they have run on Windows once; put "needs: test" back before any release.
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, target: x86_64-pc-windows-msvc }
+          - { arch: arm64, target: aarch64-pc-windows-msvc }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
+      - run: npm ci
+      - run: npx tauri build --target ${{ matrix.target }} --bundles nsis -- --locked
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: still-moves-windows-${{ matrix.arch }}-unsigned
+          path: |
+            apps/desktop/target/${{ matrix.target }}/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  mac:
+    name: Mac, Apple silicon and Intel
+    needs: test
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin && rustup default stable
+      - run: npm ci
+      - name: Build, and sign if there is something to sign with
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          if [ -n "$APPLE_API_KEY_P8" ]; then
+            umask 077
+            printf '%s' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/key.p8"
+            export APPLE_API_KEY_PATH="$RUNNER_TEMP/key.p8"
+          fi
+          unset APPLE_API_KEY_P8
+          scripts/build-mac.sh
+      - name: Remove the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/key.p8"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: still-moves-mac-universal
+          path: apps/desktop/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 14
