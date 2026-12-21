@@ -1,6 +1,0 @@
-Pillow>=10.0.0
-pillow-heif>=0.15.0
-piexif>=1.1.3
-
-[full]
-exiftool-wrapper>=0.3.0

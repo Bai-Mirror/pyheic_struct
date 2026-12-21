@@ -14,7 +14,7 @@ The conversion pipeline is powered by a set of reusable tools for inspecting, ed
 - **Deep HEIC inspection**: `HEICFile` exposes `ftyp`, `meta`, `iloc`, `iinf`, `iprp`, and references for debugging.
 - **Safe rebuild pipeline**: `HEICBuilder` recalculates offsets and references to avoid corrupted files.
 - **CLI + Python API**: run a one-shot conversion script or integrate with your own workflow.
-- **Sample assets included**: compare the supplied Samsung source, converted outputs, and Apple originals.
+- **Sample assets included**: generated Samsung and iPhone samples plus both conversion results (see `examples/README.md`).
 
 ---
 

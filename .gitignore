@@ -7,3 +7,5 @@ test_output/
 *.txt
 dist/
 *.egg-info/
+.DS_Store
+.venv/
