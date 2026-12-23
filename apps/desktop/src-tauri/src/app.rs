@@ -201,6 +201,13 @@ pub fn opened(dir: &Path) -> Stage {
     Stage::Resume(j)
 }
 
+/// The disk of an original may take long to answer, and until then the window has to go on and to close. So the stage
+/// is not locked while it is looked at.
+fn stays(stage: &Mutex<Stage>, f: &Filter, from: usize) -> Option<Page<StayRow>> {
+    let job = lock(stage).job()?.clone();
+    Some(job.stays(f, from, PAGE))
+}
+
 /// What is known of an original of which nobody can say where it is, for the notification.
 fn doubt(by: &BTreeMap<String, u64>, bin: &str) -> (String, String) {
     if by.contains_key("vanished") {
@@ -1017,7 +1024,7 @@ impl App {
         }
     }
     pub fn stays(&self, f: &Filter, from: usize) -> Option<Page<StayRow>> {
-        Some(lock(&self.stage).job()?.stays(f, from, PAGE))
+        stays(&self.stage, f, from)
     }
     pub fn path_of(&self, i: u32) -> Option<PathBuf> {
         let g = lock(&self.stage);
@@ -1039,7 +1046,7 @@ impl App {
             (Stage::Review(x), _, List::Hints) => ids(x.hints(f, 0, all), |r| r.i),
             (Stage::Review(x), _, List::Skips) => ids(x.skips(f, 0, all), |r| r.i),
             (_, Some(j), List::Skips) => ids(j.skips(f, 0, all), |r| r.i),
-            (_, Some(j), List::Stays) => ids(j.stays(f, 0, all), |r| r.i),
+            (_, Some(j), List::Stays) => j.stay_ids(f),
             (_, Some(j), List::Problems) => ids(j.problems(f, 0, all), |r| r.i),
             (_, Some(j), List::Losses) => ids(j.losses(f, 0, all), |r| r.i),
             (_, Some(j), List::Hints) => ids(j.hints(f, 0, all), |r| r.i),
@@ -1214,6 +1221,30 @@ mod tests {
                 assert!(due(a, b, long));
             }
         }
+    }
+
+    /// Both the batch and the window go on while a disk does not answer.
+    #[test]
+    fn nothing_waits_for_the_place_of_an_original() {
+        let (stage, looked, _place) = crate::pages::half_gone();
+        let stage = Arc::new(Mutex::new(stage));
+        let (s, n) = (stage.clone(), looked.clone());
+        stillmoves_batch::LOOKING.set(Some(Box::new(move || {
+            n.fetch_add(1, Ordering::SeqCst);
+            let job = s.try_lock().expect("the window waits").job().cloned();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || tx.send(job.unwrap().tally().total));
+            let answer = rx.recv_timeout(Duration::from_secs(5));
+            answer.expect("the batch waits");
+        })));
+        let all = Filter::default();
+        let rows = stays(&stage, &all, 0).unwrap().rows;
+        assert_eq!((rows.len(), rows[0].went.len()), (1, 1));
+        assert_eq!(looked.load(Ordering::SeqCst), 1);
+        // copying the paths looks at nothing
+        let ids = lock(&stage).job().unwrap().stay_ids(&all);
+        assert_eq!((ids, looked.load(Ordering::SeqCst)), (vec![rows[0].i], 1));
+        stillmoves_batch::LOOKING.set(None);
     }
 
     #[test]

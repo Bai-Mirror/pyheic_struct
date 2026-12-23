@@ -1338,6 +1338,19 @@ fn nothing_is_closed_while_it_is_open_what_became_of_an_original() {
     j.hold(true).unwrap();
 }
 
+/// A Live Photo whose movie went before the program was killed, and whose picture was changed since.
+pub fn half_gone() -> (Stage, Arc<std::sync::atomic::AtomicU64>, Place) {
+    let p = Place::new("half-gone");
+    live(&p, "b", 2);
+    let bin = die_before(&p, "b.HEIC");
+    let r = killed(p, folder(true), bin);
+    fs::write(r.p.src.join("b.HEIC"), OTHER).unwrap();
+    let End::Killed(dir) = &r.end else {
+        unreachable!()
+    };
+    (opened(dir), Arc::default(), r.p)
+}
+
 /// “Choose Others” that cannot be noted: that is said once, and then nobody is held up. The next window asks again
 /// about that batch, and it is as it was.
 #[test]

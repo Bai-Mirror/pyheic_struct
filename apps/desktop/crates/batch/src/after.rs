@@ -135,8 +135,20 @@ fn now(p: &Path, want: Stamp) -> Now {
     }
 }
 
-/// Is the original where it was, just as it was?
+#[cfg(any(test, feature = "testing"))]
+thread_local! {
+    /// Called whenever a list looks at the place of an original, which may take long on a disk in the network.
+    pub static LOOKING: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Is the original where it was, just as it was? A disk in the network may take long to answer.
 pub(crate) fn is_here(f: &File) -> bool {
+    #[cfg(any(test, feature = "testing"))]
+    LOOKING.with_borrow(|h| {
+        if let Some(h) = h {
+            h()
+        }
+    });
     matches!(now(&f.0, f.1), Now::Here)
 }
 

@@ -942,8 +942,35 @@ impl Job {
     pub fn skips(&self, f: &Filter, from: usize, most: usize) -> Page<SkipRow> {
         lock(&self.inner).rows().skips(f, from, most)
     }
-    /// Originals that were to be moved and are still there. Empty if the user never wanted that.
+    /// Originals that were to be moved and are still there. Empty if the user never wanted that. This may look at
+    /// the places of originals, so nothing may be locked meanwhile that others wait for.
     pub fn stays(&self, f: &Filter, from: usize, most: usize) -> Page<StayRow> {
+        let p = self.stay_rows(f, from, most);
+        let rows = p.rows.into_iter().map(|(mut r, went)| {
+            // the user may have put it back already
+            let went = went.iter().filter(|f| !crate::after::is_here(f));
+            r.went = went.map(|(p, _)| crate::shown(p)).collect();
+            r
+        });
+        Page {
+            rows: rows.collect(),
+            shown: p.shown,
+            all: p.all,
+            retry: p.retry,
+        }
+    }
+    /// Which originals [`Job::stays`] would list, without looking at any of them.
+    pub fn stay_ids(&self, f: &Filter) -> Vec<u32> {
+        let p = self.stay_rows(f, 0, usize::MAX);
+        p.rows.iter().map(|(r, _)| r.i).collect()
+    }
+    /// The rows, and what of each went to the trash.
+    fn stay_rows(
+        &self,
+        f: &Filter,
+        from: usize,
+        most: usize,
+    ) -> Page<(StayRow, Vec<crate::after::File>)> {
         let g = lock(&self.inner);
         let books = lock(&self.imported);
         let row = |i: usize, e: &Entry| {
@@ -960,27 +987,25 @@ impl Job {
             let lost = crate::after::is_lost(why);
             let went = e.movie.iter().chain(std::iter::once(&e.file));
             let went = went.take(if lost { e.went.len() } else { 0 });
-            // the user may have put it back already
-            let went = went.map(|s| (g.path(s), s.stamp));
-            let went = went.filter(|f| !crate::after::is_here(f));
-            let went = went.map(|(p, _)| crate::shown(&p)).collect();
+            let went = went.map(|s| (g.path(s), s.stamp)).collect();
             let made = match folder.filter(|_| lost) {
                 Some(d) => e.results(&d.join(&e.made), &e.stem),
                 None => vec![],
             };
             let made = made.iter().map(|p| crate::shown(p));
             let made = made.collect();
-            Some(StayRow {
+            let row = StayRow {
                 i: i as u32,
                 name: e.file.name.to_string_lossy().into_owned(),
                 folder: g.rows().folder(e),
                 why: why.into(),
                 detail,
-                went,
+                went: vec![],
                 made,
-            })
+            };
+            Some((row, went))
         };
-        page(&g.entries, from, most, row, |r| {
+        page(&g.entries, from, most, row, |(r, _)| {
             (f.has(&[&r.why]) && f.finds(&r.name, &r.folder), false)
         })
     }
