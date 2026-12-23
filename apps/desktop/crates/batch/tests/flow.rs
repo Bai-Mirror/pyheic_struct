@@ -1281,3 +1281,43 @@ fn network_names_are_shown_as_people_write_them() {
         assert!(Path::new(s).exists(), "{s}");
     }
 }
+
+/// What the user is told before starting, `movable` and what stays for certain, is everything there is to convert,
+/// and it is what happens.
+#[test]
+fn the_numbers_before_are_those_after() {
+    type Fill = fn(&Place);
+    // moved, stay because something is lost, stay only because the movie is shared
+    let cases: [(&str, Fill, [u64; 3]); 5] = [
+        ("shared", |p| sharing(p, "s", 1, false), [0, 0, 2]),
+        ("lossy", |p| drop(p.put("l.jpg", &lossy(2))), [0, 1, 0]),
+        ("shared and lossy", |p| sharing(p, "b", 3, true), [0, 2, 0]),
+        ("none", |p| live(p, "a", 4), [1, 0, 0]),
+        (
+            "all",
+            |p| {
+                sharing(p, "s", 1, false);
+                p.put("l.jpg", &lossy(2));
+                sharing(p, "b", 3, true);
+                live(p, "a", 4);
+                p.put("c.heic", &samsung(5));
+            },
+            [2, 3, 2],
+        ),
+    ];
+    for (name, fill, [go, keep, shared]) in cases {
+        let p = Place::new(&format!("numbers-{}", name.replace(' ', "-")));
+        fill(&p);
+        let t = p.look().tally();
+        assert_eq!((t.movable, t.keep, t.shared), (go, keep, shared), "{name}");
+        assert_eq!(t.movable + t.keep + t.shared, t.total, "{name}");
+        let j = p.job(trash());
+        let bin = Bin::new(&p);
+        assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
+        let t = j.tally();
+        let why = |w: &str| t.stay_by.get(w).copied().unwrap_or(0);
+        assert_eq!((t.moved, t.stayed), (go, keep + shared), "{name}: {t:?}");
+        assert_eq!((why("lost"), why("shared")), (keep, shared), "{name}");
+        assert_eq!((t.movable, t.keep, t.shared), (go, keep, shared), "{name}");
+    }
+}

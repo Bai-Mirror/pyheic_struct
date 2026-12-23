@@ -162,6 +162,17 @@ impl Snapshot {
         self.dests = j.dests().iter().filter(there).map(|p| shown(p)).collect();
         self.source = shown(&j.source());
     }
+    /// What was found, before anything is done with it.
+    pub fn found(&mut self, f: &Found) {
+        self.counts = f.counts.clone();
+        self.tally = f.tally();
+        self.scan_ms = f.took.as_millis() as u64;
+        self.source = shown(&f.source());
+        if self.tally.total <= 8 {
+            self.first = f.first(8);
+        }
+        self.place = effective(&self.plan, &self.tally);
+    }
 }
 
 /// What the window begins with. If the program was killed while an original was being moved, it is found out first
@@ -308,14 +319,7 @@ impl App {
         if let Some(j) = &job {
             s.fill(j);
         } else if let Some(f) = &found {
-            s.counts = f.counts.clone();
-            s.tally = f.tally();
-            s.scan_ms = f.took.as_millis() as u64;
-            s.source = shown(&f.source());
-            if s.tally.total <= 8 {
-                s.first = f.first(8);
-            }
-            s.place = effective(&s.plan, &s.tally);
+            s.found(f);
             let parent = lock(&self.parent).clone();
             s.dest = Some(self.place(parent.as_deref(), s.place));
         }

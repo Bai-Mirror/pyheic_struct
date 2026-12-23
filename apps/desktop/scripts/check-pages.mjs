@@ -73,6 +73,13 @@ async function open() {
     return said;
   };
   const out = { text: main.innerText, bar: document.querySelector('#sub').textContent, acts: [...main.querySelectorAll('[data-act]')].map(b => b.dataset.act), lists: {}, shows: {} };
+  // before originals move, the numbers are shown once more
+  const start = main.querySelector('[data-act="start"]');
+  if (window.__TAURI__ && start && document.querySelector('.f2-review')) {
+    start.click(); await nap();
+    out.dialog = document.querySelector('#overlay').innerText; out.buttons = [...document.querySelectorAll('#overlay [data-act]')].map(b => b.dataset.act);
+    document.querySelector('#overlay [data-act="close"]').click(); await nap();
+  }
   const folder = main.querySelector('[data-act="new"]');
   if (folder) out.shows.new = await show(folder);
   for (const act of new Set(offered())) {
@@ -99,7 +106,7 @@ async function tab() {
   return sessionId;
 }
 let turn = 0;
-async function look(sessionId, { name, state, lists, truth }, zh, win) {
+async function look(sessionId, { name, state, lists, truth, then }, zh, win) {
   const me = ++turn, errors = [], s = (m, p) => send(m, p, sessionId);
   const hear = m => { if (m.sessionId === sessionId && m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description ?? 'an error'); };
   listeners.add(hear);
@@ -140,6 +147,19 @@ async function look(sessionId, { name, state, lists, truth }, zh, win) {
   if (n.apart && !away && !(zh ? /分开了|下落不明|不在原处，也没法确认/ : / apart|not accounted for|not confirmed to be/).test(text) && !cut.test(text)) wrong('not a word about a photo without its movie');
   if (T.cut && !away && !cut.test(text)) wrong('not a word about the one that was interrupted');
   if (T.vanished && !p.acts.includes('stays:vanished')) wrong('no way to see which are lost');
+  // what is said before starting, and what then happened
+  if (then) {
+    seen.before = (seen.before ?? 0) + 1;
+    const d = (p.dialog ?? '').replace(/\s+/g, ' '), get = re => +(d.match(re)?.[1] ?? 0), none = zh ? /这批的原片都会留下/ : /[Aa]ll originals of this batch will stay/;
+    const most = get(zh ? /最多移走 (\d+) 张/ : /At most (\d+) photos? moved/), stay = get(zh ? /一定留下 (\d+) 张/ : /(\d+) photos? always stays?/);
+    const lose = get(zh ? /(\d+) 张会丢东西/ : /(\d+) loses? something/), share = get(zh ? /(\d+) 张和别的照片共用/ : /(\d+) shares? /);
+    if (most + stay !== T.total) wrong(`at most ${most} and ${stay} for certain are not ${T.total}: ${d}`);
+    if (most !== then.moved || stay !== then.stayed) wrong(`said ${most} and ${stay}, but ${then.moved} moved and ${then.stayed} stayed`);
+    if (lose !== (then.by.lost ?? 0) || share !== (then.by.shared ?? 0)) wrong(`said ${lose} lose and ${share} share, but ${JSON.stringify(then.by)}`);
+    if (none.test(d) !== !then.moved || none.test(text) !== !then.moved) wrong('all stay, or not? ' + d);
+    if (p.buttons.includes('go') !== !!then.moved) wrong('buttons: ' + p.buttons);
+    if (stay && !(zh ? new RegExp(`(一定留下 ${stay} 张|都会留下)`) : new RegExp(`(Staying for certain: ${stay} photo|will stay)`)).test(text)) wrong(`the page does not say that ${stay} stay: ${text}`);
+  }
   // everything is converted, but not everything is done
   if (/^(stopped|resume)$/.test(state.stage) && T.total === T.done + T.failed) {
     const all = text + ' ' + p.bar, move = zh ? /(\d+) 张原片(?:还)?没移/ : /(\d+) originals? not moved/, photos = zh ? /(\d+) 张还没放进“照片”/ : /(\d+) photos? not in Photos yet/;
@@ -204,6 +224,6 @@ try {
 }
 
 // what has to have been tried, or the checks above mean nothing
-for (const need of ['stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal', 'finished try again and move', 'stopped after converting', 'resume after converting']) if (!seen[need]) bad.push(`never tried: ${need}`);
+for (const need of ['before', 'stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal', 'finished try again and move', 'stopped after converting', 'resume after converting']) if (!seen[need]) bad.push(`never tried: ${need}`);
 console.log(`${pages.length} endings, ${count} pages, lists opened: ${Object.entries(seen).map(x => x.join(' ')).join(', ')}`);
 if (bad.length) { console.error(bad.join('\n')); process.exit(1); }

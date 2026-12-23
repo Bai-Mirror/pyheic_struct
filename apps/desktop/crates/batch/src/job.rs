@@ -437,6 +437,9 @@ pub struct Tally {
     pub makers: BTreeMap<String, u64>,
     /// Originals that may go to the trash if the user wants that: at most so many.
     pub movable: u64,
+    /// Originals that stay for certain only because another photo uses the same movie. Those that also lose
+    /// something important are in `keep`, so `movable + keep + shared` is everything converted or about to be.
+    pub shared: u64,
     /// Originals in the trash.
     pub moved: u64,
     /// Originals that stayed although the user chose to move them, and why. Without what was never converted.
@@ -1639,7 +1642,11 @@ pub(crate) fn tally(list: &[Entry], which: Which) -> Tally {
             }
             State::Fine | State::Skipped => {}
         }
-        t.movable += u64::from(!e.keep_original() && !e.shared);
+        match (e.keep_original(), e.shared) {
+            (true, _) => {}
+            (false, true) => t.shared += 1,
+            (false, false) => t.movable += 1,
+        }
         let hints: BTreeSet<&str> = e.hints.iter().map(|n| &*n.code).collect();
         t.hinted += u64::from(!hints.is_empty());
         for k in hints {

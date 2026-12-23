@@ -98,6 +98,12 @@
   /* 轮到的时候就已经不在原处的：不是照样移的，也不能说“留下” */
   function absent() { return (S.tally.stay_by.gone || 0) + (S.tally.failed_by.missing || 0); }
   function kept() { return S.plan.trash ? S.tally.stayed + S.tally.failed - absent() : 0; }
+  /* 开始前就知道一定留下的：会丢东西的，和只因为共用一个 MOV 的 */
+  function certain() { return S.tally.keep + S.tally.shared; }
+  function certainWhy() {
+    var k = S.tally.keep, s = S.tally.shared;
+    return join([k && t(photos(k) + '会丢东西', num(k) + (k === 1 ? ' loses something' : ' lose something')), s && t(photos(s) + '和别的照片共用一个 MOV', num(s) + (s === 1 ? ' shares its MOV with another photo' : ' share a MOV with another photo'))]);
+  }
   /* “留下的原片”那张清单里一共几行，下落不明的也在里面 */
   function stayRows() { return S.plan.trash ? S.tally.stayed + S.tally.failed + S.tally.vanished : 0; }
   /* 说原片的话只从这里出，跟着选择和账走 */
@@ -166,7 +172,7 @@
     if (tight) { a2 += say(t('这块盘可能不够放。满了会自己停下，转好的都在。以前转过的不占新地方。', 'This disk may be too small. It stops when the disk is full and keeps what is done.'), true); }
 
     if (P_.trash) {
-      a3 = say(t('新文件核对过，才把它的原片' + W.toTrash + '，清空以前能放回原处。' + (T.keep ? '会丢东西的 ' + photos(T.keep) + '和没转成的，原片都留下。' : '没转成的，原片留下。'), 'An original goes to the ' + W.trash + ' only after its new file has been checked, and can be put back until the ' + W.trash + ' is emptied. ' + (T.keep ? 'Originals of the ' + num(T.keep) + ' that lose something, and of any that fail, stay.' : 'Originals of any that fail stay.')), true) +
+      a3 = say(T.movable ? t('新文件核对过，才把它的原片' + W.toTrash + '，清空以前能放回原处。' + (certain() ? '一定留下 ' + photos(certain()) + '：' + certainWhy() + '。没转成的也留下。' : '没转成的，原片留下。'), 'An original goes to the ' + W.trash + ' only after its new file has been checked, and can be put back until the ' + W.trash + ' is emptied. ' + (certain() ? 'Staying for certain: ' + photos(certain()) + ' (' + certainWhy() + '). ' : '') + 'Originals of any that fail stay.') : t('这批的原片都会留下，没有能移走的：' + certainWhy() + '。', 'All originals of this batch will stay; none can be moved: ' + certainWhy() + '.'), true) +
         (S.bins === 'some' ? say(t('有的原片所在的盘没有' + W.trash + '，那些原片留下，不会直接删。', 'Some originals are on a disk without a ' + W.trash + '. Those stay; nothing is deleted.'), true) : '') +
         '<p class="rn-caption">' + t('这一项不会记住，每一批都要自己选。', 'This choice is never remembered. You pick it for every batch.') + '</p>';
     } else {
@@ -587,10 +593,14 @@
   }
   /* 开始前对一次数：只有选了移走原片才有 */
   function confirmDialog() {
-    var T = S.tally;
+    var T = S.tally, sure = certain() ? { icon: 'shield', tone: 'accent', title: t('一定留下 ' + photos(certain()), photos(certain()) + (certain() === 1 ? ' always stays' : ' always stay')), meta: certainWhy() + t('。', '. ') + (T.keep ? t('会丢的是录音、景深或编辑记录这些，只有原片里有。', 'What is lost is sound, depth, edits or the like, which only the original has. ') : '') + (T.shared ? t('移走共用的 MOV 会伤到别的照片。', 'Moving a shared MOV would harm the other photo.') : '') } : null;
+    if (!T.movable) {
+      return dialog(t('这批的原片都会留下', 'All originals of this batch will stay'), t('没有能移走的，所以这次只转，原片都留着。', 'None of them can be moved, so this only converts and keeps the originals.'), list([sure]).replace('rn-list', 'rn-list f2-sum'),
+        MAC ? btn('', t('取消', 'Cancel'), act('close')) + btn('primary', t('开始转，原片留着', 'Convert, Keep Originals'), act('gokeep')) : btn('primary', t('开始转，原片留着', 'Convert, Keep Originals'), act('gokeep')) + btn('', t('取消', 'Cancel'), act('close'))).replace('rn-dialog__actions', 'rn-dialog__actions f2-dialog-actions');
+    }
     var body = list([
       { icon: 'trash', tone: 'warning', title: t('最多移走 ' + photos(T.movable), 'At most ' + photos(T.movable) + ' moved'), meta: t('全部转完以后，新文件从头到尾再核对一遍，对得上才移它的原片。照片和 MOV 一起移。', 'After everything is converted, each new file is read back and checked. Only then does its original move, photo and MOV together.') + (MAC ? '' : t('<strong>回收站可能放不下，放不下的留在原处。</strong>', ' <strong>The Recycle Bin may be too small. What does not fit stays.</strong>')) },
-      T.keep && { icon: 'shield', tone: 'accent', title: t('一定留下 ' + photos(T.keep), photos(T.keep) + ' always stay'), meta: t('新文件里会少录音、景深或编辑记录这些的，原片留着。', 'Their new files lose sound, depth, edits or the like, so the originals stay.') },
+      sure,
       { icon: 'shield', tone: 'accent', title: t('没转成的、以前转过的也留下', 'Any that fail or were converted before stay too'), meta: t((skippedAll() ? '跳过的 ' + photos(skippedAll()) + '、' : '') + '不用转的，本来就不动。', (skippedAll() ? 'Nor are the ' + num(skippedAll()) + ' skipped or others touched.' : 'What needs no converting is not touched.')) }
     ]).replace('rn-list', 'rn-list f2-sum') + '<p class="zy-note">' + ic('info') + '<span>' + t('移走的先在' + W.trash + '里，能放回原处。你清空了，或者系统自动清理了，就找不回了。', 'They can be put back until the ' + W.trash + ' is emptied, by you or by the system.') + (S.bins === 'some' ? t('没有' + W.trash + '的盘上，原片留下。', ' On a disk without one, originals stay.') : '') + '</span></p>';
     var go = btn('primary', t('开始转，转好后移走', 'Convert, Then Move'), act('go')), stays = btn('outline', t('这次留着原片，只转', 'Convert, Keep Originals'), act('gokeep')), no = btn('', t('取消', 'Cancel'), act('close'));

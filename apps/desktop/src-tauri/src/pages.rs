@@ -584,6 +584,57 @@ fn follow(k: usize, title: &str, make: &Make) -> Vec<(&'static str, Value)> {
     pages
 }
 
+/// Before anything is done, with moving chosen: what is found, and what a whole run then does with it.
+fn reviews() -> Vec<Value> {
+    type Fill = fn(&Place);
+    let cases: [(&str, Fill); 7] = [
+        ("only shared ones", |p| sharing(p, "s", 1, false)),
+        ("only one that loses", |p| drop(p.put("l.jpg", &lossy(2)))),
+        ("shared and losing", |p| sharing(p, "b", 3, true)),
+        ("shared, and others that lose", |p| {
+            sharing(p, "s", 1, false);
+            sharing(p, "b", 3, true);
+        }),
+        ("only one to move", |p| drop(p.put("a.heic", &samsung(4)))),
+        ("one of each", fill),
+        ("everything", |p| {
+            fill(p);
+            sharing(p, "s", 7, false);
+            sharing(p, "t", 8, true);
+            p.put("e.heic", &samsung(9));
+        }),
+    ];
+    let mut pages = Vec::new();
+    for (k, (name, fill)) in cases.into_iter().enumerate() {
+        let p = Place::new(&format!("review-{k}"));
+        fill(&p);
+        let f = p.look();
+        let mut s = Snapshot::blank("review", None, folder(true), Settings::default());
+        s.found(&f);
+        let mut s = json!(s);
+        s["bins"] = json!("all");
+        s["dest"] = json!({ "path": "/x/in (converted)", "parent": null, "problem": null, "free": 1u64 << 40, "need": 1 << 20 });
+        let (a, all) = (Filter::default(), usize::MAX);
+        let lists = json!({
+            "problems": f.problems(&a, 0, all).rows,
+            "losses": f.losses(&a, 0, all).rows,
+            "hints": f.hints(&a, 0, all).rows,
+            "skips": f.skips(&a, 0, all).rows,
+        });
+        let j = p.job(folder(true));
+        assert_eq!(
+            work(&j, &Shelf::default(), &Bin::new(&p)),
+            Stop::Finished,
+            "{name}"
+        );
+        let t = j.tally();
+        let then =
+            json!({ "moved": t.moved, "stayed": t.stayed, "failed": t.failed, "by": t.stay_by });
+        pages.push(json!({ "name": name, "state": s, "lists": lists, "truth": {}, "then": then }));
+    }
+    pages
+}
+
 #[test]
 fn the_window_is_told_what_happened() {
     let runs = runs();
@@ -612,6 +663,7 @@ fn the_window_is_told_what_happened() {
         }
     }
     println!("{} pages: {stages:?}", pages.len());
+    pages.extend(reviews());
     if let Some(to) = std::env::var_os("STILLMOVES_PAGES") {
         fs::write(to, serde_json::to_vec(&pages).unwrap()).unwrap();
     }

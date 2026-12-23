@@ -277,6 +277,19 @@ pub fn live(p: &Place, stem: &str, n: u32) {
     p.put(&format!("{stem}.HEIC"), &still(n));
     p.put(&format!("{stem}.MOV"), &movie(n));
 }
+/// Two photos with one movie. `lossy`: something that matters is lost as well.
+pub fn sharing(p: &Place, stem: &str, n: u32, lossy: bool) {
+    let mut twin = still(n);
+    twin.extend([0, 0, 0, 8, b'f', b'r', b'e', b'e']);
+    p.put(&format!("{stem}1.HEIC"), &still(n));
+    p.put(&format!("{stem}2.HEIC"), &twin);
+    let c = Clip {
+        id: Some(uuid(n)),
+        keys: if lossy { vec!["zzzz"] } else { vec![] },
+        ..Clip::default()
+    };
+    p.put(&format!("{stem}1.MOV"), &c.build());
+}
 /// Loses a sound recording, which matters.
 pub fn lossy(n: u32) -> Vec<u8> {
     samsung_jpeg(n, &[(0x0100, "SoundShot_Meta_Info", b"sound")])
