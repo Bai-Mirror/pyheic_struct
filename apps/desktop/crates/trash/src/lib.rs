@@ -2,6 +2,20 @@
 //! trash, or the system would rather delete, the file stays where it is and the caller is told.
 use std::path::{Path, PathBuf};
 
+#[cfg(any(windows, test))]
+mod rules;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Room {
+    Yes,
+    /// The disk has no trash.
+    None,
+    /// Set to delete at once, or how it is set cannot be told.
+    Off,
+    /// They would not fit, or push something else out.
+    Full,
+}
+
 /// What [`put`] says if there is no trash for the file. It has not moved.
 pub const NO_TRASH: &str = "no trash";
 
@@ -10,15 +24,23 @@ pub fn has(file: &Path) -> bool {
     system::has(file)
 }
 
+/// Would the trash take all of these files together, and keep what it has? They are on one disk. The Mac's trash
+/// has no limit; the Recycle Bin of Windows has one, and deletes for good what goes beyond.
+pub fn room(files: &[&Path]) -> Room {
+    system::room(files)
+}
+
 /// Move one file there. `Ok` may tell where it is now. Blocks; not for the main thread.
 pub fn put(file: &Path) -> Result<Option<PathBuf>, String> {
     if !file.is_absolute() {
         return Err("not a full path".into());
     }
-    if !has(file) {
-        return Err(NO_TRASH.into());
+    match room(&[file]) {
+        Room::Yes => system::put(file),
+        Room::None => Err(NO_TRASH.into()),
+        Room::Off => Err("trash is off".into()),
+        Room::Full => Err("trash is full".into()),
     }
-    system::put(file)
 }
 
 #[cfg(target_os = "macos")]
@@ -60,6 +82,13 @@ mod system {
         known || volume(&u, local) == Some(true) && volume(&u, fixed) == Some(false)
     }
 
+    pub fn room(files: &[&Path]) -> Room {
+        match files.iter().all(|f| has(f)) {
+            true => Room::Yes,
+            false => Room::None,
+        }
+    }
+
     pub fn put(file: &Path) -> Result<Option<PathBuf>, String> {
         let u = url(file).ok_or("file name is not text")?;
         let mut now = None;
@@ -81,13 +110,24 @@ mod system {
 #[cfg(windows)]
 mod system {
     use super::*;
+    use crate::rules::Rules;
+    use std::collections::HashMap;
     use std::os::windows::ffi::OsStrExt;
     use std::sync::{Arc, Mutex};
-    use windows::Win32::Foundation::{E_ABORT, S_OK};
-    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumePathNameW};
+    use windows::Win32::Foundation::{
+        E_ABORT, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
+        S_OK, WIN32_ERROR,
+    };
+    use windows::Win32::Storage::FileSystem::{
+        GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW,
+    };
     use windows::Win32::System::Com::{
         CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
         CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    };
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_DWORD, RegCloseKey,
+        RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
     };
     use windows::Win32::UI::Shell::{
         FILEOPERATION_FLAGS, FOF_NO_UI, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FileOperation,
@@ -107,21 +147,183 @@ mod system {
         plain.iter().copied().chain([0]).collect()
     }
 
-    /// Network drives, memory cards and sticks have no recycle bin; Windows deletes there for good.
-    pub fn has(file: &Path) -> bool {
+    /// Where the disk of this file begins, if it is one with a recycle bin. Network drives, memory cards and
+    /// sticks have none; Windows deletes there for good.
+    fn root(file: &Path) -> Option<[u16; 261]> {
         let name = wide(file);
         let mut root = [0u16; 261];
         // SAFETY: the name ends with a zero, and the buffers live through the calls.
         unsafe {
-            if GetVolumePathNameW(PCWSTR(name.as_ptr()), &mut root).is_err() {
-                return false;
+            GetVolumePathNameW(PCWSTR(name.as_ptr()), &mut root).ok()?;
+            (GetDriveTypeW(PCWSTR(root.as_ptr())) == FIXED).then_some(root)
+        }
+    }
+
+    /// How many bytes are in the bin of this disk.
+    fn used(root: &[u16; 261]) -> Option<u64> {
+        let mut info = SHQUERYRBINFO {
+            cbSize: size_of::<SHQUERYRBINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the name ends with a zero, and both live through the call.
+        unsafe { SHQueryRecycleBinW(PCWSTR(root.as_ptr()), &mut info) }.ok()?;
+        u64::try_from(info.i64Size).ok()
+    }
+
+    fn zero(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain([0]).collect()
+    }
+
+    /// `Ok(None)`: not set. `Err`: it is there, but not as it should be.
+    fn number(at: HKEY, key: &str, name: &str) -> Result<Option<u32>, ()> {
+        let (key, name) = (zero(key), zero(name));
+        let (mut v, mut size) = (0u32, 4u32);
+        // SAFETY: both names end with a zero, and `size` is the size of `v`.
+        let e = unsafe {
+            RegGetValueW(
+                at,
+                PCWSTR(key.as_ptr()),
+                PCWSTR(name.as_ptr()),
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&raw mut v).cast()),
+                Some(&mut size),
+            )
+        };
+        match e {
+            ERROR_SUCCESS => Ok(Some(v)),
+            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(None),
+            _ => Err(()),
+        }
+    }
+
+    /// The names of the keys inside.
+    fn inside(key: &str) -> Result<Vec<String>, ()> {
+        let name = zero(key);
+        let mut h = HKEY::default();
+        let mut all = Vec::new();
+        // SAFETY: the name ends with a zero, the buffer is as long as it says, and the key is closed once.
+        unsafe {
+            match RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(name.as_ptr()),
+                None,
+                KEY_READ,
+                &mut h,
+            ) {
+                ERROR_SUCCESS => {}
+                ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => return Ok(all),
+                _ => return Err(()),
             }
-            let root = PCWSTR(root.as_ptr());
-            let mut info = SHQUERYRBINFO {
-                cbSize: size_of::<SHQUERYRBINFO>() as u32,
-                ..Default::default()
+            let end = loop {
+                let mut b = [0u16; 256];
+                let mut n = b.len() as u32;
+                let out = windows_core::PWSTR(b.as_mut_ptr());
+                let e: WIN32_ERROR = RegEnumKeyExW(
+                    h,
+                    all.len() as u32,
+                    Some(out),
+                    &mut n,
+                    None,
+                    None,
+                    None,
+                    None,
+                );
+                if e != ERROR_SUCCESS {
+                    break e;
+                }
+                all.push(String::from_utf16_lossy(b.get(..n as usize).unwrap_or(&[])));
             };
-            GetDriveTypeW(root) == FIXED && SHQueryRecycleBinW(root, &mut info).is_ok()
+            let _ = RegCloseKey(h);
+            (end == ERROR_NO_MORE_ITEMS).then_some(all).ok_or(())
+        }
+    }
+
+    /// `{…}` of the disk: its settings are kept under that name.
+    fn id(root: &[u16; 261]) -> Option<String> {
+        let mut b = [0u16; 64];
+        // SAFETY: the name ends with a zero, and the buffer lives through the call.
+        unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(root.as_ptr()), &mut b) }.ok()?;
+        let s = String::from_utf16_lossy(&b);
+        let (from, to) = (s.find('{')?, s.find('}')?);
+        s.get(from..=to).map(str::to_string)
+    }
+
+    /// All there is to know about how the bin of this disk is set. `None` if any of it cannot be read.
+    fn rules(root: &[u16; 261], id: &str) -> Option<Rules> {
+        const BIN: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket";
+        const POLICY: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
+        let mut r = Rules::default();
+        for at in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            r.off |= number(at, POLICY, "NoRecycleFiles").ok()?.unwrap_or(0) != 0;
+            r.percent.extend(number(at, POLICY, "RecycleBinSize").ok()?);
+        }
+        // Folders such as Pictures have settings of their own if they were moved elsewhere. Which file is in
+        // which of them does not matter: the strictest counts for all.
+        let folders = inside(&format!(r"{BIN}\KnownFolder")).ok()?;
+        let folders = folders.iter().map(|f| format!(r"{BIN}\KnownFolder\{f}"));
+        for key in folders {
+            r.off |= number(HKEY_CURRENT_USER, &key, "NukeOnDelete")
+                .ok()?
+                .unwrap_or(0)
+                != 0;
+            r.folders
+                .extend(number(HKEY_CURRENT_USER, &key, "MaxCapacity").ok()?);
+        }
+        let key = format!(r"{BIN}\Volume\{id}");
+        r.off |= number(HKEY_CURRENT_USER, &key, "NukeOnDelete")
+            .ok()?
+            .unwrap_or(0)
+            != 0;
+        r.cap = number(HKEY_CURRENT_USER, &key, "MaxCapacity").ok()?;
+        // what this user may use, which is less than the disk if there is a quota
+        // SAFETY: the name ends with a zero, and the number lives through the call.
+        unsafe { GetDiskFreeSpaceExW(PCWSTR(root.as_ptr()), None, Some(&mut r.disk), None) }
+            .ok()?;
+        Some(r)
+    }
+
+    /// The smallest size of each bin since this program started. Windows reads the size once for each program and
+    /// goes by that, even if the user makes the bin larger meanwhile.
+    static SEEN: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
+
+    fn look(root: &[u16; 261]) -> Option<(Rules, u64)> {
+        let id = id(root)?;
+        let r = rules(root, &id)?;
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let most = seen.get_or_insert_default().entry(id).or_insert(u64::MAX);
+        *most = r.cap().min(*most);
+        Some((r, *most))
+    }
+
+    pub fn has(file: &Path) -> bool {
+        let Some(root) = root(file) else {
+            return false;
+        };
+        // before Windows looks for the first time, see `SEEN`
+        let _ = look(&root);
+        used(&root).is_some()
+    }
+
+    pub fn room(files: &[&Path]) -> Room {
+        let mut roots = files.iter().map(|f| root(f));
+        let Some(Some(root)) = roots.next() else {
+            return Room::None;
+        };
+        // photo and movie are in one folder
+        if !roots.all(|r| r == Some(root)) {
+            return Room::Off;
+        }
+        let Some((rules, most)) = look(&root) else {
+            return Room::Off;
+        };
+        let Some(used) = used(&root) else {
+            return Room::None;
+        };
+        let sizes = files.iter().map(|f| f.symlink_metadata().map(|m| m.len()));
+        match sizes.collect::<Result<Vec<_>, _>>() {
+            Ok(s) => rules.room(used, &s, most),
+            Err(_) => Room::Off,
         }
     }
 
@@ -306,6 +508,9 @@ mod system {
     use super::*;
     pub fn has(_: &Path) -> bool {
         false
+    }
+    pub fn room(_: &[&Path]) -> Room {
+        Room::None
     }
     pub fn put(_: &Path) -> Result<Option<PathBuf>, String> {
         Err(NO_TRASH.into())
