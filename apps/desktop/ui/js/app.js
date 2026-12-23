@@ -539,7 +539,7 @@
         var b = $('#retry-button'), r = p.retry, busy = /^(working|resume)$/.test(S.stage), rest = p.shown - r;
         if (b) { b.disabled = !r || busy; $('#retry').textContent = r ? t('只重试这 ' + n(r), r === 1 ? 'Try This One Again' : 'Try These ' + num(r) + ' Again') : t('只重试这些', 'Try These Again'); }
         var note = $('#retry-note'); if (note) { note.hidden = !r || busy; }
-        $('#why').textContent = (S.tally.failed_by.missing ? t('照样没动过这些的原片。', 'Still Moves has not touched the originals of these. ') : t('这些的原片都还在，一个没动。', 'The originals of these are all still there, untouched. ')) + (busy ? t('转完以后可以重试。', 'You can try again when it is done.') : r ? (rest ? t('有 ' + n(rest) + '重试也转不了，不算在内。', num(rest) + ' cannot be helped by trying again and are not counted.') : t('先照“怎么办”处理，再重试。', 'Do what it says on the right, then try again.')) : p.shown ? t('这几个重试也转不了。', 'Trying again does not help with these.') : '');
+        $('#why').textContent = (S.tally.failed_by.missing ? t('照样没动过这些的原片。', 'Still Moves has not touched the originals of these. ') : t('这些的原片都还在，一个没动。', 'The originals of these are all still there, untouched. ')) + (busy ? t('转完以后可以重试。', 'You can try again when it is done.') : r ? (rest ? t('有 ' + n(rest) + '重试也转不了，不算在内。', num(rest) + ' cannot be helped by trying again and are not counted.') : t('先照每一条写的办法处理，再重试。', 'Do what each one says, then try again.')) : p.shown ? t('这几个重试也转不了。', 'Trying again does not help with these.') : '');
       }
       if (more) { var next = $$('[data-row]', ul)[from]; if (next) { $('button', next).focus(); } }
     });

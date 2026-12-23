@@ -242,6 +242,7 @@ async function measure(names) {
       if (head) out.wide++;
     }
     if (main.scrollWidth > main.clientWidth) out.wrong.push(`${view} at ${innerWidth}: wider than the window`);
+    out.why ??= main.querySelector('#why')?.textContent;
     main.querySelector('[data-act="back"]').click(); await nap();
   }
   return out;
@@ -273,6 +274,8 @@ async function layout(sessionId) {
     tags += m.tags;
     m.wrong.forEach(w => bad.push(`${zh ? 'zh' : 'en'} ${os}, ${w}`));
     if ((width >= 1024) !== m.wide > 0) bad.push(`at ${width} the names of the columns are ${m.wide ? '' : 'not '}there`);
+    // the columns have names only in a wide window, so nothing may refer to them
+    if (/怎么办|右边|on the right/.test(m.why)) bad.push(`at ${width} it says “${m.why}”`);
   }
   await send('Emulation.clearDeviceMetricsOverride', {}, sessionId);
   return tags;
