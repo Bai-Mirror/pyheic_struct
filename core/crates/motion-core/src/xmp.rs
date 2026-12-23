@@ -317,49 +317,254 @@ pub(crate) fn same_content(a: Option<&[u8]>, b: Option<&[u8]>) -> Result<bool> {
     if a == b {
         return Ok(true);
     }
-    type Said = Vec<(String, String, String)>;
-    let read = |x: Option<&[u8]>| -> Result<Said> {
-        let Some(x) = x else { return Ok(Vec::new()) };
+    type Fact = (String, String, String);
+    // what the packet says, and separately the entries of its container directory, which may have moved
+    let read = |x: Option<&[u8]>| -> Result<(Vec<Fact>, Vec<Vec<Fact>>)> {
+        let Some(x) = x else {
+            return Ok(Default::default());
+        };
         let clean = strip_from(&Doc::parse(x)?, true)?;
         let doc = Doc::parse(clean.as_deref().unwrap_or(x))?;
         let mut parents: HashSet<usize> = HashSet::new();
         parents.extend(doc.list.iter().filter_map(|e| e.parent));
-        let mut out = Vec::new();
+        let (mut out, mut entries) = (Vec::new(), Vec::new());
         if !(0..doc.list.len()).any(|i| doc.is(i, RDF, "RDF")) {
             // an emptied packet is not the same as one that says nothing
             out.push(("".into(), "no RDF".into(), "".into()));
         }
-
+        let mut inside: HashSet<usize> = HashSet::new();
         for (i, e) in doc.list.iter().enumerate() {
             let (ns, name) = doc.resolve(i, &e.name);
-            let leaf = !parents.contains(&i);
+            let listed = e.parent.is_some_and(|p| inside.contains(&p));
+            if listed || (ns, name) == (CONTAINER, "Directory") {
+                inside.insert(i);
+            }
+            if listed && (ns, name) == (RDF, "li") {
+                entries.push(Vec::new());
+            }
+            let mut said = Vec::new();
             let text = match &e.inner {
-                Some(r) if leaf => doc.s(r).trim(),
+                Some(r) if !parents.contains(&i) => doc.s(r).trim(),
                 _ => "",
             };
             // the scaffolding around our own block is empty and says nothing
-            if !(ns == RDF && text.is_empty()) && ns != "adobe:ns:meta/" {
-                out.push((ns.to_string(), name.to_string(), text.to_string()));
+            let frame = matches!(ns, RDF | CONTAINER) && text.is_empty();
+            if !frame && ns != "adobe:ns:meta/" {
+                said.push((ns.to_string(), name.to_string(), text.to_string()));
             }
             for a in &e.attrs {
-                let raw = doc.s(&a.name);
-                if raw.starts_with("xmlns") {
+                if doc.s(&a.name).starts_with("xmlns") {
                     continue;
                 }
                 let (ns, name) = doc.resolve(i, &a.name);
-                let value = doc.s(&a.value);
-                if !(ns == RDF && name == "about" && value.is_empty()) {
-                    out.push((ns.to_string(), name.to_string(), value.to_string()));
+                let value = doc.s(&a.value).trim();
+                let frame = ns == RDF
+                    && (name == "about" && value.is_empty() || listed && name == "parseType");
+                if !frame {
+                    said.push((ns.to_string(), name.to_string(), value.to_string()));
                 }
             }
+            match entries.last_mut() {
+                Some(entry) if listed => {
+                    for f in &mut said {
+                        f.2 = f.2.replace("&quot;", "\"");
+                    }
+                    entry.extend(said);
+                    entry.sort();
+                }
+                _ => out.extend(said),
+            }
         }
-        Ok(out)
+        Ok((out, entries))
     };
     Ok(read(a)? == read(b)?)
 }
 
+/// Does Android's media library take a photo with this packet for a motion photo? This repeats what
+/// `SpecialFormatDetector` in Android's MediaProvider does (as does media3). It is not a real XMP reader: it
+/// - compares tags as they are written, prefix included, and wants `x:xmpmeta` outermost;
+/// - gives up at the first `rdf:Description` that does not carry the marker, and only looks at attributes;
+/// - then wants `Container:Directory` with `Container:Item`s that have `Item:Mime` and `Item:Semantic`.
+pub(crate) fn android_accepts(data: &[u8]) -> bool {
+    let Ok(doc) = Doc::parse(data) else {
+        return false;
+    };
+    let attr = |e: &Element, names: &[&str]| -> Option<&str> {
+        let find = |n: &&str| e.attrs.iter().find(|a| doc.s(&a.name) == *n);
+        names.iter().find_map(find).map(|a| doc.s(&a.value))
+    };
+    let named = |e: &Element, name: &str| doc.s(&e.name) == name;
+    if doc.list.first().is_none_or(|e| !named(e, "x:xmpmeta")) {
+        return false;
+    }
+    let mut skip = 0;
+    for (i, e) in doc.list.iter().enumerate().skip(1) {
+        if e.all.start < skip {
+            continue;
+        }
+        if named(e, "rdf:Description") {
+            let flag = [
+                "Camera:MotionPhoto",
+                "GCamera:MotionPhoto",
+                "Camera:MicroVideo",
+                "GCamera:MicroVideo",
+            ];
+            if attr(e, &flag) != Some("1") {
+                return false;
+            }
+        } else if named(e, "Container:Directory") {
+            let (mut photo, mut clip) = (false, false);
+            for item in doc.list.iter().skip(i + 1) {
+                if item.all.start >= e.all.end {
+                    break;
+                }
+                if !named(item, "Container:Item") {
+                    continue;
+                }
+                let Some(meaning) = attr(item, &["Item:Semantic"]) else {
+                    break;
+                };
+                if attr(item, &["Item:Mime"]).is_none() {
+                    break;
+                }
+                photo |= meaning == "Primary";
+                if meaning == "MotionPhoto" {
+                    let n = attr(item, &["Item:Length"]).and_then(|n| n.parse::<i32>().ok());
+                    clip = n.is_some_and(|n| n > 0);
+                }
+                if photo && clip {
+                    return true;
+                }
+            }
+            skip = e.all.end;
+        }
+    }
+    false
+}
+
+impl Doc<'_> {
+    fn children(&self, el: usize) -> Vec<usize> {
+        let of = |e: &Element| e.parent == Some(el);
+        let list = self.list.iter().enumerate().skip(el + 1);
+        // children lie inside their parent, and the list is in the order of the text
+        let end = self.list.get(el).map_or(0, |e| e.all.end);
+        list.take_while(|(_, e)| e.all.start < end)
+            .filter(|(_, e)| of(e))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// The child elements, if there is nothing else between them (text, comments).
+    fn only_children(&self, el: usize) -> Option<Vec<usize>> {
+        let e = self.list.get(el)?;
+        let Some(inner) = &e.inner else {
+            return Some(Vec::new());
+        };
+        let list = self.children(el);
+        let mut p = inner.start;
+        for i in &list {
+            let c = &self.list.get(*i)?.all;
+            if !self.s(&(p..c.start)).trim().is_empty() {
+                return None;
+            }
+            p = c.end;
+        }
+        self.s(&(p..inner.end)).trim().is_empty().then_some(list)
+    }
+
+    /// Attributes other than name space declarations, resolved.
+    fn facts(&self, el: usize) -> Vec<(&str, &str, &str)> {
+        let attrs = self.list.get(el).map_or(&[][..], |e| &e.attrs);
+        let real = |a: &&Attr| !self.s(&a.name).starts_with("xmlns");
+        attrs
+            .iter()
+            .filter(real)
+            .map(|a| {
+                let (ns, name) = self.resolve(el, &a.name);
+                (ns, name, self.s(&a.value))
+            })
+            .collect()
+    }
+
+    /// The list elements of a directory, if it has the usual shape and can be moved.
+    fn entries(&self, dir: usize) -> Option<Vec<usize>> {
+        let bare = |i: usize| {
+            self.facts(i)
+                .iter()
+                .all(|f| (f.0, f.1) == (RDF, "parseType"))
+        };
+        let [seq] = self.only_children(dir)?[..] else {
+            return None;
+        };
+        let list = self.only_children(seq)?;
+        let good = bare(dir)
+            && self.is(seq, RDF, "Seq")
+            && self.facts(seq).is_empty()
+            && list.iter().all(|i| self.is(*i, RDF, "li"));
+        good.then_some(list)
+    }
+
+    /// One entry in the only form every reader knows: values as attributes, prefixes `Container` and `Item`.
+    /// An entry that says more than that is copied as it is, with the name spaces it relies on.
+    fn entry(&self, li: usize) -> String {
+        self.plain_entry(li).unwrap_or_else(|| self.copied(li))
+    }
+
+    fn plain_entry(&self, li: usize) -> Option<String> {
+        let frame = |f: &(&str, &str, &str)| (f.0, f.1) == (RDF, "parseType");
+        let [item] = self.only_children(li)?[..] else {
+            return None;
+        };
+        if !self.is(item, CONTAINER, "Item") || !self.facts(li).iter().all(frame) {
+            return None;
+        }
+        let mut out = String::from("<rdf:li rdf:parseType=\"Resource\"><Container:Item");
+        let mut add = |ns: &str, name: &str, value: &str| {
+            out += &format!(" Item:{name}=\"{}\"", value.replace('"', "&quot;"));
+            (ns == ITEM).then_some(())
+        };
+        for f in self.facts(item).iter().filter(|f| !frame(f)) {
+            add(f.0, f.1, f.2)?;
+        }
+        for c in self.only_children(item)? {
+            let e = self.list.get(c)?;
+            let (ns, name) = self.resolve(c, &e.name);
+            let value = e.inner.as_ref().map_or("", |r| self.s(r)).trim();
+            if value.contains('<') || !self.facts(c).is_empty() {
+                return None;
+            }
+            add(ns, name, value)?;
+        }
+        Some(out + "/></rdf:li>")
+    }
+
+    fn copied(&self, el: usize) -> String {
+        let Some(e) = self.list.get(el) else {
+            return String::new();
+        };
+        let mut known: HashSet<&str> = HashSet::new();
+        known.extend(e.attrs.iter().map(|a| self.s(&a.name)));
+        let mut spaces = String::new();
+        let mut at = e.parent;
+        while let Some(p) = at.and_then(|i| self.list.get(i)) {
+            for a in &p.attrs {
+                let name = self.s(&a.name);
+                if name.starts_with("xmlns") && known.insert(name) {
+                    spaces += self.s(&a.all);
+                }
+            }
+            at = p.parent;
+        }
+        let (head, tail) = (e.all.start..e.name.end, e.name.end..e.all.end);
+        format!("{}{spaces}{}", self.s(&head), self.s(&tail))
+    }
+}
+
 /// Mark a photo as a motion photo, keeping whatever the packet already said.
 /// `length` counts from the start of the clip to the end of the file.
+///
+/// The marker has to satisfy [`android_accepts`]: it goes into a description of its own in front of all others,
+/// together with the whole container directory. A directory that was there (HDR gain map) moves with it.
 pub(crate) fn mark(
     data: Option<&[u8]>,
     mime: &str,
@@ -368,54 +573,107 @@ pub(crate) fn mark(
     length: u64,
 ) -> Result<Vec<u8>> {
     const EMPTY: &[u8] = b"<?xpacket begin=\"\xef\xbb\xbf\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>";
+    const META: &str = "adobe:ns:meta/";
     let data = data.unwrap_or(EMPTY);
     let clean = strip(data)?;
     let doc = Doc::parse(clean.as_deref().unwrap_or(data))?;
-    let ns = format!("xmlns:Container=\"{CONTAINER}\" xmlns:Item=\"{ITEM}\"");
-    let entry = |space: &str, mime: &str, meaning: &str, len: u64, pad: u32| {
+    let entry = |mime: &str, meaning: &str, len: u64, pad: u32| {
         format!(
-            "<rdf:li xmlns:rdf=\"{RDF}\" rdf:parseType=\"Resource\"><Container:Item {space}Item:Mime=\"{mime}\" Item:Semantic=\"{meaning}\" Item:Length=\"{len}\" Item:Padding=\"{pad}\"/></rdf:li>"
+            "<rdf:li rdf:parseType=\"Resource\"><Container:Item Item:Mime=\"{mime}\" Item:Semantic=\"{meaning}\" Item:Length=\"{len}\" Item:Padding=\"{pad}\"/></rdf:li>"
         )
     };
-    let time = still_us.map_or("-1".to_string(), |t| t.to_string());
-    // An existing directory (HDR gain map) gets one more entry: two directories would contradict each other.
-    let seq = doc.directory().first().and_then(|d| {
-        let li = doc.list.get(d.1)?;
-        doc.list.get(li.parent?)?.inner.as_ref().map(|r| r.end)
-    });
-    let list = if seq.is_some() {
-        String::new()
-    } else {
-        format!(
-            "<Container:Directory><rdf:Seq>{}{}</rdf:Seq></Container:Directory>",
-            entry("", mime, "Primary", 0, padding),
-            entry("", "video/mp4", "MotionPhoto", length, 0)
-        )
-    };
-    let block = format!(
-        "<rdf:Description rdf:about=\"\" xmlns:rdf=\"{RDF}\" xmlns:GCamera=\"{CAMERA}\" {ns} GCamera:MotionPhoto=\"1\" GCamera:MotionPhotoVersion=\"1\" GCamera:MotionPhotoPresentationTimestampUs=\"{time}\">{list}</rdf:Description>"
-    );
-    let root = (0..doc.list.len())
-        .find(|i| doc.is(*i, RDF, "RDF"))
-        .and_then(|i| doc.list.get(i))
-        .ok_or(BAD)?;
-    let mut text = doc.text.to_string();
-    match &root.inner {
-        Some(r) => text.insert_str(r.end, &block),
+    let clip = entry("video/mp4", "MotionPhoto", length, 0);
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    let mut list = String::new();
+
+    // Two directories would contradict each other, so there must be one in the end. Directories that list
+    // nothing but the main picture only count if there is no other.
+    let old = doc.directory();
+    let rich = old.iter().filter(|o| o.2 != "Primary");
+    let rich: HashSet<usize> = rich.map(|o| o.0).collect();
+    let mut dirs: Vec<usize> = old.iter().map(|o| o.0).collect();
+    dirs.dedup();
+    let moved: Option<Vec<_>> = dirs.iter().map(|d| doc.entries(*d)).collect();
+    let mut stays = None;
+    match moved {
+        Some(entries) => {
+            for (d, lis) in dirs.iter().zip(entries) {
+                if rich.is_empty() || rich.contains(d) {
+                    lis.iter().for_each(|li| list += &doc.entry(*li));
+                }
+                edits.extend(doc.list.get(*d).map(|e| (e.all.clone(), String::new())));
+            }
+        }
+        // An unusual shape stays where it is and gets the clip added. Google Photos understands that.
         None => {
-            let name = doc.s(&root.name);
-            text.replace_range(
-                root.all.end - 2..root.all.end,
-                &format!(">{block}</{name}>"),
-            );
+            let last = old.last().and_then(|d| doc.list.get(d.1));
+            stays = last.map(|li| li.all.end);
         }
     }
-    if let Some(at) = seq {
-        // the directory comes before the end of rdf:RDF, so its position has not changed
-        let more = entry(&format!("{ns} "), "video/mp4", "MotionPhoto", length, 0);
-        text.insert_str(at, &more);
+    if !old.iter().any(|o| o.2 == "Primary") {
+        list.insert_str(0, &entry(mime, "Primary", 0, padding));
     }
-    Ok(text.into_bytes())
+    let list = match stays {
+        Some(_) => String::new(),
+        None => {
+            format!("<Container:Directory><rdf:Seq>{list}{clip}</rdf:Seq></Container:Directory>")
+        }
+    };
+    let spaces =
+        format!("xmlns:rdf=\"{RDF}\" xmlns:Container=\"{CONTAINER}\" xmlns:Item=\"{ITEM}\"");
+    if let Some(at) = stays {
+        edits.push((
+            at..at,
+            clip.replacen("<rdf:li", &format!("<rdf:li {spaces}"), 1),
+        ));
+    }
+    let time = still_us.map_or("-1".to_string(), |t| t.to_string());
+    let block = format!(
+        "<rdf:Description rdf:about=\"\" {spaces} xmlns:GCamera=\"{CAMERA}\" GCamera:MotionPhoto=\"1\" GCamera:MotionPhotoVersion=\"1\" GCamera:MotionPhotoPresentationTimestampUs=\"{time}\">{list}</rdf:Description>"
+    );
+    let rdf = (0..doc.list.len())
+        .find(|i| doc.is(*i, RDF, "RDF"))
+        .ok_or(BAD)?;
+    let root = doc.list.get(rdf).ok_or(BAD)?;
+    match &root.inner {
+        Some(r) => edits.push((r.start..r.start, block)),
+        None => {
+            let name = doc.s(&root.name);
+            let end = root.all.end;
+            edits.push((end - 2..end, format!(">{block}</{name}>")));
+        }
+    }
+
+    // the wrapper is optional in XMP, and may have any prefix
+    match root.parent.and_then(|p| Some((p, doc.list.get(p)?))) {
+        None => {
+            let (start, end) = (root.all.start, root.all.end);
+            edits.push((start..start, format!("<x:xmpmeta xmlns:x=\"{META}\">")));
+            edits.push((end..end, "</x:xmpmeta>".into()));
+        }
+        Some((p, w)) if doc.is(p, META, "xmpmeta") && doc.s(&w.name) != "x:xmpmeta" => {
+            let taken = w.attrs.iter().any(|a| doc.s(&a.name) == "xmlns:x");
+            if let (false, Some(inner)) = (taken, &w.inner) {
+                edits.push((w.name.clone(), format!("x:xmpmeta xmlns:x=\"{META}\"")));
+                edits.push((inner.end..w.all.end, "</x:xmpmeta>".into()));
+            }
+        }
+        Some(_) => {}
+    }
+    Ok(replace(doc.text, edits).into_bytes())
+}
+
+/// Apply edits that do not overlap. Edits at the same place keep their order.
+fn replace(text: &str, mut edits: Vec<(Range<usize>, String)>) -> String {
+    edits.sort_by_key(|e| (e.0.start, e.0.end));
+    let (mut out, mut p) = (String::with_capacity(text.len() + 1024), 0);
+    for (r, new) in edits {
+        out.push_str(text.get(p..r.start).unwrap_or(""));
+        out.push_str(&new);
+        p = p.max(r.end);
+    }
+    out.push_str(text.get(p..).unwrap_or(""));
+    out
 }
 
 #[cfg(test)]
@@ -497,6 +755,220 @@ mod tests {
             only.as_bytes(),
             &mark(Some(only.as_bytes()), "image/jpeg", 0, None, 1).unwrap()
         ));
+    }
+
+    /// Packets as different programs write them: (name, packet).
+    fn packets() -> Vec<(&'static str, String)> {
+        let rdf = |inner: &str| format!("<rdf:RDF xmlns:rdf=\"{RDF}\">{inner}</rdf:RDF>");
+        let wrap = |inner: &str| {
+            format!(
+                "<?xpacket begin=\"\u{feff}\" id=\"x\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"T &amp; k\">\n {}\n</x:xmpmeta>\n   \n<?xpacket end=\"w\"?>",
+                rdf(inner)
+            )
+        };
+        let attrs = "<rdf:Description rdf:about=\"\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmp:Rating=\"5\" xmp:Label='a \"b\"'/>";
+        let elements = "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><!-- note --><dc:subject><rdf:Bag><rdf:li>sea &lt; sun</rdf:li><rdf:li>\u{65e5}\u{843d}</rdf:li></rdf:Bag></dc:subject></rdf:Description>";
+        let google = "<rdf:Description rdf:about=\"\" xmlns:GCamera=\"http://ns.google.com/photos/1.0/camera/\" GCamera:MotionPhoto=\"0\" GCamera:MicroVideo=\"1\" GCamera:MicroVideoOffset=\"77\" GCamera:PortraitVersion=\"3\"/>";
+        let spaces = format!("xmlns:Container=\"{CONTAINER}\" xmlns:Item=\"{ITEM}\"");
+        let li = |x: &str| format!("<rdf:li rdf:parseType=\"Resource\">{x}</rdf:li>");
+        let photo = "<Container:Item Item:Mime=\"image/jpeg\" Item:Semantic=\"Primary\"/>";
+        let gain = "<Container:Item Item:Mime=\"image/jpeg\" Item:Semantic=\"GainMap\" Item:Length=\"4321\"/>";
+        let clip = "<Container:Item Item:Mime=\"video/mp4\" Item:Semantic=\"MotionPhoto\" Item:Length=\"9\"/>";
+        let dir = |list: &[&str]| {
+            let list: String = list.iter().map(|x| li(x)).collect();
+            format!(
+                "<rdf:Description rdf:about=\"\" {spaces} xmlns:hdrgm=\"http://ns.adobe.com/hdr-gain-map/1.0/\" hdrgm:Version=\"1.0\">\n<Container:Directory>\n <rdf:Seq>{list}</rdf:Seq>\n</Container:Directory></rdf:Description>"
+            )
+        };
+        let long = |m: &str, n: &str| {
+            format!(
+                "<Container:Item rdf:parseType=\"Resource\"><Item:Mime>image/jpeg</Item:Mime><Item:Semantic>{m}</Item:Semantic><Item:Length>{n}</Item:Length></Container:Item>"
+            )
+        };
+        let hdr = dir(&[photo, gain]);
+        vec![
+            ("attributes", wrap(attrs)),
+            ("elements", wrap(elements)),
+            (
+                "several descriptions",
+                wrap(&[attrs, elements, google].concat()),
+            ),
+            ("empty", wrap("")),
+            (
+                "closed RDF",
+                format!(
+                    "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"{RDF}\"/></x:xmpmeta>"
+                ),
+            ),
+            (
+                "old marker",
+                wrap(&[elements, google, &dir(&[photo, clip])].concat()),
+            ),
+            ("gain map", wrap(&hdr)),
+            (
+                "gain map last, old clip",
+                wrap(&[attrs, &dir(&[photo, gain, clip]), elements].concat()),
+            ),
+            (
+                "gain map as elements",
+                wrap(
+                    &[
+                        attrs,
+                        &dir(&[&long("Primary", "0"), &long("GainMap", "4321")]),
+                    ]
+                    .concat(),
+                ),
+            ),
+            (
+                "other prefixes",
+                wrap(&hdr)
+                    .replace("Container:", "GContainer:")
+                    .replace("xmlns:Container", "xmlns:GContainer")
+                    .replace("Item:", "It:")
+                    .replace("xmlns:Item", "xmlns:It")
+                    .replace("GContainer:It:", "GContainer:Item "),
+            ),
+            (
+                "entry that says more",
+                wrap(&dir(&[
+                    photo,
+                    "<Container:Item xmlns:o=\"other\" Item:Mime=\"image/jpeg\" Item:Semantic=\"GainMap\" Item:Length=\"4321\" o:Extra=\"kept\"/>",
+                ])),
+            ),
+            (
+                "two directories",
+                wrap(&[dir(&[photo]), hdr.clone()].concat()),
+            ),
+            ("no wrapper", rdf(attrs)),
+            (
+                "wrapper with another prefix",
+                wrap(attrs)
+                    .replace("x:xmp", "adobe:xmp")
+                    .replace("xmlns:x=", "xmlns:adobe="),
+            ),
+            (
+                "extended",
+                wrap(
+                    "<rdf:Description rdf:about=\"\" xmlns:xmpNote=\"http://ns.adobe.com/xmp/note/\" xmpNote:HasExtendedXMP=\"0123456789ABCDEF0123456789ABCDEF\"/>",
+                ),
+            ),
+        ]
+    }
+
+    #[test]
+    fn android_sees_the_marker_in_every_kind_of_packet() {
+        for (name, p) in packets() {
+            let m = mark(Some(p.as_bytes()), "image/jpeg", 0, Some(7), 500).unwrap();
+            let t = String::from_utf8(m.clone()).unwrap();
+            assert!(android_accepts(&m), "{name}: {t}");
+            assert!(
+                !android_accepts(p.as_bytes()) || p.contains("\"MotionPhoto\""),
+                "{name}"
+            );
+            let want = Motion {
+                marked: true,
+                still_us: Some(7),
+                length: Some(500),
+            };
+            assert_eq!(read(&m).unwrap(), want, "{name}");
+            // one directory: the main picture first, the clip last, a gain map in between
+            let doc = Doc::parse(&m).unwrap();
+            let dir = doc.directory();
+            assert!(dir.iter().all(|d| d.0 == dir[0].0), "{name}");
+            let list: Vec<_> = dir.iter().map(|d| (d.2, d.3)).collect();
+            let hdr = p.contains("GainMap");
+            assert_eq!(
+                (list[0].0, *list.last().unwrap()),
+                ("Primary", ("MotionPhoto", Some(500))),
+                "{name}"
+            );
+            assert_eq!(list.len(), 2 + usize::from(hdr), "{name}");
+            assert!(!hdr || list[1] == ("GainMap", Some(4321)), "{name}");
+            // nothing is lost, neither now nor on the way back
+            assert!(
+                same_content(Some(p.as_bytes()), Some(&m)).unwrap(),
+                "{name}: {t}"
+            );
+            let back = strip(&m).unwrap().unwrap();
+            assert!(
+                same_content(Some(p.as_bytes()), Some(&back)).unwrap(),
+                "{name}"
+            );
+            // marking again replaces the marker
+            let again = mark(Some(&m), "image/jpeg", 0, Some(7), 500).unwrap();
+            assert!(
+                android_accepts(&again) && read(&again).unwrap() == want,
+                "{name}"
+            );
+            // descriptions that have nothing to do with it keep every byte
+            for part in [
+                "xmp:Rating=\"5\" xmp:Label='a \"b\"'/>",
+                "<!-- note --><dc:subject><rdf:Bag><rdf:li>sea &lt; sun</rdf:li><rdf:li>\u{65e5}\u{843d}</rdf:li></rdf:Bag></dc:subject>",
+                "GCamera:PortraitVersion=\"3\"",
+                "hdrgm:Version=\"1.0\"",
+                "o:Extra=\"kept\"",
+                "x:xmptk=\"T &amp; k\"",
+                "xmpNote:HasExtendedXMP=\"0123456789ABCDEF0123456789ABCDEF\"",
+            ] {
+                assert_eq!(
+                    p.matches(part).count(),
+                    t.matches(part).count(),
+                    "{name}: {part}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn lost_or_changed_entries_are_noticed() {
+        for (name, p) in packets().into_iter().filter(|p| p.1.contains("GainMap")) {
+            let m = mark(Some(p.as_bytes()), "image/jpeg", 0, None, 500).unwrap();
+            let t = String::from_utf8(m).unwrap();
+            for (a, b) in [
+                ("4321", "4320"),
+                ("GainMap", "Gainmap"),
+                ("hdrgm:Version=\"1.0\"", ""),
+            ] {
+                let bad = t.replace(a, b);
+                assert!(
+                    !same_content(Some(p.as_bytes()), Some(bad.as_bytes())).unwrap(),
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn android_rules_as_in_its_source() {
+        let (_, p) = packets().remove(0);
+        let m = mark(Some(p.as_bytes()), "image/heic", 8, None, 500).unwrap();
+        let m = String::from_utf8(m).unwrap();
+        for (a, b) in [
+            ("GCamera:MotionPhoto=\"1\"", "GCamera:MotionPhoto=\"0\""),
+            ("x:xmpmeta", "y:xmpmeta"),
+            ("Item:Mime", "Item:Type"),
+            ("Item:Length=\"500\"", "Item:Length=\"0\""),
+            ("Container:Directory", "C:Directory"),
+            (
+                "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">",
+                "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description/>",
+            ),
+        ] {
+            assert!(
+                m.contains(a) && !android_accepts(m.replace(a, b).as_bytes()),
+                "{a}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_directory_of_unusual_shape_stays_in_place() {
+        let (_, p) = packets().into_iter().find(|p| p.0 == "gain map").unwrap();
+        let p = p.replace("<rdf:Seq>", "<rdf:Seq><!-- odd -->");
+        let m = mark(Some(p.as_bytes()), "image/jpeg", 0, None, 500).unwrap();
+        assert!(!android_accepts(&m));
+        assert_eq!(read(&m).unwrap().length, Some(500));
+        assert!(same_content(Some(p.as_bytes()), Some(&m)).unwrap());
     }
 
     #[test]

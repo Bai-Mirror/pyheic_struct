@@ -1358,7 +1358,13 @@ fn round2_4_the_only_time_is_moved_into_exif() {
         assert_eq!(codes(&p.report.hints), [("time_from_samsung_data", false)]);
         assert_eq!(codes(&p.report.dropped), [("samsung_note", false)]);
         // what cannot be understood is a loss
-        for odd in [&b"yesterday"[..], b"1735783445", b"0", b"-5"] {
+        for odd in [
+            &b"yesterday"[..],
+            b"1735783445",
+            b"0",
+            b"-5",
+            b"4102444800000",
+        ] {
             let p = run(e, odd);
             assert_eq!(codes(&p.report.hints), [("no_capture_time", false)]);
             assert_eq!(codes(&p.report.dropped), [("samsung_note", true)]);

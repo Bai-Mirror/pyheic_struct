@@ -10,6 +10,7 @@ use crate::notice::Report;
 use crate::source::{Output, Source, View};
 use crate::{ident, jpeg, sef, tiff, xmp};
 use std::collections::BTreeMap;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Default)]
 pub struct ToIphone {
@@ -180,6 +181,11 @@ pub(crate) fn check_samsung(
     if !new.motion.marked || new.motion.still_us != still_us {
         return Err(Error::SelfCheck("motion photo marking"));
     }
+    // the length in the XMP runs from the start of the clip to the end of the file
+    let real = new.clip.and_then(|c| new.file.len().checked_sub(c.offset));
+    if new.motion.length.is_none() || new.motion.length != real {
+        return Err(Error::SelfCheck("clip length in the photo's description"));
+    }
     if !sef::same_blocks(old.file, &old.extras, new.file, &new.extras)? {
         return Err(Error::SelfCheck("Samsung data is missing"));
     }
@@ -315,8 +321,18 @@ fn borrowed_time(p: &Photo<'_>) -> Result<Option<i64>> {
     };
     let v = b.value(p.file)?;
     let ms = std::str::from_utf8(&v).ok().and_then(|t| t.parse().ok());
-    // milliseconds since 1970; anything before 2000 is another unit or garbage
-    Ok(ms.filter(|ms| *ms >= 946_684_800_000 && tiff::can_write_time(*ms)))
+    Ok(ms.filter(|ms| plausible(*ms, SystemTime::now()) && tiff::can_write_time(*ms)))
+}
+
+/// Can a photo have been taken then? Milliseconds since 1970: anything before 2000 is another unit or garbage,
+/// and so is the future. Two days are allowed for clocks and time zones, and a device whose own clock is far
+/// behind counts as being in 2027.
+fn plausible(ms: i64, now: SystemTime) -> bool {
+    const FIRST: i64 = 946_684_800_000;
+    const AT_LEAST: i64 = 1_798_761_600_000;
+    let now = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let now = i64::try_from(now.as_millis()).unwrap_or(i64::MAX);
+    (FIRST..=now.max(AT_LEAST).saturating_add(2 * 86_400_000)).contains(&ms)
 }
 
 fn time_hint(p: &Photo<'_>, report: &mut Report) {
@@ -324,6 +340,15 @@ fn time_hint(p: &Photo<'_>, report: &mut Report) {
         report.hint(
             "no_capture_time",
             "the photo does not say when it was taken; phones will use the date of the file or import",
+        );
+    }
+}
+
+fn android_hint(x: &[u8], report: &mut Report) {
+    if !xmp::android_accepts(x) {
+        report.hint(
+            "android_mark_unusual",
+            "the photo's own description has an unusual form; Android's media library may list the result as an ordinary photo",
         );
     }
 }
@@ -428,6 +453,7 @@ pub(crate) fn draft_samsung<'a>(
             let (before, after) = sef::build(file, &p.extras, p.facts.taken_ms, clip.size())?;
             let len = clip.size() + after.len() as u64;
             let x = xmp::mark(j.xmp()?.as_deref(), "image/jpeg", 0, still_us, len)?;
+            android_hint(&x, &mut report);
             let mut out = j.rewrite(p.until, None, Some(&x))?;
             out.append(before);
             out.append(clip);
@@ -444,6 +470,7 @@ pub(crate) fn draft_samsung<'a>(
                 .map(|i| h.meta.read_item(p.file, i))
                 .transpose()?;
             let x = xmp::mark(old.as_deref(), "image/heic", 8, still_us, len)?;
+            android_hint(&x, &mut report);
             let mut e = Edit::new(&h.meta);
             let item = first_metadata_item(&mut e.meta)?;
             let sorted = e.meta.sort_mime_ids()?;
@@ -502,4 +529,50 @@ fn first_metadata_item(m: &mut Meta) -> Result<u32> {
         }
     }
     Ok(first)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_wrong_clip_length_in_the_description_is_caught() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../examples/");
+        let read = |n: &str| std::fs::read(format!("{dir}{n}")).unwrap();
+        let (still, video) = (read("apple.HEIC"), read("apple.MOV"));
+        let done = to_samsung(&still, &video, &ToSamsung::default()).unwrap();
+        let check =
+            |d: &[u8]| check_samsung(&still.as_slice(), &video.as_slice(), &d, done.still_time_us);
+        assert_eq!(check(&done.photo), Ok(()));
+        let key = b"Item:Semantic=\"MotionPhoto\" Item:Length=\"";
+        let at = done
+            .photo
+            .windows(key.len())
+            .rposition(|w| w == key)
+            .unwrap()
+            + key.len();
+        for i in 0..6 {
+            let mut bad = done.photo.clone();
+            bad[at + i] = if bad[at + i] == b'1' { b'2' } else { b'1' };
+            let e = check(&bad).unwrap_err();
+            assert_eq!(
+                e,
+                Error::SelfCheck("clip length in the photo's description")
+            );
+        }
+    }
+
+    #[test]
+    fn capture_times_outside_reason_are_not_used() {
+        let at = |ms: u64| UNIX_EPOCH + Duration::from_millis(ms);
+        let now = 1_830_000_000_000;
+        let day = 86_400_000;
+        assert!(plausible(now as i64 + day, at(now)));
+        assert!(!plausible(now as i64 + 3 * day, at(now)));
+        // seconds, and nonsense
+        assert!(!plausible(1_693_475_235, at(now)) && !plausible(i64::MAX, at(now)));
+        // a clock that was never set
+        assert!(plausible(1_790_000_000_000, at(0)) && !plausible(now as i64, at(0)));
+    }
 }

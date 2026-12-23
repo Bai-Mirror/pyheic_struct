@@ -51,7 +51,7 @@ int32_t sm_inspect_video_file(const char *path, char **json);
  *   movie_tag, movie_track                       (important unless known to be technical; so are all texts)
  * Not listed because replaced on purpose: motion photo markers and an earlier pairing identifier.
  *   hdr_index        a wrong size in the HDR index, corrected (important)
- * Hints: no_capture_time, time_from_samsung_data, hdr_index_corrected.
+ * Hints: no_capture_time, time_from_samsung_data, hdr_index_corrected, android_mark_unusual.
  *
  * A file with its real name is always complete: it is written under a temporary name (.stillmoves-*.part),
  * flushed, read back, compared with the original and only then renamed. Of an iPhone pair the movie is
