@@ -91,6 +91,10 @@ body { margin: 0; overflow: hidden; background: var(--surface); -webkit-user-sel
 .zy-issue__name { grid-area: name; color: var(--ink); overflow-wrap: anywhere; }
 .zy-issue__dir { grid-area: dir; color: var(--ink-muted); font: 500 13px/20px var(--font-mono); overflow-wrap: anywhere; }
 .zy-issue__kind { grid-area: kind; display: flex; flex-wrap: wrap; gap: var(--space-1); }
+/* 名字长的（多半是英文）放不下就折行，不盖到右边那一栏 */
+.zy-issue__kind { min-width: 0; }
+.zy-issue__kind > .rn-tag { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.zy-issue__kind > .rn-tag > .rn-icon { flex: none; }
 .zy-issue__todo { grid-area: todo; color: var(--ink); font: 400 14px/20px var(--font-sans); }
 .zy-issue__acts { grid-area: acts; display: flex; gap: var(--space-1); }
 /* 紧凑目标：行里的两个图标钮 36px，只给鼠标和键盘。 */
@@ -101,7 +105,7 @@ body { margin: 0; overflow: hidden; background: var(--surface); -webkit-user-sel
 @media (hover: hover) { .zy-mini:hover { background: var(--surface); } }
 .zy-more { margin: 0; padding: var(--space-3) var(--space-4); color: var(--ink-muted); font: 400 14px/20px var(--font-sans); }
 @container zy-main (min-width: 1024px) {
-  .zy-issues > li { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr) 136px minmax(0, 5fr) auto; grid-template-areas: "name dir kind todo acts"; gap: var(--space-4); }
+  .zy-issues > li { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr) clamp(136px, 18cqi, 232px) minmax(0, 5fr) auto; grid-template-areas: "name dir kind todo acts"; gap: var(--space-4); }
   .zy-issues > .zy-issues__head { display: grid; padding-top: var(--space-2); padding-bottom: var(--space-2); color: var(--ink-muted); font: 400 13px/20px var(--font-sans); }
   .zy-issues__head > span:last-child { width: 76px; }
 }

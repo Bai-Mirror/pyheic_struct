@@ -221,11 +221,69 @@ async function look(sessionId, { name, state, lists, truth, then }, zh, win) {
   }
 }
 
-let count = 0;
+/** In the page: draws a list with every reason there is, and measures whether its labels stay in their places. */
+async function measure(names) {
+  const main = document.querySelector('#main'), nap = () => new Promise(r => setTimeout(r, 0)), out = { wide: 0, tags: 0, wrong: [] };
+  await document.fonts.ready;
+  for (const view of names) {
+    main.querySelector(`[data-act^="${view}"]`).click();
+    for (let i = 0; i < 4; i++) await nap();
+    const box = e => e.getBoundingClientRect(), all = [...main.querySelectorAll('.zy-issues > li')].filter(li => li.offsetParent);
+    for (const li of all) {
+      const head = li.classList.contains('zy-issues__head'), parts = [...li.children].filter(c => c.textContent.trim() || c.children.length);
+      const say = what => out.wrong.push(`${view} at ${innerWidth}: “${(head ? li : li.querySelector('.zy-issue__kind')).innerText}” ${what}`);
+      parts.forEach((a, i) => parts.slice(i + 1).forEach(b => { const p = box(a), q = box(b); if (p.left < q.right - .5 && q.left < p.right - .5 && p.top < q.bottom - .5 && q.top < p.bottom - .5) say('places overlap'); }));
+      for (const e of head ? li.children : li.querySelectorAll('.rn-tag')) {
+        const place = box(head ? e : e.parentNode), r = document.createRange(); r.selectNodeContents(e); const text = box(r), t = box(e);
+        out.tags++;
+        if (t.right > place.right + .5 || t.left < place.left - .5 || t.bottom > place.bottom + .5) say('is larger than its place');
+        if (text.right > t.right + .5 || text.bottom > t.bottom + .5) say('does not fit into its label');
+      }
+      if (head) out.wide++;
+    }
+    if (main.scrollWidth > main.clientWidth) out.wrong.push(`${view} at ${innerWidth}: wider than the window`);
+    main.querySelector('[data-act="back"]').click(); await nap();
+  }
+  return out;
+}
+/** Every reason of every list, in both languages and at several widths. */
+async function layout(sessionId) {
+  const text = fs.readFileSync(path.join(ui, 'js/text.js'), 'utf8');
+  const codes = f => { const s = text.slice(text.indexOf(`function ${f}(code)`)); return [...s.slice(0, s.indexOf('\n}')).matchAll(/^    ([a-z_]+): \[/gm)].map(m => m[1]); };
+  const at = (i, o) => ({ i, name: `20261224_${100000 + i}.heic`, folder: 'DCIM/Camera/2026 New Zealand', detail: '', retry: true, ...o });
+  const by = l => Object.fromEntries(l.map(c => [c, 1])), base = pages.find(p => p.state.stage === 'finished' && p.state.plan.trash).state;
+  const [problems, stays, losses, hints] = ['problem', 'stay', 'loss', 'hint'].map(codes);
+  if (problems.length < 15 || stays.length < 19 || losses.length < 16 || hints.length < 4) bad.push('the reasons were not found in text.js');
+  const T = { ...base.tally, total: 60, done: 40, failed: 20, before: 0, before_by: {}, failed_by: by(problems.filter(c => c !== 'coming')), stayed: 19, stay_by: by(stays), keep: 9, keep_by: by(losses), hinted: 4, hint_by: by(hints), skipped: 1, vanished: 1, minor: 1, to_move: 0 };
+  const lists = {
+    problems: problems.map((code, i) => at(i, { code })), stays: stays.map((why, i) => at(i, { why, made: [] })),
+    losses: losses.map((code, i) => at(i, { keep: true, notes: [{ code, important: true, detail: 'x' }] })), hints: hints.map((code, i) => at(i, { notes: [{ code, detail: 'x' }] })),
+    skips: ['iphone', 'samsung', 'coming'].map((why, i) => at(i, { why, maker: 'Xiaomi' })),
+  };
+  let tags = 0;
+  for (const zh of [true, false]) for (const os of ['mac', 'win']) for (const width of [640, 1024, 1080, 1600]) {
+    const me = ++turn, s = (m, p) => send(m, p, sessionId);
+    await s('Emulation.setDeviceMetricsOverride', { width, height: 720, deviceScaleFactor: 1, mobile: false });
+    const { identifier } = await s('Page.addScriptToEvaluateOnNewDocument', { source: `(${program})(${JSON.stringify({ state: { ...base, tally: T, zh, os }, lists: Object.fromEntries(Object.entries(lists).map(([k, rows]) => [k, { rows }])), os, zh, me })})` });
+    await s('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/index.html` });
+    const run = async expression => { const r = await s('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
+    for (let i = 0; !await run(`window.__ready === ${me}`).catch(() => false); i++) { if (i > 1500) throw new Error('the lists: never ready'); await new Promise(r => setTimeout(r, 20)); }
+    const m = await run(`(${measure})(['problems', 'stays', 'losses', 'hints', 'skips'])`);
+    await s('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+    tags += m.tags;
+    m.wrong.forEach(w => bad.push(`${zh ? 'zh' : 'en'} ${os}, ${w}`));
+    if ((width >= 1024) !== m.wide > 0) bad.push(`at ${width} the names of the columns are ${m.wide ? '' : 'not '}there`);
+  }
+  await send('Emulation.clearDeviceMetricsOverride', {}, sessionId);
+  return tags;
+}
+
+let count = 0, tags = 0;
 const jobs = pages.flatMap(p => [[true, false], [true, true], [false, false]].map(([zh, win]) => [p, zh, win]));
 // Photos is only on the Mac
 const todo = jobs.filter(([p, , win]) => !win || p.state.plan.place !== 'library');
 try {
+  tags = await layout(await tab());
   await Promise.all(Array.from({ length: 4 }, async () => { const t = await tab(); for (let j; (j = todo.shift());) { await look(t, ...j); count++; } }));
 } finally {
   const over = new Promise(ok => browser.on('exit', ok));
@@ -235,5 +293,5 @@ try {
 
 // what has to have been tried, or the checks above mean nothing
 for (const need of ['before', 'stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal', 'finished try again and move', 'stopped after converting', 'resume after converting']) if (!seen[need]) bad.push(`never tried: ${need}`);
-console.log(`${pages.length} endings, ${count} pages, lists opened: ${Object.entries(seen).map(x => x.join(' ')).join(', ')}`);
+console.log(`${pages.length} endings, ${count} pages, ${tags} labels measured, lists opened: ${Object.entries(seen).map(x => x.join(' ')).join(', ')}`);
 if (bad.length) { console.error(bad.join('\n')); process.exit(1); }
