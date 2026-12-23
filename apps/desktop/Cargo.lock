@@ -3015,7 +3015,9 @@ version = "1.1.0"
 dependencies = [
  "arboard",
  "block2",
+ "dunce",
  "fs4",
+ "motion-core",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",

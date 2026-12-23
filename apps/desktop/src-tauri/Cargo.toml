@@ -38,5 +38,10 @@ tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
 
+# for the tests: made-up photos
+[dev-dependencies]
+motion-core.workspace = true
+dunce = "1"
+
 [lints]
 workspace = true

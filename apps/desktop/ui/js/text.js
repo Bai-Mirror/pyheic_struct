@@ -109,7 +109,7 @@ function stay(code) {
     not_in_photos: [t('没进图库', 'Not in Photos'), 'warning', t('图库还没收下新文件，原片不移。', 'Photos has not taken the new file, so the original stays.')],
     waiting: [t('还没轮到', 'Not its turn yet'), '', t('接着来的时候再核对、再移。', 'It is checked and moved when you go on.')],
     stopped: [t('你停在了前面', 'You stopped before'), '', t('停下的时候还没轮到，照旧留着。', 'Its turn had not come when you stopped.')],
-    failed: [t('没转成', 'Not converted'), 'danger', t('没有新文件，原片当然留着。', 'There is no new file, so the original stays.')],
+    failed: [t('没转成', 'Not converted'), 'danger', t('没有新文件，所以没有去移原片。', 'There is no new file, so the original was not moved.')],
     changed: [t('查过以后改动过', 'Changed since'), 'warning', t('大小或日期和查的时候不一样了，不敢移。', 'Size or date is not what it was when it was looked at.')],
     gone: [t('已经不在原处', 'No longer there'), 'warning', t('轮到它的时候，照片或 MOV 已经不在那里了。没有去动剩下的。', 'When its turn came, the photo or its MOV was not there any more. Nothing was done to the rest.')],
     unread: [t('新文件核对不上', 'New file not confirmed'), 'danger', t('把新文件重新读了一遍，和转好时不一样，或者读不出来。盘可能有问题，原片千万留着。', 'Reading the new file again gave something else, or failed. The disk may be failing. Do keep the original.')],
@@ -118,6 +118,6 @@ function stay(code) {
     split: [t('照片和 MOV 分开了', 'Photo and MOV apart'), 'danger', t('一个在' + bin + '里，另一个还在原处。趁' + bin + '还没清空，把那一个放回来。还在原处的是：', 'One is in the ' + bin + ', the other is still in place. Put back the one in the ' + bin + ' before that is emptied. Still in place:')],
     bin_off: [t(bin + '没开，或者看不清', bin + ' is off or unclear'), '', t('这块盘设成了直接删除，或者读不出' + bin + '是怎么设的。移过去可能就真的删了，所以留着。', 'This disk is set to delete at once, or how its ' + bin + ' is set could not be read. Moving might delete it for good, so it stays.')],
     bin_full: [t(bin + '放不下', 'No room in the ' + bin), '', t('这张太大，或者' + bin + '快满了。硬放的话，系统会把它或最早放进去的东西直接删掉，所以留着。想移，先清理' + bin + '，或者把它的上限调大。', 'It is too large, or the ' + bin + ' is nearly full. The system would then delete it or the oldest things in there for good, so it stays. To move it yourself, make room in the ' + bin + ' or raise its size limit.')],
-    vanished: [t('下落不明', 'Not accounted for'), 'danger', t('让系统移走的时候，它从原处不见了，但没法确认在' + bin + '里。到' + bin + '里找找看。不见的是：', 'It disappeared from its place while the system was moving it, but could not be confirmed in the ' + bin + '. Look for it there. Missing:')]
+    vanished: [t('下落不明', 'Not accounted for'), 'danger', t('让系统移走的时候，它从原处不见了，但没法确认在' + bin + '里。到' + bin + '里找找看；如果它在外接盘上，先把盘接上。不见的是：', 'It disappeared from its place while the system was moving it, but could not be confirmed in the ' + bin + '. Look for it there; if it was on an external disk, connect that first. Missing:')]
   })[code] || [t('留着', 'Kept'), '', t('没有移走。', 'It was not moved.')];
 }

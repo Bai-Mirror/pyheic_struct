@@ -5,6 +5,8 @@ mod gate;
 #[cfg(target_os = "macos")]
 mod mac;
 mod menu;
+#[cfg(test)]
+mod pages;
 mod settings;
 mod system;
 

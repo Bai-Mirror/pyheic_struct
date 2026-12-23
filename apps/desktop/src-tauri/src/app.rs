@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use stillmoves_batch::{
     Control, Counts, Filter, Found, Handed, HintRow, Job, Live, LossRow, Page, Phase, Photos, Plan,
-    Progress, Row, SUFFIXES, ScanEnd, SkipRow, StayRow, Stop, Tally, Where, Which, dest,
+    Progress, Row, SUFFIXES, ScanEnd, SkipRow, StayRow, Stop, Tally, Trash, Where, Which, dest,
     free_space, scan,
 };
 use tauri::{AppHandle, Emitter, Manager};
@@ -27,7 +27,7 @@ pub enum Stage {
 }
 
 impl Stage {
-    fn name(&self) -> &'static str {
+    pub fn name(&self) -> &'static str {
         match self {
             Stage::Empty => "empty",
             Stage::Scanning(_) => "scanning",
@@ -38,7 +38,7 @@ impl Stage {
             Stage::Finished(_) => "finished",
         }
     }
-    fn job(&self) -> Option<&Arc<Job>> {
+    pub fn job(&self) -> Option<&Arc<Job>> {
         match self {
             Stage::Working(j) | Stage::Stopped(j, _) | Stage::Resume(j) | Stage::Finished(j) => {
                 Some(j)
@@ -113,6 +113,104 @@ pub struct Snapshot {
     version: &'static str,
 }
 
+impl Snapshot {
+    pub fn blank(stage: &'static str, stop: Option<Stop>, plan: Plan, settings: Settings) -> Self {
+        Self {
+            stage,
+            scan: Progress::default(),
+            counts: Counts::default(),
+            tally: Tally::default(),
+            first: Vec::new(),
+            scan_ms: 0,
+            ran_ms: 0,
+            live: Live::default(),
+            stop,
+            dest: None,
+            dests: Vec::new(),
+            source: String::new(),
+            plan,
+            place: Where::Folder,
+            last: false,
+            bins: Bins::None,
+            photos: "no",
+            round: 0,
+            import: Handed::default(),
+            closing: false,
+            zh: settings.chinese(),
+            settings,
+            os: if cfg!(target_os = "macos") {
+                "mac"
+            } else {
+                "win"
+            },
+            version: env!("CARGO_PKG_VERSION"),
+        }
+    }
+    /// What the batch's own books say.
+    pub fn fill(&mut self, j: &Job) {
+        self.counts = j.counts();
+        self.tally = j.tally();
+        let (ran, scan) = j.times();
+        (self.ran_ms, self.scan_ms) = (ran.as_millis() as u64, scan.as_millis() as u64);
+        self.plan = j.plan();
+        self.place = self.plan.place;
+        // the folder on the way to Photos is gone when it is empty
+        let there = |p: &&PathBuf| self.place != Where::Library || p.is_dir();
+        self.dests = j.dests().iter().filter(there).map(|p| show(p)).collect();
+        self.source = show(&j.source());
+    }
+}
+
+/// What the window begins with. If the program was killed while an original was being moved, it is found out first
+/// how that ended, so that nothing untrue is said about it.
+pub fn opened(dir: &Path) -> Stage {
+    let Ok(Some(j)) = Job::open(dir) else {
+        return Stage::Empty;
+    };
+    if j.closed() {
+        j.forget();
+        return Stage::Empty;
+    }
+    j.check();
+    let j = Arc::new(j);
+    if j.closed() {
+        // that was all that was missing, and nobody has seen the result yet
+        let _ = j.clear_out();
+        return Stage::Finished(j);
+    }
+    Stage::Resume(j)
+}
+
+/// The user stops here: the result as it is now.
+pub fn halted(j: Arc<Job>, trash: &dyn Trash) -> Stage {
+    j.let_go(trash);
+    let _ = j.hold(true);
+    // what Photos has already need not lie around twice
+    let _ = j.clear_out();
+    Stage::Finished(j)
+}
+
+/// The user goes on to something else. If letting go of the old batch shows that an original is not accounted for,
+/// its result has to be seen first.
+pub fn news(j: &Arc<Job>, trash: &dyn Trash) -> Option<Stage> {
+    (!j.let_go(trash)).then(|| halted(j.clone(), trash))
+}
+
+/// After `Choose Others`. Whoever has seen the result already can always leave it.
+pub fn left(old: &Stage, trash: &dyn Trash) -> Stage {
+    let Some(j) = old.job() else {
+        return Stage::Empty;
+    };
+    let news = news(j, trash);
+    match news {
+        Some(s) if !matches!(old, Stage::Finished(_)) => s,
+        _ => {
+            let _ = j.hold(true);
+            Stage::Empty
+        }
+    }
+}
+
 pub struct App {
     pub handle: AppHandle,
     pub dir: PathBuf,
@@ -150,14 +248,7 @@ fn show(p: &Path) -> String {
 
 impl App {
     pub fn new(handle: AppHandle, dir: PathBuf, settings: Settings) -> Shared {
-        let stage = match Job::open(&dir) {
-            Ok(Some(j)) if !j.closed() => Stage::Resume(Arc::new(j)),
-            Ok(Some(j)) => {
-                j.forget();
-                Stage::Empty
-            }
-            _ => Stage::Empty,
-        };
+        let stage = opened(&dir);
         Arc::new(Self {
             handle,
             dir,
@@ -191,7 +282,6 @@ impl App {
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        let settings = lock(&self.settings).clone();
         let (stage, job, found, stop, round, plan) = {
             let g = lock(&self.stage);
             let found = match &*g {
@@ -207,46 +297,17 @@ impl App {
             (g.name(), g.job().cloned(), found, stop, round, plan)
         };
         let mut s = Snapshot {
-            stage,
             scan: lock(&self.progress).clone(),
-            counts: Counts::default(),
-            tally: Tally::default(),
-            first: Vec::new(),
-            scan_ms: 0,
-            ran_ms: 0,
             live: lock(&self.live).clone(),
-            stop,
-            dest: None,
-            dests: Vec::new(),
-            source: String::new(),
-            plan,
-            place: Where::Folder,
             last: self.last.load(Ordering::SeqCst),
             bins: *lock(&self.bins),
-            photos: "no",
             round,
             import: lock(&self.handed).clone(),
             closing: self.closing.load(Ordering::SeqCst),
-            zh: settings.chinese(),
-            settings,
-            os: if cfg!(target_os = "macos") {
-                "mac"
-            } else {
-                "win"
-            },
-            version: env!("CARGO_PKG_VERSION"),
+            ..Snapshot::blank(stage, stop, plan, lock(&self.settings).clone())
         };
         if let Some(j) = &job {
-            s.counts = j.counts();
-            s.tally = j.tally();
-            let (ran, scan) = j.times();
-            (s.ran_ms, s.scan_ms) = (ran.as_millis() as u64, scan.as_millis() as u64);
-            s.plan = j.plan();
-            s.place = s.plan.place;
-            // the folder on the way to Photos is gone when it is empty
-            let there = |p: &&PathBuf| s.place != Where::Library || p.is_dir();
-            s.dests = j.dests().iter().filter(there).map(|p| show(p)).collect();
-            s.source = show(&j.source());
+            s.fill(j);
         } else if let Some(f) = &found {
             s.counts = f.counts.clone();
             s.tally = f.tally();
@@ -365,9 +426,10 @@ impl App {
             };
             match (end, before) {
                 (ScanEnd::Done(mut f), before) => {
-                    if let Some(j) = before {
-                        j.tidy();
-                        j.settle(&SystemTrash);
+                    if let Some(s) = before.and_then(|j| news(&j, &SystemTrash)) {
+                        me.set(s);
+                        me.leave_if_closing();
+                        return;
                     }
                     *lock(&me.bins) = bins(&f.roots);
                     f.choose(lock(&me.plan).which);
@@ -394,20 +456,16 @@ impl App {
         self.begin(roots);
     }
 
-    /// Back to the empty window. Files that were made stay.
+    /// Back to the empty window, or to the result if there is something to tell. Files that were made stay.
     pub fn reset(&self) {
-        let old = {
+        {
             let mut g = lock(&self.stage);
             if matches!(&*g, Stage::Working(_) | Stage::Scanning(_)) || lock(&self.handed).running {
                 return;
             }
+            let next = left(&g, &SystemTrash);
+            *g = next;
             self.changed();
-            std::mem::replace(&mut *g, Stage::Empty)
-        };
-        if let Some(j) = old.job() {
-            j.tidy();
-            j.settle(&SystemTrash);
-            let _ = j.hold(true);
         }
         *lock(&self.handed) = Handed::default();
         self.told();
@@ -712,12 +770,7 @@ impl App {
             Stage::Stopped(j, _) | Stage::Resume(j) => j.clone(),
             _ => return,
         };
-        job.tidy();
-        job.settle(&SystemTrash);
-        let _ = job.hold(true);
-        // what Photos has already need not lie around twice
-        let _ = job.clear_out();
-        *g = Stage::Finished(job);
+        *g = halted(job, &SystemTrash);
         drop(g);
         self.told();
     }
@@ -781,7 +834,10 @@ impl App {
             return;
         }
         let t = job.tally();
-        let kept = t.stayed + t.failed;
+        // gone before their turn: neither moved nor kept
+        let missing = t.failed_by.get("missing").copied().unwrap_or(0);
+        let absent = t.stay_by.get("gone").copied().unwrap_or(0) + missing;
+        let kept = (t.stayed + t.failed).saturating_sub(absent);
         let bin = if cfg!(windows) {
             self.say("回收站", "Recycle Bin")
         } else {
@@ -794,6 +850,9 @@ impl App {
                 &format!("{} originals moved to the {bin}, {kept} kept.", t.moved),
             ),
             (false, 0) => self.say("原片没动。", "The originals are untouched."),
+            (false, _) if missing > 0 => {
+                self.say("照样没动过原片。", "The originals were not touched.")
+            }
             (false, _) => self.say("原片都还在。", "The originals are all there."),
         };
         let (title, body) = match (stop, t.failed) {
