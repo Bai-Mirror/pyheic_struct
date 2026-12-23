@@ -2,6 +2,7 @@
 #![allow(dead_code, clippy::indexing_slicing)]
 #[path = "../../../../../../core/crates/motion-core/tests/common/mod.rs"]
 mod common;
+pub mod play;
 pub use common::*;
 use std::collections::BTreeMap;
 use std::fs;

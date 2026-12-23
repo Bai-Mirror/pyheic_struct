@@ -448,6 +448,9 @@ pub struct Tally {
     pub beside: u64,
     /// Their turn has not come yet.
     pub to_move: u64,
+    /// In `to_move`: the program was killed, or the disk pulled out, while these were being moved. A movie may be in
+    /// the trash already while its photo is not.
+    pub cut: u64,
     /// New Live Photos that Photos has not got, though they were meant for it.
     pub not_in_photos: u64,
     /// Photos had these from an earlier batch, so they were not added again.
@@ -818,6 +821,7 @@ impl Job {
                 Some(why) => {
                     t.stayed += 1;
                     t.to_move += u64::from(why == "waiting");
+                    t.cut += u64::from(why == "waiting" && e.fate == Fate::Moving);
                     *t.stay_by.entry(why.into()).or_default() += 1;
                 }
                 None => t.moved += u64::from(e.fate == Fate::Moved),

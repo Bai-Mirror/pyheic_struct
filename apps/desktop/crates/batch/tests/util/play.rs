@@ -1,0 +1,287 @@
+//! A trash, a Photos library and folders to play with. Nothing real is ever touched.
+use super::*;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use stillmoves_batch::*;
+
+pub type Hook = Box<dyn Fn(&Path) + Sync + Send>;
+
+/// A folder that plays the trash.
+pub struct Bin {
+    pub dir: PathBuf,
+    pub none: bool,
+    /// So many bytes fit; more is not taken.
+    pub limit: u64,
+    pub off: bool,
+    /// The file is gone for good, whatever the answer is.
+    pub eats: &'static str,
+    /// Says where files went, as macOS does.
+    pub tells: bool,
+    /// Refuses files with this ending.
+    pub refuses: &'static str,
+    pub says: &'static str,
+    /// Just before a file goes, and just after.
+    pub before: Option<Hook>,
+    pub after: Option<Hook>,
+    pub asked: Option<Hook>,
+    pub got: Mutex<Vec<PathBuf>>,
+}
+impl Bin {
+    pub fn new(p: &Place) -> Self {
+        let dir = p.top.join("trash");
+        fs::create_dir_all(&dir).unwrap();
+        Self {
+            dir,
+            none: false,
+            limit: u64::MAX,
+            off: false,
+            eats: "-",
+            tells: true,
+            refuses: "-",
+            says: "no",
+            before: None,
+            after: None,
+            asked: None,
+            got: Mutex::default(),
+        }
+    }
+    pub fn names(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.got.lock().unwrap().iter().map(|p| name(p)).collect();
+        v.sort();
+        v
+    }
+}
+impl Bin {
+    pub fn has(&self, f: &Path) -> bool {
+        if let Some(h) = &self.asked {
+            h(f);
+        }
+        !self.none
+    }
+}
+impl Trash for Bin {
+    fn room(&self, files: &[&Path]) -> Room {
+        assert!(
+            !files.is_empty(),
+            "about nothing, Windows says that there is no bin"
+        );
+        if !files.iter().all(|f| self.has(f)) {
+            return Room::None;
+        }
+        if self.off {
+            return Room::Off;
+        }
+        let size = |p: &Path| fs::metadata(p).map_or(0, |m| m.len());
+        let used = fs::read_dir(&self.dir).unwrap();
+        let used: u64 = used.map(|f| size(&f.unwrap().path())).sum();
+        match used + files.iter().map(|f| size(f)).sum::<u64>() <= self.limit {
+            true => Room::Yes,
+            false => Room::Full,
+        }
+    }
+    fn put(&self, f: &Path) -> Result<Option<PathBuf>, String> {
+        assert!(
+            f.starts_with(self.dir.parent().unwrap().join("in")),
+            "{f:?}"
+        );
+        if let Some(h) = &self.before {
+            h(f);
+        }
+        if f.to_string_lossy().ends_with(self.refuses) {
+            return Err(self.says.into());
+        }
+        if f.to_string_lossy().ends_with(self.eats) {
+            fs::remove_file(f).unwrap();
+            return match self.tells {
+                true => Ok(Some(self.dir.join("not there"))),
+                false => Err("0x80004005".into()),
+            };
+        }
+        let to = self
+            .dir
+            .join(format!("{} {}", self.got.lock().unwrap().len(), name(f)));
+        fs::rename(f, &to).unwrap();
+        self.got.lock().unwrap().push(f.into());
+        if let Some(h) = &self.after {
+            h(f);
+        }
+        Ok(self.tells.then_some(to))
+    }
+}
+
+/// A list that plays Photos.
+#[derive(Default)]
+pub struct Shelf {
+    pub closed: AtomicBool,
+    pub refuses: &'static str,
+    pub during: Option<Hook>,
+    pub got: Mutex<Vec<(String, Option<String>)>>,
+}
+impl Shelf {
+    pub fn names(&self) -> Vec<String> {
+        let mut v: Vec<String> = self
+            .got
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|x| x.0.clone())
+            .collect();
+        v.sort();
+        v
+    }
+}
+impl Photos for Shelf {
+    fn allowed(&self, _: bool) -> bool {
+        !self.closed.load(Ordering::SeqCst)
+    }
+    fn add(&self, photo: &Path, movie: &Path, album: Option<&str>) -> Result<(), String> {
+        assert!(photo.is_file() && movie.is_file());
+        assert_eq!(photo.file_stem(), movie.file_stem());
+        if let Some(h) = &self.during {
+            h(photo);
+        }
+        if !self.refuses.is_empty() && name(photo).starts_with(self.refuses) {
+            return Err("PHPhotosErrorDomain 3302".into());
+        }
+        let l = (name(photo), album.map(String::from));
+        self.got.lock().unwrap().push(l);
+        Ok(())
+    }
+}
+
+pub fn name(p: &Path) -> String {
+    p.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+pub struct Place {
+    pub top: PathBuf,
+    pub src: PathBuf,
+}
+impl Place {
+    pub fn new(n: &str) -> Self {
+        let top = temp(&format!("f-{n}"));
+        let src = top.join("in");
+        fs::create_dir(&src).unwrap();
+        Self { top, src }
+    }
+    pub fn put(&self, name: &str, d: &[u8]) -> PathBuf {
+        let p = self.src.join(name);
+        write(&p, d);
+        p
+    }
+    pub fn out(&self) -> PathBuf {
+        self.top.join("in (converted)")
+    }
+    pub fn state(&self) -> PathBuf {
+        self.top.join("state")
+    }
+    pub fn look(&self) -> Found {
+        look(std::slice::from_ref(&self.src))
+    }
+    pub fn job(&self, plan: Plan) -> Job {
+        let f = self.look();
+        let source = f.source();
+        Job::begin_with(&self.state(), f, &source, &self.out(), plan).unwrap()
+    }
+    /// Files the user sees, below `at`.
+    pub fn files(&self, at: &Path) -> Vec<String> {
+        if !at.exists() {
+            return vec![];
+        }
+        let mut v: Vec<String> = tree(at)
+            .keys()
+            .filter(|p| at.join(p).is_file())
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .filter(|p| !p.starts_with(".stillmoves"))
+            .collect();
+        v.sort();
+        v
+    }
+    pub fn originals(&self) -> Vec<String> {
+        self.files(&self.src)
+    }
+    /// What a killed program would find: the notes as they are now, and the files as they are later.
+    pub fn freeze(&self) -> Hook {
+        let (from, to) = (self.state(), self.top.join("frozen"));
+        Box::new(move |_| {
+            // the first time only
+            if !to.exists() {
+                fs::create_dir(&to).unwrap();
+                for f in ["batch.jsonl", "imported.txt"] {
+                    let _ = fs::copy(from.join(f), to.join(f));
+                }
+            }
+        })
+    }
+    pub fn thawed(&self) -> Job {
+        Job::open(&self.top.join("frozen")).unwrap().unwrap()
+    }
+}
+impl Drop for Place {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.top);
+    }
+}
+
+pub fn look(roots: &[PathBuf]) -> Found {
+    match scan(roots, &Control::default(), &mut |_| {}) {
+        ScanEnd::Done(f) => *f,
+        ScanEnd::Stopped => panic!("stopped"),
+    }
+}
+pub fn work(j: &Job, photos: &Shelf, bin: &Bin) -> Stop {
+    j.work(&Control::default(), photos, bin, &mut |_, _| {})
+}
+pub fn all() -> Filter {
+    Filter::default()
+}
+pub fn why(j: &Job) -> BTreeMap<String, String> {
+    let p = j.stays(&all(), 0, 1000);
+    p.rows.into_iter().map(|r| (r.name, r.why)).collect()
+}
+pub fn trash() -> Plan {
+    Plan {
+        trash: true,
+        ..Plan::default()
+    }
+}
+pub fn beside() -> Plan {
+    Plan {
+        place: Where::Beside,
+        suffix: "-照样".into(),
+        ..Plan::default()
+    }
+}
+pub fn library() -> Plan {
+    Plan {
+        place: Where::Library,
+        album: Some("照样".into()),
+        ..Plan::default()
+    }
+}
+/// Photo and movie of one Live Photo.
+pub fn live(p: &Place, stem: &str, n: u32) {
+    p.put(&format!("{stem}.HEIC"), &still(n));
+    p.put(&format!("{stem}.MOV"), &movie(n));
+}
+/// Loses a sound recording, which matters.
+pub fn lossy(n: u32) -> Vec<u8> {
+    samsung_jpeg(n, &[(0x0100, "SoundShot_Meta_Info", b"sound")])
+}
+
+/// The movie goes, and when it is the photo's turn, `then` happens, the trash is emptied and the photo is refused.
+pub fn tear(p: &Place, photo: &'static str, then: Option<Hook>) -> Bin {
+    let mut bin = Bin::new(p);
+    let dir = bin.dir.clone();
+    bin.before = Some(Box::new(move |f| {
+        if name(f) == photo {
+            if let Some(h) = &then {
+                h(f);
+            }
+            fs::remove_dir_all(&dir).unwrap();
+            fs::create_dir_all(&dir).unwrap();
+        }
+    }));
+    bin.refuses = photo;
+    bin
+}

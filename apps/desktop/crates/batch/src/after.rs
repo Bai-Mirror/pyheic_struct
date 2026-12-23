@@ -132,6 +132,35 @@ fn put_back(from: &Path, to: &Path, want: Stamp) -> bool {
 
 type File = (PathBuf, Stamp);
 
+/// A folder that was renamed or deleted concerns only what was in it; without what the user chose, the whole disk
+/// may be unplugged, and that says nothing.
+fn seen(f: &File, roots: &[PathBuf]) -> Now {
+    let root = |p: &Path| roots.iter().any(|r| p.starts_with(r) && r.is_dir());
+    match now(&f.0, f.1) {
+        Now::Away if root(&f.0) => Now::Gone,
+        n => n,
+    }
+}
+
+/// How a move ended that was cut off, if that can be told already; not while the disk of what is left is away. A
+/// file that is gone is only known to be in the trash if that was written down.
+fn ended(i: u32, e: &Entry, files: &[File], states: &[Now]) -> Option<Line> {
+    let all = files.iter().zip(states).enumerate();
+    let gone: Vec<_> = all.filter(|(_, (_, s))| matches!(s, Now::Gone)).collect();
+    let unseen = gone.iter().filter(|(k, _)| e.went.get(*k).is_none());
+    let unseen: Vec<_> = unseen
+        .map(|(_, (f, _))| f.0.to_string_lossy().into_owned())
+        .collect();
+    if !unseen.is_empty() {
+        return Some(Line::Stay {
+            i,
+            why: VANISHED.into(),
+            detail: unseen.join("\n"),
+        });
+    }
+    (gone.len() == files.len()).then_some(Line::Moved { i })
+}
+
 impl Job {
     /// Everything the user chose, from converting to the last original. Can be stopped and called again; it goes
     /// on where it was.
@@ -263,6 +292,40 @@ impl Job {
         self.moves(&Control::default(), trash, true, &mut |_, _, _| {});
     }
 
+    /// The user is done with this batch: clean up after it. False if that showed that an original is not accounted
+    /// for, or apart from its movie, which nobody has told the user yet.
+    pub fn let_go(&self, trash: &dyn Trash) -> bool {
+        let bad = || {
+            let t = self.tally();
+            t.vanished + t.stay_by.get("split").copied().unwrap_or(0)
+        };
+        let before = bad();
+        self.tidy();
+        self.settle(trash);
+        bad() == before
+    }
+
+    /// After the program was killed: how did the move end that was going on? Only looks and writes that down;
+    /// nothing is moved. What cannot be told yet (its disk is away) or still has a file to move waits.
+    pub fn check(&self) {
+        let (list, roots) = {
+            let g = lock(&self.inner);
+            let all = g.entries.iter().enumerate();
+            let begun = all.filter(|(_, e)| e.fate == Fate::Moving);
+            let begun: Vec<u32> = begun.map(|(i, _)| i as u32).collect();
+            (begun, g.roots.clone())
+        };
+        for i in list {
+            let Some((e, files, _)) = self.originals(i) else {
+                continue;
+            };
+            let states: Vec<Now> = files.iter().map(|f| seen(f, &roots)).collect();
+            if let Some(l) = ended(i, &e, &files, &states) {
+                let _ = self.record(l);
+            }
+        }
+    }
+
     fn moves(
         &self,
         control: &Control,
@@ -303,8 +366,8 @@ impl Job {
             let Some((e, files, made)) = self.originals(i) else {
                 continue;
             };
-            // nothing of it has gone, or its disk is away
-            let whole = |f: &File| !matches!(now(&f.0, f.1), Now::Gone);
+            // nothing of it has gone
+            let whole = |f: &File| matches!(now(&f.0, f.1), Now::Here | Now::Changed);
             if only_torn && files.iter().all(whole) {
                 continue;
             }
@@ -312,6 +375,15 @@ impl Job {
             let shared = files.iter().any(|f| uses.get(&f.0).is_some_and(|n| *n > 1));
             let line = match self.move_one(i, &e, &files, &made, shared, &roots, trash) {
                 Ok(l) => l,
+                // nobody will come back to it when the disk is there again, so it must not count as kept
+                Err(Stop::SourceGone) if only_torn => {
+                    let names = files.iter().map(|f| f.0.to_string_lossy().into_owned());
+                    Line::Stay {
+                        i,
+                        why: VANISHED.into(),
+                        detail: names.collect::<Vec<_>>().join("\n"),
+                    }
+                }
                 // one of several disks may be unplugged; that does not hold up what is on the others
                 Err(Stop::SourceGone) => {
                     away = true;
@@ -323,7 +395,7 @@ impl Job {
             if self.record(line).is_err() {
                 return Some(Stop::Journal);
             }
-            if lost {
+            if lost && !only_torn {
                 return Some(Stop::Vanished);
             }
         }
@@ -363,13 +435,7 @@ impl Job {
                 detail,
             })
         };
-        // A folder that was renamed or deleted concerns only what was in it; without what the user chose, the
-        // whole disk may be unplugged, and that says nothing.
-        let root = |p: &Path| roots.iter().any(|r| p.starts_with(r) && r.is_dir());
-        let state = |f: &File| match now(&f.0, f.1) {
-            Now::Away if root(&f.0) => Now::Gone,
-            n => n,
-        };
+        let state = |f: &File| seen(f, roots);
         let states: Vec<Now> = files.iter().map(state).collect();
         let any = |f: fn(&Now) -> bool| states.iter().any(f);
         if any(|s| matches!(s, Now::Away)) {
@@ -382,17 +448,8 @@ impl Job {
             .map(|(f, _)| f)
             .collect();
         let begun = e.fate == Fate::Moving;
-        // Killed on the way. A file that is gone is only known to be in the trash if that was written down.
-        let gone = files.iter().zip(&states).enumerate();
-        let unseen: Vec<_> = gone
-            .filter(|(k, (_, s))| matches!(s, Now::Gone) && e.went.get(*k).is_none())
-            .map(|(_, (f, _))| f.0.to_string_lossy().into_owned())
-            .collect();
-        if begun && !unseen.is_empty() {
-            return stay(VANISHED, unseen.join("\n"));
-        }
-        if begun && left.is_empty() {
-            return Ok(Line::Moved { i });
+        if begun && let Some(l) = ended(i, e, files, &states) {
+            return Ok(l);
         }
         // killed between photo and movie: this program moved one of them, so the other has to follow
         let half = begun && left.len() < files.len();

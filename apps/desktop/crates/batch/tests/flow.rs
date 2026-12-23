@@ -10,275 +10,10 @@ mod util;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use stillmoves_batch::*;
+use util::play::*;
 use util::*;
-
-type Hook = Box<dyn Fn(&Path) + Sync + Send>;
-
-/// A folder that plays the trash.
-struct Bin {
-    dir: PathBuf,
-    none: bool,
-    /// So many bytes fit; more is not taken.
-    limit: u64,
-    off: bool,
-    /// The file is gone for good, whatever the answer is.
-    eats: &'static str,
-    /// Says where files went, as macOS does.
-    tells: bool,
-    /// Refuses files with this ending.
-    refuses: &'static str,
-    says: &'static str,
-    /// Just before a file goes, and just after.
-    before: Option<Hook>,
-    after: Option<Hook>,
-    asked: Option<Hook>,
-    got: Mutex<Vec<PathBuf>>,
-}
-impl Bin {
-    fn new(p: &Place) -> Self {
-        let dir = p.top.join("trash");
-        fs::create_dir_all(&dir).unwrap();
-        Self {
-            dir,
-            none: false,
-            limit: u64::MAX,
-            off: false,
-            eats: "-",
-            tells: true,
-            refuses: "-",
-            says: "no",
-            before: None,
-            after: None,
-            asked: None,
-            got: Mutex::default(),
-        }
-    }
-    fn names(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.got.lock().unwrap().iter().map(|p| name(p)).collect();
-        v.sort();
-        v
-    }
-}
-impl Bin {
-    fn has(&self, f: &Path) -> bool {
-        if let Some(h) = &self.asked {
-            h(f);
-        }
-        !self.none
-    }
-}
-impl Trash for Bin {
-    fn room(&self, files: &[&Path]) -> Room {
-        assert!(
-            !files.is_empty(),
-            "about nothing, Windows says that there is no bin"
-        );
-        if !files.iter().all(|f| self.has(f)) {
-            return Room::None;
-        }
-        if self.off {
-            return Room::Off;
-        }
-        let size = |p: &Path| fs::metadata(p).map_or(0, |m| m.len());
-        let used = fs::read_dir(&self.dir).unwrap();
-        let used: u64 = used.map(|f| size(&f.unwrap().path())).sum();
-        match used + files.iter().map(|f| size(f)).sum::<u64>() <= self.limit {
-            true => Room::Yes,
-            false => Room::Full,
-        }
-    }
-    fn put(&self, f: &Path) -> Result<Option<PathBuf>, String> {
-        assert!(
-            f.starts_with(self.dir.parent().unwrap().join("in")),
-            "{f:?}"
-        );
-        if let Some(h) = &self.before {
-            h(f);
-        }
-        if f.to_string_lossy().ends_with(self.refuses) {
-            return Err(self.says.into());
-        }
-        if f.to_string_lossy().ends_with(self.eats) {
-            fs::remove_file(f).unwrap();
-            return match self.tells {
-                true => Ok(Some(self.dir.join("not there"))),
-                false => Err("0x80004005".into()),
-            };
-        }
-        let to = self
-            .dir
-            .join(format!("{} {}", self.got.lock().unwrap().len(), name(f)));
-        fs::rename(f, &to).unwrap();
-        self.got.lock().unwrap().push(f.into());
-        if let Some(h) = &self.after {
-            h(f);
-        }
-        Ok(self.tells.then_some(to))
-    }
-}
-
-/// A list that plays Photos.
-#[derive(Default)]
-struct Shelf {
-    closed: AtomicBool,
-    refuses: &'static str,
-    during: Option<Hook>,
-    got: Mutex<Vec<(String, Option<String>)>>,
-}
-impl Shelf {
-    fn names(&self) -> Vec<String> {
-        let mut v: Vec<String> = self
-            .got
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|x| x.0.clone())
-            .collect();
-        v.sort();
-        v
-    }
-}
-impl Photos for Shelf {
-    fn allowed(&self, _: bool) -> bool {
-        !self.closed.load(Ordering::SeqCst)
-    }
-    fn add(&self, photo: &Path, movie: &Path, album: Option<&str>) -> Result<(), String> {
-        assert!(photo.is_file() && movie.is_file());
-        assert_eq!(photo.file_stem(), movie.file_stem());
-        if let Some(h) = &self.during {
-            h(photo);
-        }
-        if !self.refuses.is_empty() && name(photo).starts_with(self.refuses) {
-            return Err("PHPhotosErrorDomain 3302".into());
-        }
-        let l = (name(photo), album.map(String::from));
-        self.got.lock().unwrap().push(l);
-        Ok(())
-    }
-}
-
-fn name(p: &Path) -> String {
-    p.file_name().unwrap().to_string_lossy().into_owned()
-}
-
-struct Place {
-    top: PathBuf,
-    src: PathBuf,
-}
-impl Place {
-    fn new(n: &str) -> Self {
-        let top = temp(&format!("f-{n}"));
-        let src = top.join("in");
-        fs::create_dir(&src).unwrap();
-        Self { top, src }
-    }
-    fn put(&self, name: &str, d: &[u8]) -> PathBuf {
-        let p = self.src.join(name);
-        write(&p, d);
-        p
-    }
-    fn out(&self) -> PathBuf {
-        self.top.join("in (converted)")
-    }
-    fn state(&self) -> PathBuf {
-        self.top.join("state")
-    }
-    fn look(&self) -> Found {
-        look(std::slice::from_ref(&self.src))
-    }
-    fn job(&self, plan: Plan) -> Job {
-        let f = self.look();
-        let source = f.source();
-        Job::begin_with(&self.state(), f, &source, &self.out(), plan).unwrap()
-    }
-    /// Files the user sees, below `at`.
-    fn files(&self, at: &Path) -> Vec<String> {
-        if !at.exists() {
-            return vec![];
-        }
-        let mut v: Vec<String> = tree(at)
-            .keys()
-            .filter(|p| at.join(p).is_file())
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .filter(|p| !p.starts_with(".stillmoves"))
-            .collect();
-        v.sort();
-        v
-    }
-    fn originals(&self) -> Vec<String> {
-        self.files(&self.src)
-    }
-    /// What a killed program would find: the notes as they are now, and the files as they are later.
-    fn freeze(&self) -> Hook {
-        let (from, to) = (self.state(), self.top.join("frozen"));
-        Box::new(move |_| {
-            // the first time only
-            if !to.exists() {
-                fs::create_dir(&to).unwrap();
-                for f in ["batch.jsonl", "imported.txt"] {
-                    let _ = fs::copy(from.join(f), to.join(f));
-                }
-            }
-        })
-    }
-    fn thawed(&self) -> Job {
-        Job::open(&self.top.join("frozen")).unwrap().unwrap()
-    }
-}
-impl Drop for Place {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.top);
-    }
-}
-
-fn look(roots: &[PathBuf]) -> Found {
-    match scan(roots, &Control::default(), &mut |_| {}) {
-        ScanEnd::Done(f) => *f,
-        ScanEnd::Stopped => panic!("stopped"),
-    }
-}
-fn work(j: &Job, photos: &Shelf, bin: &Bin) -> Stop {
-    j.work(&Control::default(), photos, bin, &mut |_, _| {})
-}
-fn all() -> Filter {
-    Filter::default()
-}
-fn why(j: &Job) -> BTreeMap<String, String> {
-    let p = j.stays(&all(), 0, 1000);
-    p.rows.into_iter().map(|r| (r.name, r.why)).collect()
-}
-fn trash() -> Plan {
-    Plan {
-        trash: true,
-        ..Plan::default()
-    }
-}
-fn beside() -> Plan {
-    Plan {
-        place: Where::Beside,
-        suffix: "-照样".into(),
-        ..Plan::default()
-    }
-}
-fn library() -> Plan {
-    Plan {
-        place: Where::Library,
-        album: Some("照样".into()),
-        ..Plan::default()
-    }
-}
-/// Photo and movie of one Live Photo.
-fn live(p: &Place, stem: &str, n: u32) {
-    p.put(&format!("{stem}.HEIC"), &still(n));
-    p.put(&format!("{stem}.MOV"), &movie(n));
-}
-/// Loses a sound recording, which matters.
-fn lossy(n: u32) -> Vec<u8> {
-    samsung_jpeg(n, &[(0x0100, "SoundShot_Meta_Info", b"sound")])
-}
 
 // ---- which ones ----
 
@@ -625,23 +360,6 @@ fn without_a_trash_nothing_moves() {
     assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
     assert_eq!(p.originals(), ["a.heic", "b.HEIC", "b.MOV"]);
     assert_eq!(j.tally().stay_by.get("no_trash"), Some(&2));
-}
-
-/// The movie goes, and when it is the photo's turn, `then` happens, the trash is emptied and the photo is refused.
-fn tear(p: &Place, photo: &'static str, then: Option<Hook>) -> Bin {
-    let mut bin = Bin::new(p);
-    let dir = bin.dir.clone();
-    bin.before = Some(Box::new(move |f| {
-        if name(f) == photo {
-            if let Some(h) = &then {
-                h(f);
-            }
-            fs::remove_dir_all(&dir).unwrap();
-            fs::create_dir_all(&dir).unwrap();
-        }
-    }));
-    bin.refuses = photo;
-    bin
 }
 
 #[test]
@@ -1205,6 +923,119 @@ fn gone_without_a_trace_stops_everything() {
     let bin = Bin::new(&p);
     assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
     assert_eq!((j.tally().moved, bin.names().len()), (1, 1));
+}
+
+/// Killed right after `last` went, before anybody noted where. The trash is emptied then.
+fn killed_after(p: &Place, last: &'static str) -> Job {
+    let j = p.job(trash());
+    let mut bin = Bin::new(p);
+    bin.after = Some(Box::new({
+        let freeze = p.freeze();
+        move |f| {
+            if name(f) == last {
+                freeze(f);
+                panic!("killed");
+            }
+        }
+    }));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        work(&j, &Shelf::default(), &bin)
+    }));
+    drop(j);
+    p.thawed()
+}
+
+#[test]
+fn a_cut_off_move_is_looked_at_before_anything_is_said() {
+    // gone, and nobody knows where: found out by looking alone, and still known the next time
+    let p = Place::new("check1");
+    p.put("a.heic", &samsung(1));
+    p.put("b.heic", &samsung(2));
+    let j = killed_after(&p, "a.heic");
+    let t = j.tally();
+    assert_eq!((t.vanished, t.cut, t.to_move), (0, 1, 2));
+    j.check();
+    let t = j.tally();
+    assert_eq!((t.vanished, t.cut, t.to_move, t.moved), (1, 0, 1, 0));
+    assert!(p.thawed().tally().vanished == 1 && !j.closed());
+    assert_eq!(p.originals(), ["b.heic"]);
+
+    // the movie is known to be in the trash and the photo is still there: nothing moves without the user
+    let p = Place::new("check2");
+    live(&p, "b", 2);
+    let j = p.job(trash());
+    let bin = tear(&p, "b.HEIC", Some(p.freeze()));
+    work(&j, &Shelf::default(), &bin);
+    drop(j);
+    let j = p.thawed();
+    j.check();
+    let t = j.tally();
+    assert_eq!((t.vanished, t.cut, t.to_move), (0, 1, 1));
+    assert_eq!(p.originals(), ["b.HEIC"]);
+
+    // its disk is away: that says nothing yet
+    let p = Place::new("check3");
+    p.put("a.heic", &samsung(1));
+    let j = killed_after(&p, "a.heic");
+    let away = p.top.join("away");
+    fs::rename(&p.src, &away).unwrap();
+    j.check();
+    assert_eq!((j.tally().vanished, j.tally().cut), (0, 1));
+    fs::rename(&away, &p.src).unwrap();
+    j.check();
+    assert_eq!((j.tally().vanished, j.tally().cut), (1, 0));
+
+    // both went and both were noted, only the last line is missing
+    let p = Place::new("check4");
+    live(&p, "b", 2);
+    let j = p.job(trash());
+    work(&j, &Shelf::default(), &Bin::new(&p));
+    drop(j);
+    let log = p.state().join("batch.jsonl");
+    let text = fs::read_to_string(&log).unwrap();
+    fs::write(&log, &text[..text.find("{\"t\":\"moved\"").unwrap()]).unwrap();
+    let j = Job::open(&p.state()).unwrap().unwrap();
+    j.check();
+    assert_eq!((j.tally().moved, j.tally().cut, j.closed()), (1, 0, true));
+}
+
+#[test]
+fn letting_go_of_a_batch_says_what_nobody_knew() {
+    // gone without a note
+    let p = Place::new("let1");
+    p.put("a.heic", &samsung(1));
+    let j = killed_after(&p, "a.heic");
+    assert!(!j.let_go(&Bin::new(&p)));
+    assert_eq!(j.tally().vanished, 1);
+    // the second time it is no news
+    assert!(j.let_go(&Bin::new(&p)));
+
+    // the photo cannot follow its movie
+    let p = Place::new("let2");
+    live(&p, "b", 2);
+    let j = p.job(trash());
+    work(&j, &Shelf::default(), &tear(&p, "b.HEIC", Some(p.freeze())));
+    drop(j);
+    let j = p.thawed();
+    let mut bin = Bin::new(&p);
+    bin.off = true;
+    assert!(!j.let_go(&bin));
+    assert_eq!(j.tally().stay_by.get("split"), Some(&1));
+
+    // the disk is away, and nobody will come back to it: not counted as kept
+    let p = Place::new("let3");
+    p.put("a.heic", &samsung(1));
+    let j = killed_after(&p, "a.heic");
+    fs::rename(&p.src, p.top.join("away")).unwrap();
+    assert!(!j.let_go(&Bin::new(&p)));
+    assert_eq!((j.tally().vanished, j.tally().stayed), (1, 0));
+
+    // nothing was going on
+    let p = Place::new("let4");
+    p.put("a.heic", &samsung(1));
+    let j = p.job(trash());
+    let bin = Bin::new(&p);
+    assert!(j.let_go(&bin) && bin.names().is_empty());
 }
 
 #[test]
