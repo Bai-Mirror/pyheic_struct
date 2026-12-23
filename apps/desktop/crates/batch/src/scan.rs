@@ -153,12 +153,31 @@ fn fill(f: &mut File, buf: &mut Vec<u8>, at: u64, n: usize) -> std::io::Result<(
     f.read_exact(buf)
 }
 
-/// Plays Windows, in the tests of this file.
 #[cfg(test)]
 static WINDOWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Lets a test play Windows, from [`Windows::on`] until this is dropped. One test at a time.
+#[cfg(test)]
+pub(crate) struct Windows(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+#[cfg(test)]
+impl Windows {
+    pub(crate) fn alone() -> Self {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        Self(ONE.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+    pub(crate) fn on(&self) {
+        WINDOWS.store(true, Ordering::SeqCst);
+    }
+}
+#[cfg(test)]
+impl Drop for Windows {
+    fn drop(&mut self) {
+        WINDOWS.store(false, Ordering::SeqCst);
+    }
+}
+
 /// This system would open another file under this name. Nothing may be read or even asked about it.
-fn barred(path: &Path) -> bool {
+pub(crate) fn barred(path: &Path) -> bool {
     let windows = cfg!(windows);
     #[cfg(test)]
     let windows = windows || WINDOWS.load(Ordering::SeqCst);
@@ -887,6 +906,8 @@ mod tests {
         let top = dunce::canonicalize(top).unwrap();
         // earlier results of this program are not looked at; that is `b`, and not `b.`
         fs::write(top.join("in").join("b").join(dest::MARKER), "").unwrap();
+        // nor is it asked whether `b.` is one, since the answer would be about `b`
+        fs::write(exact.join("in").join("b.").join(dest::MARKER), "").unwrap();
         let look = |roots: &[&str]| {
             let roots: Vec<PathBuf> = roots.iter().map(|r| top.join(r)).collect();
             let ScanEnd::Done(f) = scan(&roots, &Control::default(), &mut |_| {}) else {
@@ -905,11 +926,12 @@ mod tests {
             (bad, f.counts)
         };
         let bad = |n: &str, folder| (n.to_string(), folder, Code::BadEnding);
+        let windows = Windows::alone();
         // the other systems open all of them
         #[cfg(not(windows))]
         assert!(look(&["in"]).0.iter().all(|x| x.2 != Code::BadEnding));
 
-        WINDOWS.store(true, Ordering::SeqCst);
+        windows.on();
         let (found, counts) = look(&["in"]);
         assert_eq!(
             found,
@@ -925,7 +947,9 @@ mod tests {
         ] {
             assert_eq!(look(&[root]).0, [want], "{root}");
         }
-        WINDOWS.store(false, Ordering::SeqCst);
+        // another name makes it another file, so trying again is not offered
+        assert!(!Code::BadEnding.retry());
+        drop(windows);
         fs::remove_dir_all(&exact).unwrap();
     }
 }

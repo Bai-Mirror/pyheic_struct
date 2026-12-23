@@ -20,6 +20,14 @@ mod plan;
 mod run;
 mod scan;
 
+// what the tests outside of this crate play with, under the name that they know
+#[cfg(all(test, not(windows)))]
+extern crate self as stillmoves_batch;
+#[cfg(all(test, not(windows)))]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[path = "../tests/util/mod.rs"]
+mod util;
+
 pub use after::{Handed, NO_TRASH, Photos, Room, STAYS, Trash};
 pub use disk::{Code, free_space};
 pub use job::{

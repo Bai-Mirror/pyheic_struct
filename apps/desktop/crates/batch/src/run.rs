@@ -5,7 +5,7 @@ use crate::disk::{Code, Fault, Stamp, core_fault, fault};
 use crate::job::{Entry, Finished, Job, Note, Notes, State, Way};
 use crate::names;
 use crate::pace::{Gate, Pace};
-use crate::scan::{error_code, fault_code};
+use crate::scan::{barred, error_code, fault_code};
 use crate::{Control, lock};
 use motion_core::{Error, Outcome, Saved, ToIphone, ToSamsung};
 use serde::Serialize;
@@ -247,6 +247,10 @@ impl Run<'_> {
 
     /// Is the original still the file that was looked at, and readable?
     fn check(&self, path: &Path, want: Stamp) -> Result<(), Trouble> {
+        // noted by an earlier version, which did not look at names
+        if barred(path) {
+            return Err(One(Code::BadEnding, String::new()));
+        }
         let bad = |e: std::io::Error| self.source_trouble(fault(&e), e.to_string());
         let m = fs::symlink_metadata(path).map_err(bad)?;
         if Stamp::of(&m) != want || !m.is_file() {
@@ -496,4 +500,47 @@ fn same_time(path: &Path, stamp: Stamp) -> std::io::Result<()> {
     }
     let f = OpenOptions::new().write(true).open(path)?;
     f.set_times(FileTimes::new().set_modified(t))
+}
+
+// Windows itself would not let the files be made this way
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use crate::disk::Code;
+    use crate::scan::Windows;
+    use crate::util::{play::*, samsung};
+    use crate::{Control, Job, Stop};
+    use std::fs;
+
+    /// A batch that an earlier version began: names that Windows takes for others are in its notes as work to do.
+    #[test]
+    fn names_that_windows_takes_for_others_in_old_notes() {
+        let windows = Windows::alone();
+        let p = Place::new("old-ends");
+        p.put("d/a.heic", &samsung(1));
+        p.put("d./a.heic", &samsung(2));
+        live(&p, "e./b", 3);
+        // not barred on this system, as it was not on any before
+        let j = p.job(trash());
+        assert_eq!(j.tally().pending, 3);
+        drop(j);
+        windows.on();
+        let j = Job::open(&p.state()).unwrap().unwrap();
+        let bin = Bin::new(&p);
+        assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
+        let bad = j.problems(&all(), 0, 9).rows;
+        let bad: Vec<_> = bad.iter().map(|r| (&*r.name, r.code, r.retry)).collect();
+        assert_eq!(
+            bad,
+            [
+                ("a.heic", Code::BadEnding, false),
+                ("b.HEIC", Code::BadEnding, false)
+            ]
+        );
+        assert_eq!((j.tally().done, bin.names()), (1, vec!["a.heic".into()]));
+        assert_eq!(p.originals(), ["d./a.heic", "e./b.HEIC", "e./b.MOV"]);
+        assert_eq!(p.files(&p.out()), ["d/a.HEIC", "d/a.MOV"]);
+        assert_eq!(j.retry(&all(), &Control::default()).unwrap(), 0);
+        drop(windows);
+        assert!(fs::read(p.src.join("d./a.heic")).unwrap() == samsung(2));
+    }
 }

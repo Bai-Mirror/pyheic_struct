@@ -200,6 +200,12 @@ pub fn opened(dir: &Path) -> Stage {
     Stage::Resume(j)
 }
 
+/// Is it time to tell the window how far the work is? A new step is always shown: its first photo may take long,
+/// and nothing is told meanwhile.
+fn due(before: Phase, now: Phase, since: Duration) -> bool {
+    before != now || since > Duration::from_millis(250)
+}
+
 /// The user stops here: the result as it is now.
 pub fn halted(j: Arc<Job>, trash: &dyn Trash) -> Stage {
     j.let_go(trash);
@@ -759,10 +765,9 @@ impl App {
         std::thread::spawn(move || {
             let mut last = Instant::now();
             let mut told = |l: &Live, h: &Handed| {
-                // A new step is always shown: its first photo may take long, and nothing is told meanwhile.
-                let turned = std::mem::replace(&mut *lock(&me.live), l.clone()).phase != l.phase;
+                let before = std::mem::replace(&mut *lock(&me.live), l.clone()).phase;
                 *lock(&me.handed) = h.clone();
-                if turned || last.elapsed() > Duration::from_millis(250) {
+                if due(before, l.phase, last.elapsed()) {
                     last = Instant::now();
                     me.told();
                 }
@@ -1143,4 +1148,21 @@ pub struct Change {
     pub notify: Option<bool>,
     pub theme: Option<String>,
     pub lang: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_step_is_shown_at_once() {
+        let (none, long) = (Duration::ZERO, Duration::from_millis(251));
+        let all = [Phase::Convert, Phase::Import, Phase::Move];
+        for a in all {
+            for b in all {
+                assert_eq!(due(a, b, none), a != b, "{a:?} {b:?}");
+                assert!(due(a, b, long));
+            }
+        }
+    }
 }
