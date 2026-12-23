@@ -290,10 +290,15 @@ fn window(h: &AppHandle, s: &Settings) -> tauri::Result<()> {
         "theme": s.theme, "lang": if s.chinese() { "zh" } else { "en" },
         "os": if cfg!(target_os = "macos") { "mac" } else { "win" },
     });
-    // set before the first paint, so that the window never flashes in the wrong colours
+    // Set before the first paint, so that the window never flashes in the wrong colours, and before the page's own
+    // scripts, which look only once. WebView2 runs this when the document is still empty; it then waits for <html>,
+    // which is there before any script of the page.
     let script = format!(
-        "(function(f){{var d=document.documentElement;d.dataset.os=f.os;d.lang=f.lang==='zh'?'zh-CN':'en';\
-         d.dataset.theme=f.theme==='auto'?(matchMedia('(prefers-color-scheme: dark)').matches?'night':'day'):f.theme}})({first})"
+        "(function(f){{function put(){{var d=document.documentElement;if(!d){{return false}}\
+         d.dataset.os=f.os;d.lang=f.lang==='zh'?'zh-CN':'en';\
+         d.dataset.theme=f.theme==='auto'?(matchMedia('(prefers-color-scheme: dark)').matches?'night':'day'):f.theme;\
+         return true}}\
+         if(!put()){{new MutationObserver(function(_,o){{if(put()){{o.disconnect()}}}}).observe(document,{{childList:true}})}}}})({first})"
     );
     let b = WebviewWindowBuilder::new(h, "main", WebviewUrl::App("index.html".into()))
         .title(title(s))
