@@ -59,6 +59,10 @@ impl Rules {
 }
 
 #[cfg(test)]
+#[path = "../tests/cases/mod.rs"]
+mod cases;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     const GB: u64 = 1 << 30;
@@ -92,6 +96,32 @@ mod tests {
         // photo and movie together
         assert_eq!(room(&r, 60 * MIB, &[20 * MIB, 20 * MIB]), Room::Full);
         assert_eq!(room(&r, u64::MAX, &[1]), Room::Full);
+    }
+
+    /// What the real one is asked to show has to be what these rules say, however large the disk turns out.
+    #[test]
+    fn the_cases_for_the_real_bin_are_right() {
+        for disk in cases::DISK_MIB {
+            for c in &cases::CASES {
+                let r = Rules {
+                    off: c.nuke || c.never,
+                    cap: c.cap,
+                    percent: c.percent.into_iter().collect(),
+                    disk: disk * MIB,
+                    ..Rules::default()
+                };
+                let files: Vec<u64> = c.files.iter().map(|m| m * MIB).collect();
+                let once: u64 = files.iter().sum();
+                for n in 0..=c.fits {
+                    let said = format!("{:?}", room(&r, once * n as u64, &files));
+                    let want = if n < c.fits { "Yes" } else { c.then };
+                    assert_eq!(said, want, "{} on {disk} MiB, {n} before", c.name);
+                }
+            }
+        }
+        // each of the two alone would fit
+        let c = cases::CASES.iter().find(|c| c.files.len() == 2).unwrap();
+        assert_eq!(room(&rules(c.cap), 0, &[c.files[0] * MIB]), Room::Yes);
     }
 
     #[test]

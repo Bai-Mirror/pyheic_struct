@@ -66,12 +66,10 @@ jobs:
       - name: When files fit into the Recycle Bin
         if: runner.os == 'Windows'
         run: cargo test --locked -p stillmoves-trash
-      - name: The real Recycle Bin, on a disk made for it
+      - name: A disk for the test of the real Recycle Bin
         if: runner.os == 'Windows'
-        timeout-minutes: 15
+        timeout-minutes: 5
         shell: pwsh
-        # Windows deletes for good what does not fit, and only a real one shows that this does not happen. The
-        # test does nothing without this variable and the file on the disk, so it never runs anywhere else.
         run: |
           $vhd = Join-Path $env:RUNNER_TEMP 'bin.vhdx'
           $script = Join-Path $env:RUNNER_TEMP 'disk.txt'
@@ -86,12 +84,19 @@ jobs:
           diskpart /s $script
           if ($LASTEXITCODE) { exit 1 }
           Set-Content 'S:\stillmoves-test-disk.txt' 'made for a test'
-          $env:STILLMOVES_REAL_BIN = 'S:\'
-          cargo test --locked -p stillmoves-trash --test windows_bin -- --ignored --exact real_recycle_bin --nocapture
-          $failed = $LASTEXITCODE
-          "select vdisk file=`"$vhd`"`ndetach vdisk" | Set-Content -Encoding ascii $script
-          diskpart /s $script
-          exit $failed
+      - name: The real Recycle Bin
+        if: runner.os == 'Windows'
+        timeout-minutes: 15
+        # Windows deletes for good what does not fit, and only a real one shows that this does not happen. The
+        # test does nothing without this variable and the file on the disk, so it never runs anywhere else.
+        env:
+          STILLMOVES_REAL_BIN: 'S:\'
+        # a test that was renamed is not found, and cargo is content with none
+        run: |
+          log="$RUNNER_TEMP/bin.txt"
+          cargo test --locked -p stillmoves-trash --test windows_bin -- --ignored --exact real_recycle_bin --nocapture | tee "$log"
+          grep '^test result: ' "$log" | tail -n 1 | grep -q '^test result: ok\. 1 passed; 0 failed;'
+          grep -q '^all [1-9][0-9]* cases of the Recycle Bin were tried' "$log"
       - name: Full, unplugged and foreign disks
         if: runner.os == 'macOS'
         run: cargo test --locked -p stillmoves-batch --test disks -- --ignored --test-threads 1
