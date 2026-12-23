@@ -685,6 +685,30 @@ fn killed_while_moving() {
     assert_eq!(bin.names(), ["b.HEIC"]);
     assert_eq!(p.originals(), ["c.heic"]);
 
+    // killed before anything had gone: whole, so it stays when the user gives up, and goes if they go on
+    for on in [false, true] {
+        let p = Place::new("kill1c");
+        live(&p, "b", 2);
+        let j = p.job(trash());
+        let mut bin = Bin::new(&p);
+        // nothing goes, so that everything is as it was at that moment
+        (bin.before, bin.refuses) = (Some(p.freeze()), "b.MOV");
+        j.work(&Control::default(), &Shelf::default(), &bin, &mut |_, _| {});
+        drop(j);
+        let j = p.thawed();
+        let bin = Bin::new(&p);
+        if on {
+            j.work(&Control::default(), &Shelf::default(), &bin, &mut |_, _| {});
+            assert_eq!(bin.names().len(), 2);
+            continue;
+        }
+        j.hold(true).unwrap();
+        j.settle(&bin);
+        assert_eq!(p.originals(), ["b.HEIC", "b.MOV"]);
+        let t = j.tally();
+        assert_eq!((t.moved, t.stay_by.get("stopped")), (0, Some(&1)));
+    }
+
     // after both, before that was written down: it counts, and nothing is moved again
     let p = Place::new("kill2");
     live(&p, "b", 2);

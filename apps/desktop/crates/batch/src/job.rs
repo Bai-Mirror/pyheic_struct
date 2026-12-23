@@ -1171,7 +1171,7 @@ impl Inner {
             Fate::Moved => return None,
             Fate::Stayed { why, .. } => return Some(why),
             // begun: it has to be found out how that ended
-            Fate::Moving => return Some("waiting"),
+            Fate::Moving => return Some(if self.ended { "stopped" } else { "waiting" }),
             Fate::Untouched => {}
         }
         let in_photos = |p: &String| e.asked && books.done.contains(p);

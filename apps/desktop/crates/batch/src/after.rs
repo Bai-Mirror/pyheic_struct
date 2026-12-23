@@ -225,21 +225,20 @@ impl Job {
         trash: &dyn Trash,
         told: &mut dyn FnMut(u64, u64, &Path),
     ) -> Option<Stop> {
-        self.moves(control, trash, &|_| true, told)
+        self.moves(control, trash, false, told)
     }
 
-    /// The user is done with this batch. If the program was killed between photo and movie, that one is still
-    /// brought to an end; nothing else is touched.
+    /// The user is done with this batch. If the program was killed between photo and movie, that pair is still
+    /// brought back together; an original that is whole is not touched any more, even if its turn had come.
     pub fn settle(&self, trash: &dyn Trash) {
-        let begun = |e: &Entry| e.fate == Fate::Moving;
-        self.moves(&Control::default(), trash, &begun, &mut |_, _, _| {});
+        self.moves(&Control::default(), trash, true, &mut |_, _, _| {});
     }
 
     fn moves(
         &self,
         control: &Control,
         trash: &dyn Trash,
-        want: &dyn Fn(&Entry) -> bool,
+        only_torn: bool,
         told: &mut dyn FnMut(u64, u64, &Path),
     ) -> Option<Stop> {
         let (list, uses) = {
@@ -251,7 +250,10 @@ impl Job {
                     *uses.entry(g.path(s)).or_default() += 1;
                 }
             }
-            let due = |e: &Entry| want(e) && g.stays(e, &books) == Some("waiting");
+            let due = |e: &Entry| match only_torn {
+                true => e.fate == Fate::Moving,
+                false => g.stays(e, &books) == Some("waiting"),
+            };
             let list = g.entries.iter().enumerate().filter(|(_, e)| due(e));
             (list.map(|(i, _)| i as u32).collect::<Vec<_>>(), uses)
         };
@@ -263,6 +265,11 @@ impl Job {
             let Some((e, files, made)) = self.originals(i) else {
                 continue;
             };
+            // nothing of it has gone, or its disk is away
+            let whole = |f: &File| !matches!(now(&f.0, f.1), Now::Gone);
+            if only_torn && files.iter().all(whole) {
+                continue;
+            }
             told(n as u64, all, files.first().map_or(Path::new(""), |f| &f.0));
             let shared = files.iter().any(|f| uses.get(&f.0).is_some_and(|n| *n > 1));
             let line = match self.move_one(i, &e, &files, &made, shared, trash) {
