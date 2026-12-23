@@ -68,7 +68,7 @@ pub struct Handed {
 
 /// Why an original stayed although the user wanted it moved. Stable words, used by the windows. The first group
 /// is known beforehand, the second is found out when its turn comes.
-pub const STAYS: [&str; 19] = [
+pub const STAYS: [&str; 22] = [
     "lost",
     "known",
     "shared",
@@ -88,12 +88,26 @@ pub const STAYS: [&str; 19] = [
     "bin_off",
     "bin_full",
     "path_long",
-    // not where it was, and nobody can say that it is in the trash: this one must never be counted as kept
+    // its movie went, and then there was one again that is not the same file: nothing more is done to either
+    "swapped",
+    // nobody can say where these are, so they must never be counted as kept
     "vanished",
+    "altered",
+    "unseen",
 ];
 
-/// See [`STAYS`]. Once this has happened, the batch moves nothing more.
+pub(crate) const SWAPPED: &str = "swapped";
+/// Not where it was, and not known to be in the trash.
 pub(crate) const VANISHED: &str = "vanished";
+/// The file in its place is not the one that was to be moved: it was edited, or it went and this is another one.
+pub(crate) const ALTERED: &str = "altered";
+/// The user did not want to wait until its place could be looked at again.
+pub(crate) const UNSEEN: &str = "unseen";
+
+/// Is it open what became of the original? Once this has happened, the batch moves nothing more.
+pub(crate) fn is_lost(why: &str) -> bool {
+    matches!(why, VANISHED | ALTERED | UNSEEN)
+}
 
 /// One original file.
 enum Now {
@@ -102,6 +116,8 @@ enum Now {
     Changed,
     /// Its disk or folder is not there, which says nothing about the file.
     Away,
+    /// It cannot be looked at, which says nothing about it either.
+    Hidden,
 }
 
 fn now(p: &Path, want: Stamp) -> Now {
@@ -115,7 +131,7 @@ fn now(p: &Path, want: Stamp) -> Now {
                 Now::Away
             }
         }
-        Err(_) => Now::Changed,
+        Err(_) => Now::Hidden,
     }
 }
 
@@ -147,24 +163,29 @@ fn seen(f: &File, roots: &[PathBuf]) -> Now {
     }
 }
 
-/// How a move ended that was cut off, if that can be told already; not while the disk of what is left is away. A
-/// file that is gone is only known to be in the trash if that was written down. Another file in its place does not
+/// How a move ended that was cut off, if that can be told already; not while the disk of what is left is away, or
+/// something cannot be looked at. A file that is gone is only known to be in the trash if that was written down. Another file in its place does not
 /// mean that it is still there.
 fn ended(i: u32, e: &Entry, files: &[File], states: &[Now]) -> Option<Line> {
-    let all = files.iter().zip(states).enumerate();
-    let gone: Vec<_> = all
-        .filter(|(_, (_, s))| matches!(s, Now::Gone | Now::Changed))
-        .collect();
-    let unseen = gone.iter().filter(|(k, _)| e.went.get(*k).is_none());
-    let unseen: Vec<_> = unseen.map(|(_, (f, _))| shown(&f.0)).collect();
-    if !unseen.is_empty() {
-        return Some(Line::Stay {
-            i,
-            why: VANISHED.into(),
-            detail: unseen.join("\n"),
-        });
+    if states.iter().any(|s| matches!(s, Now::Hidden)) {
+        return None;
     }
-    (gone.len() == files.len()).then_some(Line::Moved { i })
+    let unknown = |is: fn(&Now) -> bool| {
+        let all = files.iter().zip(states).skip(e.went.len());
+        let some = all.filter(|(_, s)| is(s)).map(|(f, _)| shown(&f.0));
+        some.collect::<Vec<_>>().join("\n")
+    };
+    let gone = unknown(|s| matches!(s, Now::Gone));
+    let other = unknown(|s| matches!(s, Now::Changed));
+    for (why, detail) in [(VANISHED, gone), (ALTERED, other)] {
+        if !detail.is_empty() {
+            let why = why.into();
+            return Some(Line::Stay { i, why, detail });
+        }
+    }
+    let mut all = states.iter();
+    all.all(|s| matches!(s, Now::Gone | Now::Changed))
+        .then_some(Line::Moved { i })
 }
 
 impl Job {
@@ -305,7 +326,8 @@ impl Job {
     pub fn let_go(&self, trash: &dyn Trash) -> Option<bool> {
         let bad = || {
             let t = self.tally();
-            t.vanished + t.stay_by.get("split").copied().unwrap_or(0)
+            let by = |why: &str| t.stay_by.get(why).copied().unwrap_or(0);
+            t.vanished + by("split") + by(SWAPPED)
         };
         let before = bad();
         self.tidy();
@@ -343,7 +365,7 @@ impl Job {
         let (list, uses, roots) = {
             let g = lock(&self.inner);
             let books = lock(&self.imported);
-            let lost = |e: &Entry| matches!(&e.fate, Fate::Stayed { why, .. } if why == VANISHED);
+            let lost = |e: &Entry| matches!(&e.fate, Fate::Stayed { why, .. } if is_lost(why));
             if !only_torn && g.entries.iter().any(lost) {
                 return Some(Stop::Vanished);
             }
@@ -365,7 +387,7 @@ impl Job {
             )
         };
         let all = list.len() as u64;
-        let mut away = false;
+        let mut away = None;
         trash.begin();
         for (n, i) in list.into_iter().enumerate() {
             if control.stopped() {
@@ -384,22 +406,22 @@ impl Job {
             let line = match self.move_one(i, &e, &files, &made, shared, &roots, trash) {
                 Ok(l) => l,
                 // nobody will come back to it when the disk is there again, so it must not count as kept
-                Err(Stop::SourceGone) if only_torn => {
-                    let names = files.iter().map(|f| shown(&f.0));
+                Err(Stop::SourceGone | Stop::SourceDenied) if only_torn => {
+                    let names = files.iter().skip(e.went.len()).map(|f| shown(&f.0));
                     Line::Stay {
                         i,
-                        why: VANISHED.into(),
+                        why: UNSEEN.into(),
                         detail: names.collect::<Vec<_>>().join("\n"),
                     }
                 }
                 // one of several disks may be unplugged; that does not hold up what is on the others
-                Err(Stop::SourceGone) => {
-                    away = true;
+                Err(s @ (Stop::SourceGone | Stop::SourceDenied)) => {
+                    away = away.or(Some(s));
                     continue;
                 }
                 Err(s) => return Some(s),
             };
-            let lost = matches!(&line, Line::Stay { why, .. } if why == VANISHED);
+            let lost = matches!(&line, Line::Stay { why, .. } if is_lost(why));
             if self.record(line).is_err() {
                 return Some(Stop::Journal);
             }
@@ -407,7 +429,7 @@ impl Job {
                 return Some(Stop::Vanished);
             }
         }
-        away.then_some(Stop::SourceGone)
+        away
     }
 
     fn originals(&self, i: u32) -> Option<(Entry, Vec<File>, Vec<PathBuf>)> {
@@ -449,14 +471,22 @@ impl Job {
         if any(|s| matches!(s, Now::Away)) {
             return Err(Stop::SourceGone);
         }
+        if any(|s| matches!(s, Now::Hidden)) {
+            return Err(Stop::SourceDenied);
+        }
         let begun = e.fate == Fate::Moving;
-        // once it has begun, another file in the place of one that went is none of ours
-        let went = |s: &Now| matches!(s, Now::Gone) || begun && matches!(s, Now::Changed);
-        let left = files.iter().zip(&states).filter(|(_, s)| !went(s));
-        let left: Vec<&File> = left.map(|(f, _)| f).collect();
         if begun && let Some(l) = ended(i, e, files, &states) {
             return Ok(l);
         }
+        let with = |is: fn(&Now) -> bool| {
+            let some = files.iter().zip(&states).filter(|(_, s)| is(s));
+            some.map(|(f, _)| f).collect::<Vec<&File>>()
+        };
+        // what is changed now is known to have gone: the user may have put it back, and both go or none
+        if begun && let Some(f) = with(|s| matches!(s, Now::Changed)).first() {
+            return stay(SWAPPED, shown(&f.0));
+        }
+        let left = with(|s| !matches!(s, Now::Gone));
         // killed between photo and movie: this program moved one of them, so the other has to follow
         let half = begun && left.len() < files.len();
         let still = || {
@@ -473,7 +503,7 @@ impl Job {
         if !half && any(|s| matches!(s, Now::Gone)) {
             return no("gone");
         }
-        if !begun && any(|s| matches!(s, Now::Changed)) {
+        if any(|s| matches!(s, Now::Changed)) {
             return no("changed");
         }
         if shared {
@@ -503,7 +533,11 @@ impl Job {
                     let after = state(f);
                     match said {
                         // somebody may have put something else in its place meanwhile
-                        Ok(Some(to)) if !matches!(after, Now::Here) && landed(&to, f.1.0) => {
+                        Ok(Some(to))
+                            if !matches!(after, Now::Here)
+                                && landed(&to, f.1.0)
+                                && (!matches!(after, Now::Hidden) || to.is_file()) =>
+                        {
                             self.went(i, &to).map_err(|_| Stop::Journal)?;
                             gone.push((f, Some(to)));
                             None
@@ -517,11 +551,15 @@ impl Job {
                         }
                         // the disk was pulled out; when it is back, it will show
                         Err(_) if matches!(after, Now::Away) => return Err(Stop::SourceGone),
+                        _ if matches!(after, Now::Hidden) => return Err(Stop::SourceDenied),
+                        _ if matches!(after, Now::Changed) => return stay(ALTERED, shown(&f.0)),
                         // whatever it said: the file is not here, and nobody knows that it is there
                         _ => return stay(VANISHED, shown(&f.0)),
                     }
                 }
-                _ => Some(("changed", String::new())),
+                Now::Away => return Err(Stop::SourceGone),
+                Now::Hidden => return Err(Stop::SourceDenied),
+                Now::Gone | Now::Changed => Some(("changed", String::new())),
             };
             let Some((why, detail)) = failed else {
                 continue;

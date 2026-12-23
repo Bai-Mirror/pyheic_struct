@@ -32,6 +32,8 @@ pub enum Stop {
     DestDenied,
     /// The originals' folder or its disk is gone.
     SourceGone,
+    /// The originals are there, but nobody may look at them. That says nothing about them.
+    SourceDenied,
     /// The user does not let this program into Photos.
     PhotosDenied,
     /// An original is not where it was, and it cannot be confirmed that it is in the trash. Nothing more is moved.

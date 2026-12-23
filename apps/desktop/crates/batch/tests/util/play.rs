@@ -230,8 +230,26 @@ impl Place {
         Job::open(&self.top.join("frozen")).unwrap().unwrap()
     }
 }
+impl Place {
+    /// May anybody look into the folder of the originals? Says what it was before.
+    #[cfg(unix)]
+    pub fn shut(&self, yes: bool) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(m) = fs::metadata(&self.src) else {
+            return false;
+        };
+        let mode = if yes { 0 } else { 0o755 };
+        fs::set_permissions(&self.src, fs::Permissions::from_mode(mode)).unwrap();
+        m.permissions().mode() & 0o777 == 0
+    }
+    #[cfg(not(unix))]
+    pub fn shut(&self, _: bool) -> bool {
+        false
+    }
+}
 impl Drop for Place {
     fn drop(&mut self) {
+        self.shut(false);
         let _ = fs::remove_dir_all(&self.top);
     }
 }

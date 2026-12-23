@@ -520,6 +520,8 @@ pub struct StayRow {
     pub folder: String,
     pub why: String,
     pub detail: String,
+    /// If nobody can say where all of the original is: which of its files are known to be in the trash.
+    pub went: Vec<String>,
     /// Where its new files are, if the original is nowhere to be seen.
     pub made: Vec<String>,
 }
@@ -804,7 +806,7 @@ impl Job {
         }
         let books = lock(&self.imported);
         let later = |e: &Entry| g.stays(e, &books) == Some("waiting") || g.not_in_photos(e, &books);
-        let lost = |e: &Entry| g.stays(e, &books) == Some(crate::after::VANISHED);
+        let lost = |e: &Entry| g.stays(e, &books).is_some_and(crate::after::is_lost);
         g.ended || !any(State::Left) && !g.done().any(|e| later(e) || lost(e))
     }
     pub fn dest(&self) -> PathBuf {
@@ -858,9 +860,9 @@ impl Job {
             t.not_in_photos += u64::from(g.not_in_photos(e, &books));
             t.photos_before += u64::from(g.photos_before(e, &books));
             match g.stays(e, &books) {
-                Some(crate::after::VANISHED) => {
+                Some(why) if crate::after::is_lost(why) => {
                     t.vanished += 1;
-                    *t.stay_by.entry(crate::after::VANISHED.into()).or_default() += 1;
+                    *t.stay_by.entry(why.into()).or_default() += 1;
                 }
                 Some(why) => {
                     t.stayed += 1;
@@ -955,7 +957,11 @@ impl Job {
                 _ => String::new(),
             };
             let folder = g.dests.get(e.dest as usize).filter(|_| !e.cleared);
-            let made = match folder.filter(|_| why == crate::after::VANISHED) {
+            let lost = crate::after::is_lost(why);
+            let went = e.movie.iter().chain(std::iter::once(&e.file));
+            let went = went.take(if lost { e.went.len() } else { 0 });
+            let went = went.map(|s| crate::shown(&g.path(s))).collect();
+            let made = match folder.filter(|_| lost) {
                 Some(d) => e.results(&d.join(&e.made), &e.stem),
                 None => vec![],
             };
@@ -967,6 +973,7 @@ impl Job {
                 folder: g.rows().folder(e),
                 why: why.into(),
                 detail,
+                went,
                 made,
             })
         };
