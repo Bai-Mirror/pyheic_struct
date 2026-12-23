@@ -83,6 +83,13 @@ pub fn begin() {
     system::begin();
 }
 
+/// How often Windows was asked how full a bin is. Only for the test with a real one.
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn asked() -> u32 {
+    system::asked()
+}
+
 /// Would the trash take all of these files together, and keep what it has? They are on one disk. The Mac's trash
 /// has no limit; the Recycle Bin of Windows has one, and deletes for good what goes beyond.
 pub fn room(files: &[&Path]) -> Room {
@@ -175,6 +182,7 @@ mod system {
     use crate::rules::Rules;
     use std::collections::HashMap;
     use std::os::windows::ffi::OsStrExt;
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard};
     use std::time::Instant;
     use windows::Win32::Foundation::{
@@ -224,8 +232,15 @@ mod system {
         }
     }
 
+    /// How often [`used`] has asked.
+    static ASKED: AtomicU32 = AtomicU32::new(0);
+    pub fn asked() -> u32 {
+        ASKED.load(Ordering::Relaxed)
+    }
+
     /// How many bytes are in the bin of this disk.
     fn used(root: &[u16; 261]) -> Option<u64> {
+        ASKED.fetch_add(1, Ordering::Relaxed);
         let mut info = SHQUERYRBINFO {
             cbSize: size_of::<SHQUERYRBINFO>() as u32,
             ..Default::default()

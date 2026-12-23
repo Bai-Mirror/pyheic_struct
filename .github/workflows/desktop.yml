@@ -71,12 +71,14 @@ jobs:
       - name: When files fit into the Recycle Bin
         if: runner.os == 'Windows'
         run: cargo test --locked -p stillmoves-trash
-      - name: A disk for the test of the real Recycle Bin
+      - name: Two disks for the tests of the real Recycle Bin
         if: runner.os == 'Windows'
         timeout-minutes: 5
         shell: pwsh
         run: |
+          # both files only grow with what is on the disk, so the large one takes little room as well
           $vhd = Join-Path $env:RUNNER_TEMP 'bin.vhdx'
+          $large = Join-Path $env:RUNNER_TEMP 'large.vhdx'
           $script = Join-Path $env:RUNNER_TEMP 'disk.txt'
           @"
           create vdisk file="$vhd" maximum=1024 type=expandable
@@ -85,10 +87,17 @@ jobs:
           create partition primary
           format fs=ntfs label=stillmoves quick
           assign letter=S
+          create vdisk file="$large" maximum=65536 type=expandable
+          select vdisk file="$large"
+          attach vdisk
+          create partition primary
+          format fs=ntfs label=stillmoves2 quick
+          assign letter=T
           "@ | Set-Content -Encoding ascii $script
           diskpart /s $script
           if ($LASTEXITCODE) { exit 1 }
           Set-Content 'S:\stillmoves-test-disk.txt' 'made for a test'
+          Set-Content 'T:\stillmoves-test-disk.txt' 'made for a test'
       - name: The real Recycle Bin
         if: runner.os == 'Windows'
         timeout-minutes: 15
@@ -102,6 +111,16 @@ jobs:
           cargo test --locked -p stillmoves-trash --test windows_bin -- --ignored --exact real_recycle_bin --nocapture | tee "$log"
           grep '^test result: ' "$log" | tail -n 1 | grep -q '^test result: ok\. 1 passed; 0 failed;'
           grep -q '^all [1-9][0-9]* cases of the Recycle Bin were tried' "$log"
+      - name: Many files, one after the other, into a real Recycle Bin with plenty of room
+        if: runner.os == 'Windows'
+        timeout-minutes: 10
+        env:
+          STILLMOVES_LARGE_BIN: 'T:\'
+        run: |
+          log="$RUNNER_TEMP/large.txt"
+          cargo test --locked -p stillmoves-trash --test windows_bin -- --ignored --exact real_large_bin --nocapture | tee "$log"
+          grep '^test result: ' "$log" | tail -n 1 | grep -q '^test result: ok\. 1 passed; 0 failed;'
+          grep -q '^all [1-9][0-9]* files are in the large Recycle Bin' "$log"
       - name: Full, unplugged and foreign disks
         if: runner.os == 'macOS'
         run: cargo test --locked -p stillmoves-batch --test disks -- --ignored --test-threads 1

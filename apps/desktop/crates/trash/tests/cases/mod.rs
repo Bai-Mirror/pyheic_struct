@@ -6,6 +6,15 @@
 /// The disk that desktop.yml makes has 1024 MiB. Partition table and file system take a little of that.
 pub const DISK_MIB: [u64; 4] = [1000, 1010, 1022, 1024];
 
+/// The second disk that desktop.yml makes only looks large: its file grows with what is on it. With a bin of this
+/// size there is plenty of room, so Windows is not asked before every file (see `src/count.rs`).
+pub const LARGE_MIB: u64 = 64 * 1024;
+pub const LARGE_CAP: u32 = 32 * 1024;
+/// So many photos with their movies go there one after the other.
+pub const PAIRS: usize = 40;
+/// Their sizes, in MiB.
+pub const PAIR: [u64; 2] = [1, 2];
+
 pub struct Case {
     pub name: &'static str,
     /// `MaxCapacity`, in MiB.

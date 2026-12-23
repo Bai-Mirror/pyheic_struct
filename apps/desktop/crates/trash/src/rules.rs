@@ -79,7 +79,7 @@ impl Rules {
 
 #[cfg(test)]
 #[path = "../tests/cases/mod.rs"]
-mod cases;
+pub mod cases;
 
 #[cfg(test)]
 mod tests {

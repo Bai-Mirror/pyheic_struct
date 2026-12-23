@@ -87,6 +87,7 @@ impl Count {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rules::cases;
     const MIB: u64 = 1 << 20;
 
     fn rules(cap: u64) -> Rules {
@@ -315,6 +316,27 @@ mod tests {
                 }
                 assert!(trusted > 1000, "{trusted} {cap} {ms}");
             }
+        }
+    }
+
+    /// The numbers that are tried with a real bin: there it has to be asked once in a while only.
+    #[test]
+    fn the_large_disk_of_the_build_machine_has_plenty_of_room() {
+        for disk in [cases::LARGE_MIB - 1024, cases::LARGE_MIB] {
+            let r = Rules {
+                cap: Some(cases::LARGE_CAP),
+                disk: disk * MIB,
+                ..Rules::default()
+            };
+            let mut b = Real::new(0);
+            for _ in 0..cases::PAIRS {
+                assert_eq!(b.room(&r, &cases::PAIR.map(|m| m * MIB)), Room::Yes);
+                for m in cases::PAIR {
+                    assert_eq!(b.room(&r, &[m * MIB]), Room::Yes);
+                    b.moved(m * MIB);
+                }
+            }
+            assert_eq!(b.asked, 1);
         }
     }
 
