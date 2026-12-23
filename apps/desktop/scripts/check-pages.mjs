@@ -113,7 +113,7 @@ async function tab() {
   return sessionId;
 }
 let turn = 0;
-async function look(sessionId, { name, state, lists, truth, then }, zh, win) {
+async function look(sessionId, { name, state, lists, truth, then, again }, zh, win) {
   const me = ++turn, errors = [], s = (m, p) => send(m, p, sessionId);
   const hear = m => { if (m.sessionId === sessionId && m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description ?? 'an error'); };
   listeners.add(hear);
@@ -213,9 +213,12 @@ async function look(sessionId, { name, state, lists, truth, then }, zh, win) {
     if (l.retry && state.stage === 'resume') wrong('offers to try again, which it cannot do now');
     // trying again goes on with moving originals, if that was chosen
     if (list === 'problems') {
-      const moves = l.can && state.plan.trash && !T.vanished;
-      if (moves) seen[`${state.stage} try again and move`] = (seen[`${state.stage} try again and move`] ?? 0) + 1;
-      if (moves !== (zh ? /原片也会移到(废纸篓|回收站)/ : /originals go to the/).test(l.note)) wrong(`${act}: trying again ${moves ? 'moves originals' : 'moves nothing'}, but it says “${l.note}”`);
+      if (l.can !== !!again) wrong(`${act}: can ${l.can ? '' : 'not '}be tried again, but the engine ${again ? 'does' : 'does not'}`);
+      // what the engine really did afterwards. Nothing is said if something is lost: that comes first
+      const says = { moves: (zh ? /能移的原片也会移到(废纸篓|回收站)/ : /originals that can be moved go to the/).test(l.note), stays: (zh ? /到此为止.*原片也留着/ : /Stop Here.*their originals stay/).test(l.note), others: (zh ? /也会接着移/ : /So do those/).test(l.note) };
+      const quiet = !again || !state.plan.trash || !!T.vanished, really = { moves: !quiet && again.moved > 0, stays: !quiet && !again.moved, others: !quiet && again.others > 0 };
+      for (const k of Object.keys(says)) if (really[k]) seen[`${state.stage}, tried again: ${k}`] = (seen[`${state.stage}, tried again: ${k}`] ?? 0) + 1;
+      if (JSON.stringify(says) !== JSON.stringify(really)) wrong(`${act}: trying again really did ${JSON.stringify(again)}, but it says “${l.note}”`);
     }
     if (T.failed_by.missing && (zh ? /都还在/ : /all still there/).test(l.why)) wrong(`${act} says “${l.why}”`);
   }
@@ -357,6 +360,6 @@ try {
 }
 
 // what has to have been tried, or the checks above mean nothing
-for (const need of ['before', 'stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal', 'finished try again and move', 'stopped after converting', 'resume after converting']) if (!seen[need]) bad.push(`never tried: ${need}`);
+for (const need of ['before', 'stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal', 'finished, tried again: moves', 'finished, tried again: stays', 'finished, tried again: others', 'stopped, tried again: others', 'stopped after converting', 'resume after converting']) if (!seen[need]) bad.push(`never tried: ${need}`);
 console.log(`${pages.length} endings, ${count} pages, ${tags} labels measured, ${words} texts with numbers, lists opened: ${Object.entries(seen).map(x => x.join(' ')).join(', ')}`);
 if (bad.length) { console.error(bad.join('\n')); process.exit(1); }

@@ -555,6 +555,56 @@ fn pause_give_up_and_an_unplugged_disk() {
     assert_eq!((j.tally().moved, bin.names().len()), (4, 3));
 }
 
+/// "Stop here" holds: what is tried again afterwards is converted, and its original stays like the others.
+#[test]
+fn after_stopping_here_nothing_moves_when_tried_again() {
+    let p = Place::new("ended");
+    for i in 0..4 {
+        p.put(&format!("{i}.heic"), &samsung(i));
+    }
+    for i in [8, 9] {
+        let s = samsung(i);
+        p.put(&format!("{i}.heic"), &s[..s.len() * 2 / 3]);
+    }
+    let j = p.job(trash());
+    let c = std::sync::Arc::new(Control::default());
+    let mut bin = Bin::new(&p);
+    let stop = c.clone();
+    bin.after = Some(Box::new(move |_| stop.stop()));
+    j.work(&c, &Shelf::default(), &bin, &mut |_, _| {});
+    assert_eq!(
+        (j.tally().moved, j.tally().to_move, j.ended()),
+        (1, 3, false)
+    );
+    j.hold(true).unwrap();
+    assert!(j.ended());
+
+    let bin = Bin::new(&p);
+    let again = |j: &Job| j.retry(&all(), &Control::default()).unwrap();
+    p.put("8.heic", &samsung(8));
+    assert_eq!(again(&j), 1);
+    // paused at once, and what is tried next is still broken: that does not undo it either
+    let c = Control::default();
+    c.stop();
+    j.work(&c, &Shelf::default(), &bin, &mut |_, _| {});
+    assert_eq!((again(&j), j.ended(), j.tally().pending), (0, true, 1));
+    drop(j);
+    let j = Job::open(&p.state()).unwrap().unwrap();
+    assert_eq!((j.ended(), j.tally().pending), (true, 1));
+    assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
+    p.put("9.heic", &samsung(9));
+    assert_eq!(again(&j), 1);
+    assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
+    let t = j.tally();
+    assert_eq!((t.done, t.failed, t.moved, t.to_move), (6, 0, 1, 0));
+    assert_eq!(t.stay_by.get("stopped"), Some(&5));
+    assert_eq!((bin.names().len(), p.originals().len()), (0, 5));
+    // only if they say so
+    j.take().unwrap();
+    assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
+    assert_eq!((j.tally().moved, j.ended()), (6, false));
+}
+
 #[test]
 fn stopped_while_converting_nothing_has_moved_yet() {
     let p = Place::new("early");

@@ -754,6 +754,12 @@ impl Job {
         lock(&self.journal).file.sync_data()
     }
 
+    /// Did the user stop here? Then no original moves any more, also not of what is tried again, until they
+    /// choose to go on with the rest.
+    pub fn ended(&self) -> bool {
+        lock(&self.inner).ended
+    }
+
     /// Nothing to come back to next time?
     pub fn closed(&self) -> bool {
         let g = lock(&self.inner);
@@ -997,11 +1003,16 @@ impl Job {
             })
             .collect()
         };
-        let waiting = lock(&self.inner)
-            .entries
-            .iter()
-            .any(|e| e.state == State::Pending);
-        if waiting {
+        let (ended, waiting) = {
+            let g = lock(&self.inner);
+            let all = (0..).zip(&g.entries);
+            let all = all.filter(|(_, e)| e.state == State::Pending);
+            (
+                g.ended,
+                all.map(|(i, e)| (i, e.clone())).collect::<Vec<_>>(),
+            )
+        };
+        if !waiting.is_empty() {
             self.hold(false)?;
         }
         let (mut n, mut b, mut near) = (0, Buffers::default(), Folders::default());
@@ -1021,7 +1032,12 @@ impl Job {
             n += u64::from(new.state == State::Pending);
             self.record(Line::Set { i, e: new })?;
         }
-        if n == 0 && waiting {
+        if n == 0 && ended {
+            // `take` would also bring back what the user did not want any more
+            for (i, e) in waiting {
+                self.record(Line::Set { i, e })?;
+            }
+        } else if n == 0 && !waiting.is_empty() {
             self.take()?;
         }
         Ok(n)

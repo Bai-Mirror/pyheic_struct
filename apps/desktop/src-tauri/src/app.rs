@@ -95,6 +95,8 @@ pub struct Snapshot {
     ran_ms: u64,
     live: Live,
     stop: Option<Stop>,
+    /// The user stopped here, so originals stay, also of what is tried again.
+    ended: bool,
     dest: Option<Place>,
     dests: Vec<String>,
     source: String,
@@ -129,6 +131,7 @@ impl Snapshot {
             ran_ms: 0,
             live: Live::default(),
             stop,
+            ended: false,
             dest: None,
             dests: Vec::new(),
             source: String::new(),
@@ -154,6 +157,7 @@ impl Snapshot {
     pub fn fill(&mut self, j: &Job) {
         self.counts = j.counts();
         self.tally = j.tally();
+        self.ended = j.ended();
         let (ran, scan) = j.times();
         (self.ran_ms, self.scan_ms) = (ran.as_millis() as u64, scan.as_millis() as u64);
         self.plan = j.plan();

@@ -518,6 +518,43 @@ fn page(title: &str, r: &Run, stage: &Stage) -> Value {
     json!({ "name": title, "state": s, "lists": lists, "truth": n })
 }
 
+/// What really happens if the user now repairs what failed and tries it again: `moved` and `others` are photos whose
+/// originals went to the trash then, of those tried again and of the rest. Changes everything, so it comes last.
+fn tried_again(r: &Run, stage: &Stage) -> Value {
+    let (Stage::Finished(j) | Stage::Stopped(j, _)) = stage else {
+        return Value::Null;
+    };
+    let rows = j.problems(&all_kinds(), 0, usize::MAX).rows;
+    let tried: Vec<String> = rows
+        .into_iter()
+        .filter(|x| x.retry)
+        .map(|x| x.name)
+        .collect();
+    if tried.is_empty() {
+        return Value::Null;
+    }
+    let away = r.p.top.join("away");
+    if away.is_dir() {
+        fs::rename(away, &r.p.src).unwrap();
+    }
+    for f in &tried {
+        let n = match &**f {
+            "a.heic" => 1,
+            "d.heic" => 4,
+            "broken.heic" => 6,
+            _ => panic!("how is {f} repaired?"),
+        };
+        r.p.put(f, &samsung(n));
+    }
+    let solved = j.retry(&all_kinds(), &Control::default()).unwrap();
+    assert_eq!(solved, tried.len() as u64);
+    let bin = Bin::new(&r.p);
+    work(j, &Shelf::default(), &bin);
+    let went = photos(&bin.names());
+    let moved = went.keys().filter(|f| tried.contains(f)).count();
+    json!({ "moved": moved, "others": went.len() - moved })
+}
+
 /// One way to end, and everything that can be done after it.
 fn follow(k: usize, title: &str, make: &Make) -> Vec<(&'static str, Value)> {
     let mut pages = Vec::new();
@@ -574,11 +611,12 @@ fn follow(k: usize, title: &str, make: &Make) -> Vec<(&'static str, Value)> {
         };
         r.took.extend(bin.got.lock().unwrap().iter().cloned());
         let title = format!("{title} / {step}");
-        let now = page(&title, &r, &stage);
+        let mut now = page(&title, &r, &stage);
         // nothing is closed while something is not accounted for that nobody was told
         if matches!(stage, Stage::Empty) {
             assert!(told || !r.lost(), "{title}: closed without a word");
         }
+        now["again"] = tried_again(&r, &stage);
         pages.push((stage.name(), now));
     }
     pages
