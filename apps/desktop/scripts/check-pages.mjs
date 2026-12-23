@@ -57,7 +57,7 @@ function program({ state, lists, os, zh, me }) {
         if (n === 'reveal' || n === 'reveal_new') return window.__shown;
         if (!lists[n]) return null;
         const all = lists[n].rows, k = a.filter.kinds, rows = all.filter(r => !k.length || codes(r).some(c => k.includes(c)));
-        return { rows, shown: rows.length, all: all.length, retry: lists[n].retry ?? 0 };
+        return { rows, shown: rows.length, all: all.length, retry: rows.filter(r => r.retry).length };
       },
     },
   };
@@ -79,7 +79,7 @@ async function open() {
     main.querySelector(`[data-act="${act}"]`).click();
     for (let i = 0; i < 4; i++) await nap();
     const chips = [...main.querySelectorAll('.rn-chip')].map(c => [c.dataset.act.slice(5), +c.textContent.match(/([\d,]+)\s*$/)[1].replace(',', '')]);
-    out.lists[act] = { open: !!main.querySelector('#list'), rows: main.querySelectorAll('[data-row]').length, chips, retry: !!main.querySelector('#retry'), why: main.querySelector('#why')?.textContent ?? '' };
+    out.lists[act] = { open: !!main.querySelector('#list'), rows: main.querySelectorAll('[data-row]').length, chips, retry: !!main.querySelector('#retry'), can: main.querySelector('#retry-button')?.disabled === false, note: main.querySelector('#retry-note:not([hidden])')?.innerText ?? '', why: main.querySelector('#why')?.textContent ?? '' };
     const row = main.querySelector('[data-act^="reveal:"]');
     if (row) out.shows.reveal = await show(row);
     main.querySelector('[data-act="back"]')?.click();
@@ -181,6 +181,12 @@ async function look(sessionId, { name, state, lists, truth }, zh, win) {
       for (const [k, v] of l.chips) { const c = lists.stays.filter(r => r.why === k).length; if (c !== v) wrong(`${act}: ${k} ${v}, really ${c}`); }
     }
     if (l.retry && state.stage === 'resume') wrong('offers to try again, which it cannot do now');
+    // trying again goes on with moving originals, if that was chosen
+    if (list === 'problems') {
+      const moves = l.can && state.plan.trash && !T.vanished;
+      if (moves) seen[`${state.stage} try again and move`] = (seen[`${state.stage} try again and move`] ?? 0) + 1;
+      if (moves !== (zh ? /原片也会移到(废纸篓|回收站)/ : /originals go to the/).test(l.note)) wrong(`${act}: trying again ${moves ? 'moves originals' : 'moves nothing'}, but it says “${l.note}”`);
+    }
     if (T.failed_by.missing && (zh ? /都还在/ : /all still there/).test(l.why)) wrong(`${act} says “${l.why}”`);
   }
 }
@@ -198,6 +204,6 @@ try {
 }
 
 // what has to have been tried, or the checks above mean nothing
-for (const need of ['stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal', 'stopped after converting', 'resume after converting']) if (!seen[need]) bad.push(`never tried: ${need}`);
+for (const need of ['stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal', 'finished try again and move', 'stopped after converting', 'resume after converting']) if (!seen[need]) bad.push(`never tried: ${need}`);
 console.log(`${pages.length} endings, ${count} pages, lists opened: ${Object.entries(seen).map(x => x.join(' ')).join(', ')}`);
 if (bad.length) { console.error(bad.join('\n')); process.exit(1); }

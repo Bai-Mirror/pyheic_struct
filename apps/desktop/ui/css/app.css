@@ -81,6 +81,7 @@ body { margin: 0; overflow: hidden; background: var(--surface); -webkit-user-sel
 .zy-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); }
 .zy-tools__head { display: flex; flex: 1 1 260px; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); min-width: 0; }
 .zy-tools__search { flex: 1 1 260px; max-width: 420px; }
+.zy-tools__note { flex-basis: 100%; margin: 0; text-align: end; }
 .zy-tools__bulk { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .zy-issues { margin: 0; padding: 0; overflow: hidden; list-style: none; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-raised); }
 .zy-issues > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name acts" "dir acts" "kind kind" "todo todo"; gap: var(--space-1) var(--space-3); align-items: start; padding: var(--space-3) var(--space-4); }
