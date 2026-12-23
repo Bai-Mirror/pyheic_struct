@@ -53,7 +53,7 @@ for (const lang of ['zh-CN', 'en']) for (const os of ['mac', 'win']) {
 const rust = read('src-tauri/src/main.rs'), page = read('ui/js/app.js'), rights = JSON.parse(read('src-tauri/capabilities/main.json')).permissions;
 const body = rust.slice(rust.indexOf('fn link(name'), rust.indexOf('fn open_link('));
 const known = Object.fromEntries([...body.matchAll(/"(\w+)" => "([^"]+)"/g)].map(m => [m[1], m[2]]));
-const want = { mail: 'mailto:stillmoves@nymiro.moe', issues: 'https://github.com/Bai-Mirror/pyheic_struct/issues', privacy: 'https://pyheic.dmwf994.com/privacy.html' };
+const want = { mail: 'mailto:stillmoves@nymiro.moe', issues: 'https://github.com/Bai-Mirror/pyheic_struct/issues', privacy: 'https://stillmoves.nymiro.moe/privacy.html' };
 if (JSON.stringify(known) !== JSON.stringify(want)) bad.push('addresses differ: ' + JSON.stringify(known));
 const linked = [...page.matchAll(/act\('link:(\w+)'\)/g)].map(m => m[1]);
 if (linked.sort().join() !== Object.keys(want).sort().join()) bad.push('the page links to ' + linked);

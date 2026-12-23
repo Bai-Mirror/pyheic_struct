@@ -51,7 +51,7 @@ struct SettingsView: View {
 enum Contact {
     static let email = "stillmoves@nymiro.moe"
     static let issues = URL(string: "https://github.com/Bai-Mirror/pyheic_struct/issues")!
-    static let privacy = URL(string: "https://pyheic.dmwf994.com/privacy.html")!
+    static let privacy = URL(string: "https://stillmoves.nymiro.moe/privacy.html")!
     /// 主题只有 App 的名字和版本号，正文空着：照片和手机信息一概不带。
     static func mail(_ version: String) -> URL? {
         var c = URLComponents(); c.scheme = "mailto"; c.path = email

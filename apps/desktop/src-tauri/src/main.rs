@@ -207,7 +207,7 @@ fn link(name: &str) -> Option<&'static str> {
     Some(match name {
         "mail" => "mailto:stillmoves@nymiro.moe",
         "issues" => "https://github.com/Bai-Mirror/pyheic_struct/issues",
-        "privacy" => "https://pyheic.dmwf994.com/privacy.html",
+        "privacy" => "https://stillmoves.nymiro.moe/privacy.html",
         _ => return None,
     })
 }

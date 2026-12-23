@@ -96,7 +96,7 @@ fun AboutScreen(onBack: () -> Unit) {
 }
 
 const val CONTACT_EMAIL = "stillmoves@nymiro.moe"
-const val PRIVACY_URL = "https://pyheic.dmwf994.com/privacy.html"
+const val PRIVACY_URL = "https://stillmoves.nymiro.moe/privacy.html"
 const val ISSUES_URL = "https://github.com/Bai-Mirror/pyheic_struct/issues"
 
 /** A new mail whose subject is the app's name and version; nothing about the person, the phone or the photos. */
