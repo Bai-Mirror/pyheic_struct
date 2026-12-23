@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 
 #[cfg(any(windows, test))]
+mod names;
+#[cfg(any(windows, test))]
 mod rules;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +112,7 @@ mod system {
 #[cfg(windows)]
 mod system {
     use super::*;
+    use crate::names;
     use crate::rules::Rules;
     use std::collections::HashMap;
     use std::os::windows::ffi::OsStrExt;
@@ -139,23 +142,25 @@ mod system {
 
     const FIXED: u32 = 3; // DRIVE_FIXED
 
-    /// The shell does not take the `\\?\` form.
     fn wide(p: &Path) -> Vec<u16> {
         let all: Vec<u16> = p.as_os_str().encode_wide().collect();
-        let long: Vec<u16> = r"\\?\".encode_utf16().collect();
-        let plain = all.strip_prefix(&*long).unwrap_or(&all);
-        plain.iter().copied().chain([0]).collect()
+        names::plain(&all).into_iter().chain([0]).collect()
     }
 
     /// Where the disk of this file begins, if it is one with a recycle bin. Network drives, memory cards and
-    /// sticks have none; Windows deletes there for good.
+    /// sticks have none; Windows deletes there for good. A disk without a letter, shown as a folder of another
+    /// one, may have one, but which one that is and how it is set would be a guess.
     fn root(file: &Path) -> Option<[u16; 261]> {
         let name = wide(file);
+        if !names::on_drive(&name) {
+            return None;
+        }
         let mut root = [0u16; 261];
         // SAFETY: the name ends with a zero, and the buffers live through the calls.
         unsafe {
             GetVolumePathNameW(PCWSTR(name.as_ptr()), &mut root).ok()?;
-            (GetDriveTypeW(PCWSTR(root.as_ptr())) == FIXED).then_some(root)
+            (names::is_drive(&root) && GetDriveTypeW(PCWSTR(root.as_ptr())) == FIXED)
+                .then_some(root)
         }
     }
 
