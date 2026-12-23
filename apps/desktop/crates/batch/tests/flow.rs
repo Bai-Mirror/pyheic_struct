@@ -389,7 +389,7 @@ fn both_halves_or_none() {
     let r = &j.stays(&all(), 0, 9).rows[0];
     assert_eq!(r.why, "split");
     assert_eq!(
-        PathBuf::from(&r.detail),
+        PathBuf::from(&r.detail).canonicalize().unwrap(), // Windows writes the same path in two ways
         p.src.canonicalize().unwrap().join("b.HEIC")
     );
     assert_eq!(j.tally().moved, 0);
