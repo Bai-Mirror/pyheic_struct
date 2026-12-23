@@ -94,7 +94,7 @@ text = rule.join(parts) + '\n'
 lost = [p['name'] for p in used.values() if '\n%s %s (' % (p['name'], p['version']) not in '\n' + text]
 if lost:
     sys.exit('left out: ' + ', '.join(lost))
-if not text.startswith(own['productName']) or 'Copyright (c) 2025-2026 Nymiro Yi' not in parts[0]:
+if not text.startswith(own['productName']) or 'Copyright (c) 2025-2026 Nymiro' not in parts[0]:
     sys.exit('the licence of this program itself is missing')
 if '--check' in sys.argv:
     if open(out, encoding='utf8').read() != text:
