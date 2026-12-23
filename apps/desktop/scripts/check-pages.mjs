@@ -72,7 +72,7 @@ async function open() {
     for (const r of ['yes', 'gone', 'failed']) { window.__shown = r; b.click(); await nap(); said[r] = document.querySelector('#toast').innerText; document.querySelector('#toast').innerHTML = ''; }
     return said;
   };
-  const out = { text: main.innerText, acts: [...main.querySelectorAll('[data-act]')].map(b => b.dataset.act), lists: {}, shows: {} };
+  const out = { text: main.innerText, bar: document.querySelector('#sub').textContent, acts: [...main.querySelectorAll('[data-act]')].map(b => b.dataset.act), lists: {}, shows: {} };
   const folder = main.querySelector('[data-act="new"]');
   if (folder) out.shows.new = await show(folder);
   for (const act of new Set(offered())) {
@@ -140,6 +140,14 @@ async function look(sessionId, { name, state, lists, truth }, zh, win) {
   if (n.apart && !away && !(zh ? /分开了|下落不明|不在原处，也没法确认/ : / apart|not accounted for|not confirmed to be/).test(text) && !cut.test(text)) wrong('not a word about a photo without its movie');
   if (T.cut && !away && !cut.test(text)) wrong('not a word about the one that was interrupted');
   if (T.vanished && !p.acts.includes('stays:vanished')) wrong('no way to see which are lost');
+  // everything is converted, but not everything is done
+  if (/^(stopped|resume)$/.test(state.stage) && T.total === T.done + T.failed) {
+    const all = text + ' ' + p.bar, move = zh ? /(\d+) 张原片(?:还)?没移/ : /(\d+) originals? not moved/, photos = zh ? /(\d+) 张还没放进“照片”/ : /(\d+) photos? not in Photos yet/;
+    seen[`${state.stage} after converting`] = (seen[`${state.stage} after converting`] ?? 0) + 1;
+    if (all.includes('100%') || new RegExp(`${T.total} / ${T.total}\\b`).test(all)) wrong('looks finished: ' + all);
+    if (!/^(vanished|photos_denied)$/.test(state.stop)) for (const [re, n] of [[move, T.to_move], [photos, T.not_in_photos]]) if (+(text.match(re)?.[1] ?? 0) !== n) wrong(`left to do: ${text.match(re)?.[0]}, really ${n}`);
+    if (state.stop === 'paused' && T.to_move + T.not_in_photos && !move.test(p.bar) && !photos.test(p.bar)) wrong(`the title only says “${p.bar}”`);
+  }
   // the numbers
   if (zh && state.plan.trash) {
     const num = re => { const m = text.match(re); return m && +m[1]; }, is = (what, got, want) => { if (got !== null && got !== want) wrong(`${what}: ${got}, really ${want}`); };
@@ -190,6 +198,6 @@ try {
 }
 
 // what has to have been tried, or the checks above mean nothing
-for (const need of ['stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal']) if (!seen[need]) bad.push(`never tried: ${need}`);
+for (const need of ['stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal', 'stopped after converting', 'resume after converting']) if (!seen[need]) bad.push(`never tried: ${need}`);
 console.log(`${pages.length} endings, ${count} pages, lists opened: ${Object.entries(seen).map(x => x.join(' ')).join(', ')}`);
 if (bad.length) { console.error(bad.join('\n')); process.exit(1); }
