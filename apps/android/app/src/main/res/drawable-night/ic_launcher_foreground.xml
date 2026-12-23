@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- 歪着的相片和两道弧，都在安全区（中间直径 66dp 的圆）里 -->
+    <group android:translateX="18" android:translateY="18" android:scaleX="0.0703125" android:scaleY="0.0703125">
+        <group android:translateX="512" android:translateY="512" android:rotation="-10">
+            <path android:pathData="M-176 -240H176A64 64 0 0 1 240 -176V176A64 64 0 0 1 176 240H-176A64 64 0 0 1 -240 176V-176A64 64 0 0 1 -176 -240Z">
+                <aapt:attr name="android:fillColor">
+                    <gradient android:type="linear" android:startX="-289.68" android:startY="-117.04" android:endX="289.68" android:endY="117.04">
+                        <item android:offset="0" android:color="#FFF5F0E1" />
+                        <item android:offset="0.28" android:color="#FFE4C7BC" />
+                        <item android:offset="0.44" android:color="#FFFFF6EA" />
+                        <item android:offset="0.6" android:color="#FFF5F0E1" />
+                        <item android:offset="1" android:color="#FFE4C7BC" />
+                    </gradient>
+                </aapt:attr>
+            </path>
+            <group>
+                <clip-path android:pathData="M-176 -240H176A64 64 0 0 1 240 -176V176A64 64 0 0 1 176 240H-176A64 64 0 0 1 -240 176V-176A64 64 0 0 1 -176 -240Z" />
+                <path android:fillColor="#a3308a" android:pathData="M-240 75C-160 -11 -75 11 0 103C64 180 160 86 240 56V240H-240Z" />
+            </group>
+            <path android:fillColor="#d72440" android:pathData="M-157 -98a54 54 0 1 0 108 0a54 54 0 1 0 -108 0Z" />
+            <path android:pathData="M-176 -214H176A38 38 0 0 1 214 -176V176A38 38 0 0 1 176 214H-176A38 38 0 0 1 -214 176V-176A38 38 0 0 1 -176 -214Z" android:strokeColor="#d25f7f" android:strokeWidth="5" />
+        </group>
+        <path android:pathData="M606.13,140.18A250,250 0 0 1 829.2,296.38M383.18,880.17A250,250 0 0 1 210.09,758.97" android:strokeColor="#fff6ea" android:strokeWidth="64" android:strokeLineCap="round" />
+    </group>
+</vector>

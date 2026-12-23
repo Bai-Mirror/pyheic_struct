@@ -1,0 +1,26 @@
+[package]
+name = "stillmoves-jni"
+description = "JNI bridge from the Android app to the Still Moves core (motion-ffi)"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+publish = false
+
+[workspace]
+
+[lib]
+name = "stillmoves_jni"
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = "=0.21.1"
+# The core is read only. Its library is called `stillmoves`; we call its C functions as ordinary Rust functions.
+motion-ffi = { path = "../../../core/crates/motion-ffi" }
+
+# Same size-first profile as the core. Not `panic = "abort"`: the core turns a panic into error 101 with catch_unwind.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

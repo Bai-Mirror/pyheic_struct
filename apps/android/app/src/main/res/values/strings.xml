@@ -1,0 +1,152 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Still Moves</string>
+    <string name="back">Back</string>
+    <string name="about">About</string>
+    <string name="version">Version %s</string>
+    <string name="licenses">Open-source licenses</string>
+    <string name="licenses_intro">This app uses the open-source software below.</string>
+    <string name="about_no_data">No data is collected. There are no analytics.</string>
+    <string name="about_no_permissions">It asks for no permissions at all, not even the network.</string>
+    <string name="about_readonly">Conversion happens on this phone. The photos you choose are only read; they are never changed or deleted.</string>
+
+    <string name="dir_iphone">To Live Photo</string>
+    <string name="dir_samsung">To Samsung motion photo</string>
+    <string name="cap_iphone">iPhone Live Photo</string>
+    <string name="cap_samsung">Samsung motion photo</string>
+    <string name="home_body_a">Pick some Samsung motion photos and turn each into the two files of a Live Photo: a photo (HEIC or JPG) and a video (MOV).</string>
+    <string name="home_body_b">A Live Photo from an iPhone arrives as two files: a photo (HEIC or JPG) and a video (MOV). Pick both; they are paired by the number in their names and joined into one Samsung motion photo.</string>
+    <string name="home_local">It all happens on this phone; nothing is uploaded. The picture is not re-compressed. Capture time, place and HDR come along unchanged; anything that cannot is listed, item by item.</string>
+    <string name="gallery_title">Not yet tried on real phones</string>
+    <string name="gallery_text">Motion playback was checked with Android and Google Photos on an emulator. Samsung\'s own Gallery, and whether the two files become a Live Photo after importing them into an iPhone, have not been tried on real phones.</string>
+    <string name="brand_samsung">Samsung</string>
+    <string name="brand_xiaomi">Xiaomi · coming soon</string>
+    <string name="brand_huawei">Huawei · coming soon</string>
+    <string name="home_note_a">Uses the system file picker. No photo permission needed.</string>
+    <string name="home_note_b">Pick each photo together with its video. Uses the system file picker. No photo permission needed.</string>
+    <string name="pick_photos">Choose photos</string>
+    <string name="pick_both">Choose photos and videos</string>
+
+    <plurals name="title_chosen"><item quantity="one">%d chosen</item><item quantity="other">%d chosen</item></plurals>
+    <plurals name="title_missing"><item quantity="one">%d is missing a file</item><item quantity="other">%d are missing a file</item></plurals>
+    <plurals name="title_paired"><item quantity="one">%d paired</item><item quantity="other">%d paired</item></plurals>
+    <plurals name="paired_caption"><item quantity="one">You chose %1$d files; they were paired by number into %2$d Live Photo.</item><item quantity="other">You chose %1$d files; they were paired by number into %2$d Live Photos.</item></plurals>
+    <plurals name="miss_title"><item quantity="one">%d is missing its other half</item><item quantity="other">%d are missing their other half</item></plurals>
+    <plurals name="miss_text"><item quantity="one">A Live Photo needs both files, the photo and the video. The %d that is paired can be converted now.</item><item quantity="other">A Live Photo needs both files, the photo and the video. The %d that are paired can be converted now.</item></plurals>
+    <string name="miss_text_none">A Live Photo needs both files, the photo and the video. Nothing is paired yet.</string>
+    <plurals name="skip_title"><item quantity="one">%d file cannot be converted</item><item quantity="other">%d files cannot be converted</item></plurals>
+    <string name="skip_text">Only Samsung motion photos can be converted here. The other files are skipped.</string>
+    <plurals name="paired_heading"><item quantity="one">%d paired</item><item quantity="other">%d paired</item></plurals>
+    <string name="convert_samsung">Convert to Samsung motion photo</string>
+    <string name="convert_iphone">Convert to Live Photo</string>
+    <string name="add_missing">Add the missing files</string>
+    <string name="add_more">Add more</string>
+    <plurals name="convert_paired"><item quantity="one">Convert the %d paired one first</item><item quantity="other">Convert the %d paired ones first</item></plurals>
+    <plurals name="convert_only"><item quantity="one">Convert the %d photo</item><item quantity="other">Convert the %d photos</item></plurals>
+    <string name="others_kept">What is already converted is still here. It will be saved together with this batch.</string>
+    <string name="pair_meta">Photo %1$s + video %2$s</string>
+    <string name="paired">Paired</string>
+    <string name="remove_file">Remove %s</string>
+    <string name="why_needs_video">Its video %s is missing. Go back and choose that video too.</string>
+    <string name="why_needs_photo">Its photo %1$s (or perhaps %2$s) is missing. Go back and choose that photo too.</string>
+    <string name="why_duplicate">More than one file has this number. This extra one is not used.</string>
+    <string name="why_not_photo">This is a video, not a photo. This direction needs Samsung motion photos.</string>
+    <string name="why_not_media">This is neither a photo nor a video.</string>
+    <string name="add_one">Add</string>
+    <string name="drop_one">Drop this one</string>
+
+    <string name="converting_title">Converting</string>
+    <string name="converting_iphone">Converting to Live Photos</string>
+    <string name="converting_samsung">Converting to Samsung motion photos</string>
+    <string name="conv_pre">Done</string>
+    <string name="conv_post">of %d</string>
+    <string name="converting_note">Converting on this phone. Nothing is uploaded.</string>
+    <string name="stop">Stop</string>
+
+    <string name="title_done">Done</string>
+    <plurals name="title_part"><item quantity="one">%d converted</item><item quantity="other">%d converted</item></plurals>
+    <string name="title_failed">Not converted</string>
+    <string name="choose_again">Choose again</string>
+    <string name="share">Share</string>
+    <string name="again">Convert more</string>
+    <string name="saving">Saving…</string>
+    <string name="save">Save to phone</string>
+    <string name="save_again">Save again</string>
+    <string name="share_first">Share instead</string>
+    <plurals name="none_done"><item quantity="one">This photo was not converted</item><item quantity="other">None of the %d were converted</item></plurals>
+    <string name="originals_untouched">Your original photos have not been touched.</string>
+    <string name="part_title">%1$d converted, %2$d not</string>
+    <string name="saved_title">Saved</string>
+    <plurals name="saved_text"><item quantity="one">%1$d file is in the %2$s folder.</item><item quantity="other">%1$d files are in the %2$s folder.</item></plurals>
+    <plurals name="all_done"><item quantity="one">%d photo converted</item><item quantity="other">All %d photos converted</item></plurals>
+    <string name="not_saved_yet">Not saved yet. Your original photos have not been touched.</string>
+    <string name="not_saved">Not saved</string>
+    <plurals name="nospace_text"><item quantity="one">Not enough space: %1$d file still needs about %2$s more. The converted file is still here; free some space and save again.</item><item quantity="other">Not enough space: %1$d files still need about %2$s more. The converted files are still here; free some space and save again.</item></plurals>
+    <string name="nospace_unknown">Not enough space on the phone. The converted files are still here; free some space and save again.</string>
+    <string name="verify_text">What was written for %s did not match the converted file. It has been deleted. The converted files are still here; try saving again.</string>
+    <string name="save_failed_text">Something went wrong while saving. The converted files are still here: try again, or share them.</string>
+    <plurals name="keep_title"><item quantity="one">Keep the original of %d photo</item><item quantity="other">Keep the originals of %d photos</item></plurals>
+    <string name="keep_text">They hold something that could not be carried over; deleting them loses it. Each one below lists what.</string>
+    <plurals name="failed_heading"><item quantity="one">%d not converted</item><item quantity="other">%d not converted</item></plurals>
+    <plurals name="done_heading"><item quantity="one">%d converted</item><item quantity="other">%d converted</item></plurals>
+    <string name="kind_live">Live Photo</string>
+    <string name="kind_motion">Samsung motion photo</string>
+    <string name="photo_plus_video">photo + video</string>
+    <string name="saved_tag">Saved</string>
+    <string name="keep_original_row">Keep the original: the result lacks the items below.</string>
+    <string name="dropped_important">Not carried over (important): %s</string>
+    <string name="dropped_plain">Not carried over: %s</string>
+    <string name="d_samsung_sound">Samsung sound data</string>
+    <string name="d_samsung_depth">depth data</string>
+    <string name="d_samsung_other">other Samsung camera data</string>
+    <string name="d_samsung_edit">edit record</string>
+    <string name="d_samsung_note">Samsung\'s small notes (time stamp, colour, watermark text, camera mode)</string>
+    <string name="d_maker_note">the camera\'s private EXIF block</string>
+    <string name="d_movie_location">location in the video</string>
+    <string name="d_movie_time">time in the video</string>
+    <string name="d_movie_device">device details in the video</string>
+    <string name="d_movie_lens">lens details</string>
+    <string name="d_movie_layout">display size</string>
+    <string name="d_movie_tag">tag in the video</string>
+    <string name="d_movie_track">extra track in the video</string>
+    <string name="d_hdr_index">HDR index (a wrong size was corrected)</string>
+    <string name="h_no_capture_time">The photo has no capture time.</string>
+    <string name="h_time_from_samsung">The capture time comes from Samsung\'s own record.</string>
+    <string name="h_hdr_index">A wrong size in the HDR index was corrected.</string>
+    <string name="h_android_mark_unusual">The photo\'s own description has an unusual form, so Android\'s media library may list the result as an ordinary photo. The picture and the video are both there.</string>
+    <string name="note_other">Other</string>
+    <string name="try_again">Try again</string>
+    <string name="replace_one">Choose another</string>
+    <string name="f_not_motion">There is no moving part in this one. It may have been compressed by a chat app, or it may be an ordinary photo.</string>
+    <string name="f_coming">Coming soon. Motion photos from other phones, such as Xiaomi, Huawei and Google, are being prepared and left alone for now. The original has not been touched.</string>
+    <string name="f_truncated">The file is incomplete, as if it had not finished copying.</string>
+    <string name="f_damaged">The file is damaged and cannot be read.</string>
+    <string name="f_unknown_format">This kind of file is not recognised. A photo (HEIC or JPG) is needed.</string>
+    <string name="f_video_missing">The photo says it has a video, but the video cannot be found.</string>
+    <string name="f_already">This is already a motion photo; there is nothing to convert.</string>
+    <string name="f_pair_mismatch">The photo and the video are not two halves of the same shot: their numbers differ. The wrong pair was chosen, or one of them was edited.</string>
+    <string name="f_pair_id_missing">The photo or the video carries no pairing number, so it cannot be confirmed that they belong together.</string>
+    <string name="f_invalid_id">The pairing number inside is not valid and cannot be used.</string>
+    <string name="f_unsupported">This kind of motion photo cannot be converted yet.</string>
+    <string name="f_too_large">The file is too large to convert.</string>
+    <string name="f_output_exists">A converted file with this name is already here; it was not overwritten.</string>
+    <string name="f_io">Reading or writing failed.</string>
+    <string name="f_self_check">The converted file did not pass the check and was not kept. The original is unchanged.</string>
+    <string name="f_unreadable">This file can no longer be read. It may have been moved or deleted. Choose it again.</string>
+    <string name="f_no_space">This phone is out of space, so this one could not be converted. Free some space and try again.</string>
+    <string name="f_interrupted">The conversion was interrupted before this one.</string>
+    <string name="f_internal">Something unexpected happened. This one was not converted.</string>
+    <string name="tips_title">How to send them so they keep working</string>
+    <string name="tip_two_files">A Live Photo is two files with the same name: a photo (HEIC or JPG) and a video (MOV). Send both; with one missing it will not move.</string>
+    <string name="tip_original">Send them as original files: a cloud drive, a cable or an e-mail attachment all work.</string>
+    <string name="tip_chat">Do not send them as pictures in a chat app; the moving part is dropped.</string>
+    <string name="tip_iphone_import">The two files carry the same pairing number. Whether they become a Live Photo after importing them into an iPhone has not been tried on a real phone.</string>
+    <string name="privacy_link">Privacy (web page)</string>
+    <string name="contact_title">Questions and problems</string>
+    <string name="contact_mail">Write an e-mail</string>
+    <string name="contact_copy">Copy the address</string>
+    <string name="contact_copied">Copied</string>
+    <string name="contact_github">Open an issue on GitHub</string>
+    <string name="contact_no_mail">No e-mail app was found. Copy the address and send from somewhere else.</string>
+    <string name="contact_no_browser">No browser was found. The address is: %s</string>
+</resources>

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- 单色层：系统只取它的形状，再染上主题色 -->
+    <group android:translateX="18" android:translateY="18" android:scaleX="0.0703125" android:scaleY="0.0703125">
+        <group android:translateX="512" android:translateY="512" android:rotation="-10">
+            <clip-path android:pathData="M-176 -240H176A64 64 0 0 1 240 -176V176A64 64 0 0 1 176 240H-176A64 64 0 0 1 -240 176V-176A64 64 0 0 1 -176 -240Z" />
+            <path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M-240 57.4C-160 -28.6 -75 -6.6 0 85.4C64 162.4 160 68.4 240 38.4V-240H-240ZM-157 -98a54 54 0 1 0 108 0a54 54 0 1 0 -108 0Z" />
+            <path android:fillColor="#FFFFFF" android:pathData="M-240 92.6C-160 6.6 -75 28.6 0 120.6C64 197.6 160 103.6 240 73.6V240H-240Z" />
+        </group>
+        <path android:pathData="M606.13,140.18A250,250 0 0 1 829.2,296.38M383.18,880.17A250,250 0 0 1 210.09,758.97" android:strokeColor="#FFFFFF" android:strokeWidth="64" android:strokeLineCap="round" />
+    </group>
+</vector>

@@ -1,0 +1,152 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">照样</string>
+    <string name="back">返回</string>
+    <string name="about">关于</string>
+    <string name="version">版本 %s</string>
+    <string name="licenses">开源许可</string>
+    <string name="licenses_intro">这个 App 用到下面这些开源软件。</string>
+    <string name="about_no_data">不收集任何数据，也没有统计。</string>
+    <string name="about_no_permissions">没有申请任何权限，包括网络。</string>
+    <string name="about_readonly">转换在这台手机上完成。选的原照片只读，不会被改动或删除。</string>
+
+    <string name="dir_iphone">转成实况照片</string>
+    <string name="dir_samsung">转成三星动态照片</string>
+    <string name="cap_iphone">iPhone 的实况照片</string>
+    <string name="cap_samsung">三星动态照片</string>
+    <string name="home_body_a">选几张三星动态照片，每张转成实况照片用的两个文件：一张照片（HEIC 或 JPG）和一段视频（MOV）。</string>
+    <string name="home_body_b">iPhone 的一张实况照片传过来是两个文件：一张照片（HEIC 或 JPG）和一段视频（MOV）。两个一起选，程序按编号自动配对，合成一个三星动态照片。</string>
+    <string name="home_local">就在这台手机上转，不上传。画面不重新压缩；拍摄时间、地点、HDR 照原样带过去，带不过去的会一条条列出来。</string>
+    <string name="gallery_title">有两件事还没在真手机上试过</string>
+    <string name="gallery_text">安卓系统和 Google 相册在模拟器上验过能动；三星自带相册、把两个文件导进 iPhone 后能不能合成实况，还没在真手机上试过。</string>
+    <string name="brand_samsung">三星</string>
+    <string name="brand_xiaomi">小米 · 即将支持</string>
+    <string name="brand_huawei">华为 · 即将支持</string>
+    <string name="home_note_a">用系统的文件选择器，不需要相册权限。</string>
+    <string name="home_note_b">照片和它的视频要一起选。用系统的文件选择器，不需要相册权限。</string>
+    <string name="pick_photos">选照片</string>
+    <string name="pick_both">选照片和视频</string>
+
+    <plurals name="title_chosen"><item quantity="other">选了 %d 张</item></plurals>
+    <plurals name="title_missing"><item quantity="other">%d 张缺文件</item></plurals>
+    <plurals name="title_paired"><item quantity="other">配好 %d 张</item></plurals>
+    <plurals name="paired_caption"><item quantity="other">选了 %1$d 个文件，按编号配成了 %2$d 张实况照片。</item></plurals>
+    <plurals name="miss_title"><item quantity="other">有 %d 张缺了另一半</item></plurals>
+    <plurals name="miss_text"><item quantity="other">实况照片要照片和视频两个文件才转得了。配好的 %d 张可以先转。</item></plurals>
+    <string name="miss_text_none">实况照片要照片和视频两个文件才转得了。还没有配好的。</string>
+    <plurals name="skip_title"><item quantity="other">有 %d 个文件转不了</item></plurals>
+    <string name="skip_text">这里要转的是三星动态照片，别的文件会跳过。</string>
+    <plurals name="paired_heading"><item quantity="other">配好的 %d 张</item></plurals>
+    <string name="convert_samsung">转成三星动态照片</string>
+    <string name="convert_iphone">转成实况照片</string>
+    <string name="add_missing">补选缺的文件</string>
+    <string name="add_more">再加几张</string>
+    <plurals name="convert_paired"><item quantity="other">先转配好的 %d 张</item></plurals>
+    <plurals name="convert_only"><item quantity="other">转其中的 %d 张</item></plurals>
+    <string name="others_kept">已经转好的还在，这几张转完一起存。</string>
+    <string name="pair_meta">照片 %1$s + 视频 %2$s</string>
+    <string name="paired">配好了</string>
+    <string name="remove_file">不要 %s</string>
+    <string name="why_needs_video">少了它的视频 %s。回去把这段视频也选上。</string>
+    <string name="why_needs_photo">少了它的照片 %1$s（也可能是 %2$s）。回去把这张照片也选上。</string>
+    <string name="why_duplicate">这个编号选了不止一个文件，多出来的这个用不上。</string>
+    <string name="why_not_photo">这是视频，不是照片。这个方向要选三星动态照片。</string>
+    <string name="why_not_media">这不是照片，也不是视频。</string>
+    <string name="add_one">补选</string>
+    <string name="drop_one">不要这张</string>
+
+    <string name="converting_title">正在转</string>
+    <string name="converting_iphone">正在转成实况照片</string>
+    <string name="converting_samsung">正在转成三星动态照片</string>
+    <string name="conv_pre">转好</string>
+    <string name="conv_post">张，共 %d 张</string>
+    <string name="converting_note">就在这台手机上转，不上传。</string>
+    <string name="stop">停下</string>
+
+    <string name="title_done">转好了</string>
+    <plurals name="title_part"><item quantity="other">转好了 %d 张</item></plurals>
+    <string name="title_failed">没转成</string>
+    <string name="choose_again">重新选</string>
+    <string name="share">分享</string>
+    <string name="again">再转几张</string>
+    <string name="saving">正在存…</string>
+    <string name="save">存到手机</string>
+    <string name="save_again">再存一次</string>
+    <string name="share_first">先分享出去</string>
+    <plurals name="none_done"><item quantity="other">这 %d 张都没转成</item></plurals>
+    <string name="originals_untouched">原来的照片没有动。</string>
+    <string name="part_title">%1$d 张转好了，%2$d 张没成</string>
+    <string name="saved_title">存好了</string>
+    <plurals name="saved_text"><item quantity="other">%1$d 个文件在 %2$s 文件夹里。</item></plurals>
+    <plurals name="all_done"><item quantity="other">%d 张都转好了</item></plurals>
+    <string name="not_saved_yet">还没有存。原来的照片没有动。</string>
+    <string name="not_saved">没有存成</string>
+    <plurals name="nospace_text"><item quantity="other">手机空间不够，%1$d 个文件还差约 %2$s。转好的还在这里，清出一点空间再存。</item></plurals>
+    <string name="nospace_unknown">手机空间不够。转好的还在这里，清出一点空间再存。</string>
+    <string name="verify_text">写进去的 %s 和转好的对不上，已经删掉，没有留下。转好的还在这里，再存一次。</string>
+    <string name="save_failed_text">存的时候出了错。转好的还在这里，可以再存一次，或者先分享出去。</string>
+    <plurals name="keep_title"><item quantity="other">%d 张的原片先别删</item></plurals>
+    <string name="keep_text">它们里面有转不过去的内容，删了就没有了。下面每一张写了会丢什么。</string>
+    <plurals name="failed_heading"><item quantity="other">没成的 %d 张</item></plurals>
+    <plurals name="done_heading"><item quantity="other">转好的 %d 张</item></plurals>
+    <string name="kind_live">实况照片</string>
+    <string name="kind_motion">三星动态照片</string>
+    <string name="photo_plus_video">照片 + 视频</string>
+    <string name="saved_tag">已存</string>
+    <string name="keep_original_row">原片先留着：转过去的没有下面这些。</string>
+    <string name="dropped_important">没带过去（重要）：%s</string>
+    <string name="dropped_plain">没带过去：%s</string>
+    <string name="d_samsung_sound">三星的声音数据</string>
+    <string name="d_samsung_depth">景深数据</string>
+    <string name="d_samsung_other">三星相机的其他数据</string>
+    <string name="d_samsung_edit">编辑记录</string>
+    <string name="d_samsung_note">三星的小记录（时间戳、颜色、水印文字、拍摄模式）</string>
+    <string name="d_maker_note">相机的私有 EXIF 信息</string>
+    <string name="d_movie_location">视频里的位置</string>
+    <string name="d_movie_time">视频里的时间</string>
+    <string name="d_movie_device">视频里的设备信息</string>
+    <string name="d_movie_lens">镜头信息</string>
+    <string name="d_movie_layout">显示尺寸</string>
+    <string name="d_movie_tag">视频里的标签</string>
+    <string name="d_movie_track">视频里的其他轨道</string>
+    <string name="d_hdr_index">HDR 索引（一个错的尺寸已改正）</string>
+    <string name="h_no_capture_time">这张照片里没有拍摄时间。</string>
+    <string name="h_time_from_samsung">拍摄时间取自三星自己的记录。</string>
+    <string name="h_hdr_index">HDR 索引里一个错的尺寸已经改正。</string>
+    <string name="h_android_mark_unusual">这张照片自带的说明信息写法少见，安卓系统的相册可能把转好的当成普通照片。照片和视频都在。</string>
+    <string name="note_other">其他</string>
+    <string name="try_again">再试一次</string>
+    <string name="replace_one">换一张</string>
+    <string name="f_not_motion">这张里没有会动的那段。它可能被聊天软件压过，或者本来就是普通照片。</string>
+    <string name="f_coming">即将支持。小米、华为、谷歌这些手机的动态照片还在准备，现在先不转。原片没动。</string>
+    <string name="f_truncated">文件不完整，像是没传完。</string>
+    <string name="f_damaged">文件坏了，读不出来。</string>
+    <string name="f_unknown_format">不认识这种文件。要的是 HEIC 或 JPG 的照片。</string>
+    <string name="f_video_missing">照片里标着有视频，但视频找不到。</string>
+    <string name="f_already">这张已经是动态照片了，不用再转。</string>
+    <string name="f_pair_mismatch">照片和视频不是同一张的两半：编号对不上。可能选错了对子，或者其中一个被改过。</string>
+    <string name="f_pair_id_missing">照片或视频里没有配对的编号，没法确认它们是同一张。</string>
+    <string name="f_invalid_id">里面的配对编号不对，用不了。</string>
+    <string name="f_unsupported">这种动态照片暂时转不了。</string>
+    <string name="f_too_large">文件太大，转不了。</string>
+    <string name="f_output_exists">同名的转好文件已经在了，没有覆盖它。</string>
+    <string name="f_io">读写出错。</string>
+    <string name="f_self_check">转出来的文件没通过自检，没有留下。原片没动。</string>
+    <string name="f_unreadable">读不到这个文件了。它可能被移走或删掉了。回去重新选。</string>
+    <string name="f_no_space">这台手机的空间不够，这张没转成。清出一点空间再试。</string>
+    <string name="f_interrupted">转换被打断了，这张没转。</string>
+    <string name="f_internal">出了意外，这张没转成。</string>
+    <string name="tips_title">怎么发才不会坏</string>
+    <string name="tip_two_files">一张实况照片是两个同名的文件：一张照片（HEIC 或 JPG）和一段视频（MOV）。两个都要发，少一个就不会动。</string>
+    <string name="tip_original">用原文件发：网盘、数据线、邮件附件都行。</string>
+    <string name="tip_chat">别在聊天软件里当图片发，会动的那段会被丢掉。</string>
+    <string name="tip_iphone_import">两个文件里的配对编号是一致的。把它们导进 iPhone 后能不能合成实况照片，还没在真手机上试过。</string>
+    <string name="privacy_link">隐私说明（网页）</string>
+    <string name="contact_title">提问题</string>
+    <string name="contact_mail">写邮件</string>
+    <string name="contact_copy">复制邮箱地址</string>
+    <string name="contact_copied">已复制</string>
+    <string name="contact_github">在 GitHub 上提问题</string>
+    <string name="contact_no_mail">没有找到邮件 App。可以复制地址，用别的方式发。</string>
+    <string name="contact_no_browser">没有找到浏览器，网址是：%s</string>
+</resources>

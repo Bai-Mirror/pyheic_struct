@@ -1,0 +1,12 @@
+build/
+.gradle/
+.kotlin/
+local.properties
+jni/target/
+*.log
+# release signing: never in the repository
+*.jks
+*.keystore
+*.p12
+signing.properties
+keystore.properties
