@@ -6,7 +6,7 @@
 use crate::books::Imported;
 use crate::disk::{Code, Stamp, fault};
 use crate::names::{self, key, numbered};
-use crate::plan::{Plan, Where, Which, suffixed};
+use crate::plan::{Plan, SUFFIXES, Where, Which, suffixed};
 use crate::run::SPOILED;
 use crate::scan::{
     Buffers, Counts, Dir, Folders, Found, Look, NO_MOVIE, NO_PHOTO, Progress, Start, forecast, go,
@@ -151,6 +151,9 @@ pub struct Entry {
     pub cleared: bool,
     #[serde(default)]
     pub fate: Fate,
+    /// Where in the trash its files went, in the order in which they go: the movie, then the photo.
+    #[serde(default, with = "names::list")]
+    pub went: Vec<PathBuf>,
     pub state: State,
     /// Work on it began, and the names were free at that moment. So half a result there is this program's.
     #[serde(skip)]
@@ -178,6 +181,7 @@ impl Entry {
             asked: false,
             cleared: false,
             fate: Fate::Untouched,
+            went: vec![],
             state: State::Pending,
             begun: None,
         }
@@ -282,6 +286,15 @@ pub(crate) enum Line {
     /// The original is about to go to the trash.
     Move {
         i: u32,
+        /// So many of its files went before, and for certain.
+        #[serde(default)]
+        went: usize,
+    },
+    /// One of its files is there now.
+    Went {
+        i: u32,
+        #[serde(with = "names::os")]
+        p: PathBuf,
     },
     Moved {
         i: u32,
@@ -429,6 +442,10 @@ pub struct Tally {
     /// Originals that stayed although the user chose to move them, and why. Without what was never converted.
     pub stayed: u64,
     pub stay_by: BTreeMap<String, u64>,
+    /// In `stay_by`, but not in `stayed`: not where they were, and not known to be in the trash either.
+    pub vanished: u64,
+    /// New files that are beside their originals. The rest of that batch may have gone into a folder.
+    pub beside: u64,
     /// Their turn has not come yet.
     pub to_move: u64,
     /// New Live Photos that Photos has not got, though they were meant for it.
@@ -490,6 +507,8 @@ pub struct StayRow {
     pub folder: String,
     pub why: String,
     pub detail: String,
+    /// Where its new files are, if the original is nowhere to be seen.
+    pub made: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -718,8 +737,14 @@ impl Job {
         self.record(Line::Ask { i })
     }
     /// On the disk before the original is touched: a power cut must not make this forgotten.
-    pub(crate) fn moving(&self, i: u32) -> std::io::Result<()> {
-        self.record(Line::Move { i })?;
+    pub(crate) fn moving(&self, i: u32, went: usize) -> std::io::Result<()> {
+        self.record(Line::Move { i, went })?;
+        lock(&self.journal).file.sync_data()
+    }
+
+    /// One of its files is in the trash; that is certain. On the disk before the next one is touched.
+    pub(crate) fn went(&self, i: u32, to: &Path) -> std::io::Result<()> {
+        self.record(Line::Went { i, p: to.into() })?;
         lock(&self.journal).file.sync_data()
     }
 
@@ -732,7 +757,8 @@ impl Job {
         }
         let books = lock(&self.imported);
         let later = |e: &Entry| g.stays(e, &books) == Some("waiting") || g.not_in_photos(e, &books);
-        g.ended || !any(State::Left) && !g.done().any(later)
+        let lost = |e: &Entry| g.stays(e, &books) == Some(crate::after::VANISHED);
+        g.ended || !any(State::Left) && !g.done().any(|e| later(e) || lost(e))
     }
     pub fn dest(&self) -> PathBuf {
         lock(&self.inner).dests.last().cloned().unwrap_or_default()
@@ -780,9 +806,15 @@ impl Job {
             }
         }
         for e in g.done() {
+            let to = g.dests.get(e.dest as usize);
+            t.beside += u64::from(to.is_some_and(|p| p.as_os_str().is_empty()));
             t.not_in_photos += u64::from(g.not_in_photos(e, &books));
             t.photos_before += u64::from(g.photos_before(e, &books));
             match g.stays(e, &books) {
+                Some(crate::after::VANISHED) => {
+                    t.vanished += 1;
+                    *t.stay_by.entry(crate::after::VANISHED.into()).or_default() += 1;
+                }
                 Some(why) => {
                     t.stayed += 1;
                     t.to_move += u64::from(why == "waiting");
@@ -874,12 +906,20 @@ impl Job {
                 Fate::Stayed { detail, .. } => detail.clone(),
                 _ => String::new(),
             };
+            let folder = g.dests.get(e.dest as usize).filter(|_| !e.cleared);
+            let made = match folder.filter(|_| why == crate::after::VANISHED) {
+                Some(d) => e.results(&d.join(&e.made), &e.stem),
+                None => vec![],
+            };
+            let made = made.iter().map(|p| p.to_string_lossy().into_owned());
+            let made = made.collect();
             Some(StayRow {
                 i: i as u32,
                 name: e.file.name.to_string_lossy().into_owned(),
                 folder: g.rows().folder(e),
                 why: why.into(),
                 detail,
+                made,
             })
         };
         page(&g.entries, from, most, row, |r| {
@@ -1151,6 +1191,20 @@ impl Inner {
         }
     }
 
+    /// All names a result may have, so that it is recognised: the one it would get now comes first.
+    pub fn bases(&self, e: &Entry) -> Vec<OsString> {
+        let mut v = vec![self.base(e)];
+        if self.beside() {
+            let stem = Path::new(&e.file.name).file_stem().unwrap_or_default();
+            for s in SUFFIXES.map(|s| suffixed(stem, s)) {
+                if !v.contains(&s) {
+                    v.push(s);
+                }
+            }
+        }
+        v
+    }
+
     /// Made for Photos, and it neither has it nor may have it.
     fn not_in_photos(&self, e: &Entry, books: &Imported) -> bool {
         self.plan.place == Where::Library && e.pair.as_ref().is_some_and(|p| !books.knows(p))
@@ -1266,7 +1320,15 @@ impl Inner {
             Line::Dir { p, r } => self.dirs.push(Dir { path: p, rel: r }),
             Line::Entry { e } => self.entries.push(e),
             Line::Ready => {}
-            Line::Dest { p } => self.dests.push(p),
+            Line::Dest { p } => {
+                // the rest of a batch that began beside its originals goes into a folder after all
+                let moved_in = self.plan.place == Where::Beside && !p.as_os_str().is_empty();
+                self.dests.push(p);
+                if moved_in {
+                    self.plan.place = Where::Folder;
+                    self.name_again();
+                }
+            }
             Line::Begin { i, n, d, fresh } => set(&mut self.entries, i, &mut |e| {
                 // seen free once is enough: from then on what is there is ours
                 let was = e
@@ -1305,7 +1367,11 @@ impl Inner {
             Line::Plan { plan } => self.plan = plan,
             Line::Ask { i } => set(&mut self.entries, i, &mut |e| e.asked = true),
             Line::Cleared { i } => set(&mut self.entries, i, &mut |e| e.cleared = true),
-            Line::Move { i } => set(&mut self.entries, i, &mut |e| e.fate = Fate::Moving),
+            Line::Move { i, went } => set(&mut self.entries, i, &mut |e| {
+                e.fate = Fate::Moving;
+                e.went.truncate(went);
+            }),
+            Line::Went { i, p } => set(&mut self.entries, i, &mut |e| e.went.push(p.clone())),
             Line::Moved { i } => set(&mut self.entries, i, &mut |e| e.fate = Fate::Moved),
             Line::Stay { i, why, detail } => set(&mut self.entries, i, &mut |e| {
                 e.fate = Fate::Stayed {
@@ -1313,6 +1379,27 @@ impl Inner {
                     detail: detail.clone(),
                 }
             }),
+        }
+    }
+
+    /// What is still to be made gets the name that fits the place where it goes now.
+    fn name_again(&mut self) {
+        for i in 0..self.entries.len() {
+            let Some(e) = self.entries.get(i) else { break };
+            if !matches!(e.state, State::Pending | State::Left) {
+                continue;
+            }
+            let (e, mut n) = (e.clone(), 0);
+            let new = loop {
+                n += 1;
+                let s = numbered(&self.base(&e), n);
+                if self.taken.insert(self.key_of(&e, &s)) {
+                    break s;
+                }
+            };
+            if let Some(e) = self.entries.get_mut(i) {
+                e.stem = new;
+            }
         }
     }
 

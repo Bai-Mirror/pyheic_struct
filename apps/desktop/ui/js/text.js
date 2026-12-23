@@ -115,6 +115,9 @@ function stay(code) {
     unread: [t('新文件核对不上', 'New file not confirmed'), 'danger', t('把新文件重新读了一遍，和转好时不一样，或者读不出来。盘可能有问题，原片千万留着。', 'Reading the new file again gave something else, or failed. The disk may be failing. Do keep the original.')],
     no_trash: [t('那块盘没有' + bin, 'No ' + bin + ' there'), '', t('网络盘和有些外接盘没有' + bin + '。照样不会直接删，所以留着。', 'Network disks and some outer disks have none. Still Moves never deletes instead, so it stays.')],
     refused: [t('系统没让移', 'The system refused'), 'warning', t('可能正被占用，或者没有权限。照片和 MOV 都在原处。', 'It may be in use or protected. Photo and MOV are both where they were.')],
-    split: [t('照片和 MOV 分开了', 'Photo and MOV apart'), 'danger', t('一个在' + bin + '里，另一个还在原处。都没有丢，从' + bin + '放回来就行。还在原处的是：', 'One is in the ' + bin + ', the other is still in place. Neither is lost; put back the one in the ' + bin + '. Still in place:')]
+    split: [t('照片和 MOV 分开了', 'Photo and MOV apart'), 'danger', t('一个在' + bin + '里，另一个还在原处。趁' + bin + '还没清空，把那一个放回来。还在原处的是：', 'One is in the ' + bin + ', the other is still in place. Put back the one in the ' + bin + ' before that is emptied. Still in place:')],
+    bin_off: [t(bin + '没开，或者看不清', bin + ' is off or unclear'), '', t('这块盘设成了直接删除，或者读不出' + bin + '是怎么设的。移过去可能就真的删了，所以留着。', 'This disk is set to delete at once, or how its ' + bin + ' is set could not be read. Moving might delete it for good, so it stays.')],
+    bin_full: [t(bin + '放不下', 'No room in the ' + bin), '', t('这张太大，或者' + bin + '快满了。硬放的话，系统会把它或最早放进去的东西直接删掉，所以留着。想移，先清理' + bin + '，或者把它的上限调大。', 'It is too large, or the ' + bin + ' is nearly full. The system would then delete it or the oldest things in there for good, so it stays. To move it yourself, make room in the ' + bin + ' or raise its size limit.')],
+    vanished: [t('下落不明', 'Not accounted for'), 'danger', t('让系统移走的时候，它从原处不见了，但没法确认在' + bin + '里。到' + bin + '里找找看。不见的是：', 'It disappeared from its place while the system was moving it, but could not be confirmed in the ' + bin + '. Look for it there. Missing:')]
   })[code] || [t('留着', 'Kept'), '', t('没有移走。', 'It was not moved.')];
 }

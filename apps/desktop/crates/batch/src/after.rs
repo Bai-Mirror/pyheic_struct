@@ -26,10 +26,23 @@ pub trait Photos: Sync {
 
 /// The system's trash, or something that stands in for it in tests.
 pub trait Trash: Sync {
-    /// Is there a trash for this file's disk? Without one nothing is moved, let alone deleted.
-    fn has(&self, file: &Path) -> bool;
-    /// Move it there. Never deletes, whatever happens. [`NO_TRASH`] if it turns out that there is none. Returns where it is now, if the system says so.
+    /// Will the trash of their disk take these files, all of them, without deleting anything for good, neither
+    /// them nor what is in it already? Anything but [`Room::Yes`] means that nothing is moved.
+    fn room(&self, files: &[&Path]) -> Room;
+    /// Move one there. [`NO_TRASH`] if it turns out that there is none. Returns where it is now, if the system
+    /// says so. Neither answer is believed: what counts is where the file is afterwards.
     fn put(&self, file: &Path) -> Result<Option<PathBuf>, String>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Room {
+    Yes,
+    /// The disk has no trash.
+    None,
+    /// It is switched off, or how it is set cannot be told.
+    Off,
+    /// It would not fit, or push something else out.
+    Full,
 }
 
 /// See [`Trash::put`].
@@ -51,7 +64,7 @@ pub struct Handed {
 
 /// Why an original stayed although the user wanted it moved. Stable words, used by the windows. The first group
 /// is known beforehand, the second is found out when its turn comes.
-pub const STAYS: [&str; 15] = [
+pub const STAYS: [&str; 18] = [
     "lost",
     "known",
     "shared",
@@ -68,7 +81,14 @@ pub const STAYS: [&str; 15] = [
     "refused",
     "split",
     "photos_before",
+    "bin_off",
+    "bin_full",
+    // not where it was, and nobody can say that it is in the trash: this one must never be counted as kept
+    "vanished",
 ];
+
+/// See [`STAYS`]. Once this has happened, the batch moves nothing more.
+pub(crate) const VANISHED: &str = "vanished";
 
 /// One original file.
 enum Now {
@@ -91,6 +111,15 @@ fn now(p: &Path, want: Stamp) -> Now {
             }
         }
         Err(_) => Now::Changed,
+    }
+}
+
+/// Is the file really where the system says that it put it? macOS may not let this program look into the trash;
+/// then the place that it named has to do.
+fn landed(to: &Path, size: u64) -> bool {
+    match fs::symlink_metadata(to) {
+        Ok(m) => m.is_file() && m.len() == size,
+        Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
     }
 }
 
@@ -241,9 +270,13 @@ impl Job {
         only_torn: bool,
         told: &mut dyn FnMut(u64, u64, &Path),
     ) -> Option<Stop> {
-        let (list, uses) = {
+        let (list, uses, roots) = {
             let g = lock(&self.inner);
             let books = lock(&self.imported);
+            let lost = |e: &Entry| matches!(&e.fate, Fate::Stayed { why, .. } if why == VANISHED);
+            if !only_torn && g.entries.iter().any(lost) {
+                return Some(Stop::Vanished);
+            }
             let mut uses: HashMap<PathBuf, u32> = HashMap::new();
             for e in g.entries.iter().filter(|e| e.state != State::Fine) {
                 for s in std::iter::once(&e.file).chain(&e.movie) {
@@ -255,9 +288,14 @@ impl Job {
                 false => g.stays(e, &books) == Some("waiting"),
             };
             let list = g.entries.iter().enumerate().filter(|(_, e)| due(e));
-            (list.map(|(i, _)| i as u32).collect::<Vec<_>>(), uses)
+            (
+                list.map(|(i, _)| i as u32).collect::<Vec<_>>(),
+                uses,
+                g.roots.clone(),
+            )
         };
         let all = list.len() as u64;
+        let mut away = false;
         for (n, i) in list.into_iter().enumerate() {
             if control.stopped() {
                 return Some(Stop::Paused);
@@ -272,15 +310,24 @@ impl Job {
             }
             told(n as u64, all, files.first().map_or(Path::new(""), |f| &f.0));
             let shared = files.iter().any(|f| uses.get(&f.0).is_some_and(|n| *n > 1));
-            let line = match self.move_one(i, &e, &files, &made, shared, trash) {
+            let line = match self.move_one(i, &e, &files, &made, shared, &roots, trash) {
                 Ok(l) => l,
+                // one of several disks may be unplugged; that does not hold up what is on the others
+                Err(Stop::SourceGone) => {
+                    away = true;
+                    continue;
+                }
                 Err(s) => return Some(s),
             };
+            let lost = matches!(&line, Line::Stay { why, .. } if why == VANISHED);
             if self.record(line).is_err() {
                 return Some(Stop::Journal);
             }
+            if lost {
+                return Some(Stop::Vanished);
+            }
         }
-        None
+        away.then_some(Stop::SourceGone)
     }
 
     fn originals(&self, i: u32) -> Option<(Entry, Vec<File>, Vec<PathBuf>)> {
@@ -298,6 +345,7 @@ impl Job {
     }
 
     /// The line that says how it ended.
+    #[allow(clippy::too_many_arguments)]
     fn move_one(
         &self,
         i: u32,
@@ -305,6 +353,7 @@ impl Job {
         files: &[File],
         made: &[PathBuf],
         shared: bool,
+        roots: &[PathBuf],
         trash: &dyn Trash,
     ) -> Result<Line, Stop> {
         let stay = |why: &str, detail: String| {
@@ -314,7 +363,14 @@ impl Job {
                 detail,
             })
         };
-        let states: Vec<Now> = files.iter().map(|f| now(&f.0, f.1)).collect();
+        // A folder that was renamed or deleted concerns only what was in it; without what the user chose, the
+        // whole disk may be unplugged, and that says nothing.
+        let root = |p: &Path| roots.iter().any(|r| p.starts_with(r) && r.is_dir());
+        let state = |f: &File| match now(&f.0, f.1) {
+            Now::Away if root(&f.0) => Now::Gone,
+            n => n,
+        };
+        let states: Vec<Now> = files.iter().map(state).collect();
         let any = |f: fn(&Now) -> bool| states.iter().any(f);
         if any(|s| matches!(s, Now::Away)) {
             return Err(Stop::SourceGone);
@@ -326,7 +382,15 @@ impl Job {
             .map(|(f, _)| f)
             .collect();
         let begun = e.fate == Fate::Moving;
-        // killed after the last file had gone and before that was written down
+        // Killed on the way. A file that is gone is only known to be in the trash if that was written down.
+        let gone = files.iter().zip(&states).enumerate();
+        let unseen: Vec<_> = gone
+            .filter(|(k, (_, s))| matches!(s, Now::Gone) && e.went.get(*k).is_none())
+            .map(|(_, (f, _))| f.0.to_string_lossy().into_owned())
+            .collect();
+        if begun && !unseen.is_empty() {
+            return stay(VANISHED, unseen.join("\n"));
+        }
         if begun && left.is_empty() {
             return Ok(Line::Moved { i });
         }
@@ -352,28 +416,47 @@ impl Job {
         if shared {
             return no("shared");
         }
-        if !files.iter().all(|f| trash.has(&f.0)) {
-            return no("no_trash");
+        let room = || trash.room(&left.iter().map(|f| f.0.as_path()).collect::<Vec<_>>());
+        match room() {
+            Room::Yes => {}
+            Room::None => return no("no_trash"),
+            Room::Off => return no("bin_off"),
+            Room::Full => return no("bin_full"),
         }
         // Read again from the first to the last byte, at the place where it is going to stay.
         let made: Vec<&Path> = made.iter().map(PathBuf::as_path).collect();
         if !made.is_empty() && !books::intact(&made, &e.sums) {
             return no("unread");
         }
-        self.moving(i).map_err(|_| Stop::Journal)?;
+        self.moving(i, files.len() - left.len())
+            .map_err(|_| Stop::Journal)?;
         let mut gone: Vec<(&File, Option<PathBuf>)> = Vec::new();
         for f in &left {
             // reading the results took a while
             let failed = match now(&f.0, f.1) {
-                Now::Here => match trash.put(&f.0) {
-                    Ok(to) => {
-                        gone.push((f, to));
-                        let there = f.0.symlink_metadata().is_ok();
-                        there.then(|| ("refused", "still there".into()))
+                Now::Here => {
+                    let said = trash.put(&f.0);
+                    let after = state(f);
+                    match said {
+                        // somebody may have put something else in its place meanwhile
+                        Ok(Some(to)) if !matches!(after, Now::Here) && landed(&to, f.1.0) => {
+                            self.went(i, &to).map_err(|_| Stop::Journal)?;
+                            gone.push((f, Some(to)));
+                            None
+                        }
+                        Err(why) if matches!(after, Now::Here) && why == NO_TRASH => {
+                            Some(("no_trash", String::new()))
+                        }
+                        Err(why) if matches!(after, Now::Here) => Some(("refused", why)),
+                        Ok(_) if matches!(after, Now::Here) => {
+                            Some(("refused", "still there".into()))
+                        }
+                        // the disk was pulled out; when it is back, it will show
+                        Err(_) if matches!(after, Now::Away) => return Err(Stop::SourceGone),
+                        // whatever it said: the file is not here, and nobody knows that it is there
+                        _ => return stay(VANISHED, f.0.to_string_lossy().into_owned()),
                     }
-                    Err(why) if why == NO_TRASH => Some(("no_trash", String::new())),
-                    Err(why) => Some(("refused", why)),
-                },
+                }
                 _ => Some(("changed", String::new())),
             };
             let Some((why, detail)) = failed else {

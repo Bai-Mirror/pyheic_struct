@@ -20,7 +20,7 @@ mod plan;
 mod run;
 mod scan;
 
-pub use after::{Handed, NO_TRASH, Photos, STAYS, Trash};
+pub use after::{Handed, NO_TRASH, Photos, Room, STAYS, Trash};
 pub use disk::{Code, free_space};
 pub use job::{
     Entry, Fate, Filter, HintRow, Import, Job, LossRow, Note, Page, Row, SkipRow, Src, State,

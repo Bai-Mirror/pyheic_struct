@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use stillmoves_batch::{
     Control, Counts, Filter, Found, Handed, HintRow, Job, Live, LossRow, Page, Phase, Photos, Plan,
-    Progress, Row, SUFFIXES, ScanEnd, SkipRow, StayRow, Stop, Tally, Trash, Where, Which, dest,
+    Progress, Row, SUFFIXES, ScanEnd, SkipRow, StayRow, Stop, Tally, Where, Which, dest,
     free_space, scan,
 };
 use tauri::{AppHandle, Emitter, Manager};
@@ -943,7 +943,7 @@ fn folder_of(p: &Path) -> &Path {
 }
 
 fn bins(roots: &[PathBuf]) -> Bins {
-    let n = roots.iter().filter(|r| SystemTrash.has(r)).count();
+    let n = roots.iter().filter(|r| stillmoves_trash::has(r)).count();
     match n {
         0 => Bins::None,
         n if n == roots.len() => Bins::All,

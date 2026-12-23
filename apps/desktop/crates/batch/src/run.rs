@@ -34,6 +34,8 @@ pub enum Stop {
     SourceGone,
     /// The user does not let this program into Photos.
     PhotosDenied,
+    /// An original is not where it was, and it cannot be confirmed that it is in the trash. Nothing more is moved.
+    Vanished,
     /// The program cannot write its own notes; going on without them could mean doing things twice.
     Journal,
 }
@@ -371,15 +373,18 @@ impl Run<'_> {
             }
         };
         // Results without a line in the book, as after a crash or if it was deleted: compared byte for byte.
-        let plain = lock(&self.job.inner).base(&t.e);
-        for n in 1.. {
-            let stem = fit(&names::numbered(&plain, n));
-            let files = t.e.results(&folder, &stem);
-            if !files.iter().all(|f| f.is_file()) {
-                break;
-            }
-            if let Ok(s) = self.call(t, &files) {
-                return self.finish(t, &files, rel, stem, s);
+        // Beside originals, also under the name that this program gives in its other language.
+        let plain = lock(&self.job.inner).bases(&t.e);
+        for plain in plain {
+            for n in 1.. {
+                let stem = fit(&names::numbered(&plain, n));
+                let files = t.e.results(&folder, &stem);
+                if !files.iter().all(|f| f.is_file()) {
+                    break;
+                }
+                if let Ok(s) = self.call(t, &files) {
+                    return self.finish(t, &files, rel, stem, s);
+                }
             }
         }
         let mut stem = fit(&t.e.stem);

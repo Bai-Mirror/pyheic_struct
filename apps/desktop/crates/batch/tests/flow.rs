@@ -21,6 +21,11 @@ type Hook = Box<dyn Fn(&Path) + Sync + Send>;
 struct Bin {
     dir: PathBuf,
     none: bool,
+    /// So many bytes fit; more is not taken.
+    limit: u64,
+    off: bool,
+    /// The file is gone for good, whatever the answer is.
+    eats: &'static str,
     /// Says where files went, as macOS does.
     tells: bool,
     /// Refuses files with this ending.
@@ -39,6 +44,9 @@ impl Bin {
         Self {
             dir,
             none: false,
+            limit: u64::MAX,
+            off: false,
+            eats: "-",
             tells: true,
             refuses: "-",
             says: "no",
@@ -54,12 +62,33 @@ impl Bin {
         v
     }
 }
-impl Trash for Bin {
+impl Bin {
     fn has(&self, f: &Path) -> bool {
         if let Some(h) = &self.asked {
             h(f);
         }
         !self.none
+    }
+}
+impl Trash for Bin {
+    fn room(&self, files: &[&Path]) -> Room {
+        assert!(
+            !files.is_empty(),
+            "about nothing, Windows says that there is no bin"
+        );
+        if !files.iter().all(|f| self.has(f)) {
+            return Room::None;
+        }
+        if self.off {
+            return Room::Off;
+        }
+        let size = |p: &Path| fs::metadata(p).map_or(0, |m| m.len());
+        let used = fs::read_dir(&self.dir).unwrap();
+        let used: u64 = used.map(|f| size(&f.unwrap().path())).sum();
+        match used + files.iter().map(|f| size(f)).sum::<u64>() <= self.limit {
+            true => Room::Yes,
+            false => Room::Full,
+        }
     }
     fn put(&self, f: &Path) -> Result<Option<PathBuf>, String> {
         assert!(
@@ -71,6 +100,13 @@ impl Trash for Bin {
         }
         if f.to_string_lossy().ends_with(self.refuses) {
             return Err(self.says.into());
+        }
+        if f.to_string_lossy().ends_with(self.eats) {
+            fs::remove_file(f).unwrap();
+            return match self.tells {
+                true => Ok(Some(self.dir.join("not there"))),
+                false => Err("0x80004005".into()),
+            };
         }
         let to = self
             .dir
@@ -591,6 +627,23 @@ fn without_a_trash_nothing_moves() {
     assert_eq!(j.tally().stay_by.get("no_trash"), Some(&2));
 }
 
+/// The movie goes, and when it is the photo's turn, `then` happens, the trash is emptied and the photo is refused.
+fn tear(p: &Place, photo: &'static str, then: Option<Hook>) -> Bin {
+    let mut bin = Bin::new(p);
+    let dir = bin.dir.clone();
+    bin.before = Some(Box::new(move |f| {
+        if name(f) == photo {
+            if let Some(h) = &then {
+                h(f);
+            }
+            fs::remove_dir_all(&dir).unwrap();
+            fs::create_dir_all(&dir).unwrap();
+        }
+    }));
+    bin.refuses = photo;
+    bin
+}
+
 #[test]
 fn both_halves_or_none() {
     // the photo is refused after the movie has gone: the movie comes back
@@ -608,12 +661,11 @@ fn both_halves_or_none() {
     );
     drop(j);
 
-    // a trash that does not say where things are: then it is said, with the file that is still there
+    // it cannot be put back: then it is said, with the file that is still there
     let p = Place::new("half2");
     live(&p, "b", 2);
     let j = p.job(trash());
-    let mut bin = Bin::new(&p);
-    (bin.refuses, bin.tells) = (".HEIC", false);
+    let bin = tear(&p, "b.HEIC", None);
     assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
     assert_eq!(p.originals(), ["b.HEIC"]);
     let r = &j.stays(&all(), 0, 9).rows[0];
@@ -642,15 +694,7 @@ fn killed_while_moving() {
     let p = Place::new("kill1");
     live(&p, "b", 2);
     let j = p.job(trash());
-    let mut bin = Bin::new(&p);
-    let freeze = p.freeze();
-    bin.after = Some(Box::new(move |f| {
-        if name(f) == "b.MOV" {
-            freeze(f);
-        }
-    }));
-    bin.refuses = ".HEIC";
-    bin.tells = false;
+    let bin = tear(&p, "b.HEIC", Some(p.freeze()));
     work(&j, &Shelf::default(), &bin);
     drop(j);
     assert_eq!(p.originals(), ["b.HEIC"]);
@@ -668,15 +712,10 @@ fn killed_while_moving() {
     live(&p, "b", 2);
     p.put("c.heic", &samsung(3));
     let j = p.job(trash());
-    let mut bin = Bin::new(&p);
-    bin.after = Some(p.freeze());
-    (bin.refuses, bin.tells) = ("b.HEIC", false);
-    bin.before = Some(Box::new(|f| assert_ne!(name(f), "c.heic")));
-    let c = Control::default();
-    // only the first photo, as if killed right there
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        j.work(&c, &Shelf::default(), &bin, &mut |_, _| {})
-    }));
+    let bin = tear(&p, "b.HEIC", Some(p.freeze()));
+    work(&j, &Shelf::default(), &bin);
+    // as if killed right there: the next one was not touched yet
+    p.put("c.heic", &samsung(3));
     drop(j);
     let j = p.thawed();
     let bin = Bin::new(&p);
@@ -713,16 +752,13 @@ fn killed_while_moving() {
     let p = Place::new("kill2");
     live(&p, "b", 2);
     let j = p.job(trash());
-    let mut bin = Bin::new(&p);
-    let freeze = p.freeze();
-    bin.after = Some(Box::new(move |f| {
-        if name(f) == "b.HEIC" {
-            freeze(f);
-        }
-    }));
+    let bin = Bin::new(&p);
     work(&j, &Shelf::default(), &bin);
     drop(j);
-    let j = p.thawed();
+    let log = p.state().join("batch.jsonl");
+    let text = fs::read_to_string(&log).unwrap();
+    fs::write(&log, &text[..text.find("{\"t\":\"moved\"").unwrap()]).unwrap();
+    let j = Job::open(&p.state()).unwrap().unwrap();
     assert_eq!(j.tally().to_move, 1);
     // that disk has no trash any more, which no longer matters
     let mut bin = Bin::new(&p);
@@ -749,9 +785,7 @@ fn killed_while_moving() {
     let p = Place::new("kill4");
     live(&p, "b", 2);
     let j = p.job(trash());
-    let mut bin = Bin::new(&p);
-    bin.after = Some(p.freeze());
-    (bin.refuses, bin.tells) = (".HEIC", false);
+    let bin = tear(&p, "b.HEIC", Some(p.freeze()));
     work(&j, &Shelf::default(), &bin);
     drop(j);
     p.put("b.HEIC", b"edited");
@@ -1065,4 +1099,236 @@ fn a_batch_of_1_0_goes_on_as_1_0_would() {
     fs::write(&f, &t).unwrap();
     assert!(Job::open(&p.state()).unwrap().is_none());
     assert_eq!(fs::read_to_string(&f).unwrap(), t);
+}
+
+#[test]
+fn gone_without_a_trace_stops_everything() {
+    // whether the system calls it a success or an error: the file is not where it was, nor where it should be
+    for tells in [true, false] {
+        let p = Place::new("gone");
+        for i in 0..4 {
+            p.put(&format!("{i}.heic"), &samsung(i));
+        }
+        let j = p.job(trash());
+        let mut bin = Bin::new(&p);
+        (bin.eats, bin.tells) = ("1.heic", true);
+        bin.after = None;
+        if !tells {
+            // everything else still says where it went
+            bin.eats = "-";
+            bin.before = Some(Box::new(|f| {
+                if name(f) == "1.heic" {
+                    fs::remove_file(f).unwrap();
+                }
+            }));
+            (bin.refuses, bin.says) = ("1.heic", "0x80004005");
+        }
+        assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Vanished);
+        // the next ones were not touched
+        assert_eq!(p.originals(), ["2.heic", "3.heic"]);
+        let t = j.tally();
+        assert_eq!((t.moved, t.stay_by.get("vanished")), (1, Some(&1)));
+        // it is not counted among those that are still there
+        assert_eq!((t.vanished, t.stayed), (1, 2));
+        let r = &j.stays(&all(), 0, 9).rows;
+        let r = r.iter().find(|r| r.why == "vanished").unwrap();
+        assert!(r.detail.ends_with("1.heic"), "{}", r.detail);
+        assert!(r.made.len() == 2 && r.made.iter().all(|f| Path::new(f).is_file()));
+        drop(j);
+        // nor later, however often the user goes on, also after a restart
+        let j = Job::open(&p.state()).unwrap().unwrap();
+        assert!(!j.closed());
+        let bin = Bin::new(&p);
+        assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Vanished);
+        j.settle(&bin);
+        j.hold(true).unwrap();
+        j.take().unwrap();
+        assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Vanished);
+        assert!(bin.names().is_empty());
+        assert_eq!(j.tally().stay_by.get("vanished"), Some(&1));
+    }
+
+    // killed right after a file went and before anybody had looked where it is: nobody knows, so it is not claimed
+    let p = Place::new("gone2");
+    live(&p, "b", 2);
+    p.put("c.heic", &samsung(3));
+    let j = p.job(trash());
+    let mut bin = Bin::new(&p);
+    let freeze = p.freeze();
+    bin.after = Some(Box::new(move |f| {
+        if name(f) == "b.MOV" {
+            freeze(f);
+        }
+    }));
+    bin.refuses = ".heic";
+    let dir = bin.dir.clone();
+    bin.before = Some(Box::new(move |f| {
+        if name(f) == "b.HEIC" {
+            fs::remove_dir_all(&dir).unwrap();
+            fs::create_dir_all(&dir).unwrap();
+            panic!("killed");
+        }
+    }));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        work(&j, &Shelf::default(), &bin)
+    }));
+    drop(j);
+    let j = p.thawed();
+    let bin = Bin::new(&p);
+    assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Vanished);
+    assert!(bin.names().is_empty());
+    let r = &j.stays(&all(), 0, 9).rows[0];
+    assert!(r.why == "vanished" && r.detail.ends_with("b.MOV"), "{r:?}");
+
+    // the very last one: it is still told after a restart, until the user is done with it
+    let p = Place::new("gone3");
+    p.put("a.heic", &samsung(1));
+    let j = p.job(trash());
+    let mut bin = Bin::new(&p);
+    bin.eats = "a.heic";
+    assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Vanished);
+    assert!(!j.closed());
+    j.hold(true).unwrap();
+    assert!(j.closed());
+
+    // the disk is pulled out in the middle: not lost, and it goes on when it is back
+    let p = Place::new("gone4");
+    p.put("a.heic", &samsung(1));
+    let j = p.job(trash());
+    let mut bin = Bin::new(&p);
+    let (from, to) = (p.src.clone(), p.top.join("pulled"));
+    let away = to.clone();
+    bin.before = Some(Box::new(move |_| fs::rename(&from, &to).unwrap()));
+    (bin.refuses, bin.says) = ("a.heic", "gone");
+    assert_eq!(work(&j, &Shelf::default(), &bin), Stop::SourceGone);
+    fs::rename(&away, &p.src).unwrap();
+    let bin = Bin::new(&p);
+    assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
+    assert_eq!((j.tally().moved, bin.names().len()), (1, 1));
+}
+
+#[test]
+fn a_full_bin_pushes_nothing_out() {
+    let p = Place::new("full");
+    live(&p, "b", 2);
+    p.put("a.heic", &samsung(1));
+    let j = p.job(trash());
+    let mut bin = Bin::new(&p);
+    // the photo or the movie alone would fit, but not both
+    let (a, m, s) = (samsung(1).len(), movie(2).len(), still(2).len());
+    bin.limit = (a + m.max(s)) as u64;
+    assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
+    assert_eq!(bin.names(), ["a.heic"]);
+    assert_eq!(p.originals(), ["b.HEIC", "b.MOV"]);
+    assert_eq!(j.tally().stay_by.get("bin_full"), Some(&1));
+    drop(j);
+
+    let p = Place::new("off");
+    live(&p, "b", 2);
+    let j = p.job(trash());
+    let mut bin = Bin::new(&p);
+    bin.off = true;
+    assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
+    assert_eq!(p.originals(), ["b.HEIC", "b.MOV"]);
+    assert_eq!(j.tally().stay_by.get("bin_off"), Some(&1));
+}
+
+#[test]
+fn a_renamed_folder_does_not_hold_up_the_rest() {
+    let p = Place::new("renamed");
+    p.put("1/a.heic", &samsung(1));
+    p.put("2/b.heic", &samsung(2));
+    p.put("3/c.heic", &samsung(3));
+    let j = p.job(trash());
+    let mut bin = Bin::new(&p);
+    let (from, to) = (p.src.join("2"), p.src.join("other"));
+    bin.after = Some(Box::new(move |f| {
+        if name(f) == "a.heic" {
+            fs::rename(&from, &to).unwrap();
+        }
+    }));
+    assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
+    assert_eq!(bin.names(), ["a.heic", "c.heic"]);
+    assert_eq!(j.tally().stay_by, BTreeMap::from([("gone".to_string(), 1)]));
+    assert!(p.src.join("other/b.heic").is_file());
+}
+
+#[test]
+fn one_of_two_disks_is_away() {
+    let p = Place::new("disks");
+    p.put("1/a.heic", &samsung(1));
+    p.put("2/b.heic", &samsung(2));
+    p.put("3/c.heic", &samsung(3));
+    let f = look(&["1", "2", "3"].map(|d| p.src.join(d)));
+    let source = f.source();
+    let j = Job::begin_with(&p.state(), f, &source, &p.out(), trash()).unwrap();
+    let mut bin = Bin::new(&p);
+    let (from, to) = (p.src.join("2"), p.top.join("away"));
+    let back = (to.clone(), from.clone());
+    bin.after = Some(Box::new(move |f| {
+        if name(f) == "a.heic" {
+            fs::rename(&from, &to).unwrap();
+        }
+    }));
+    // the others are done, and that one waits
+    assert_eq!(work(&j, &Shelf::default(), &bin), Stop::SourceGone);
+    assert_eq!(bin.names(), ["a.heic", "c.heic"]);
+    assert_eq!(j.tally().stay_by.get("waiting"), Some(&1));
+    fs::rename(back.0, back.1).unwrap();
+    let bin = Bin::new(&p);
+    assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
+    assert_eq!((j.tally().moved, bin.names()), (3, vec!["b.heic".into()]));
+}
+
+#[test]
+fn full_beside_originals_then_somewhere_else() {
+    let p = Place::new("elsewhere");
+    for i in 0..3 {
+        p.put(&format!("{i}.heic"), &samsung(i));
+    }
+    let plan = Plan {
+        place: Where::Beside,
+        suffix: "-照样".into(),
+        ..Plan::default()
+    };
+    let j = p.job(plan);
+    // one is done beside its original, then the user chooses a folder for the others
+    let c = Control::default();
+    c.stop();
+    assert_eq!(
+        j.work(&c, &Shelf::default(), &Bin::new(&p), &mut |_, _| {}),
+        Stop::Paused
+    );
+    j.set_dest(&p.out()).unwrap();
+    for again in [false, true] {
+        let j = Job::open(&p.state()).unwrap().unwrap();
+        assert_eq!(j.plan().place, Where::Folder, "{again}");
+    }
+    assert_eq!(work(&j, &Shelf::default(), &Bin::new(&p)), Stop::Finished);
+    assert_eq!(j.dests(), [p.out()]);
+    // names that fit the new place, and nothing beside originals
+    let made = p.files(&p.out());
+    assert!(made.iter().any(|n| n.ends_with("0.HEIC")), "{made:?}");
+    assert!(!made.iter().any(|n| n.contains("照样")), "{made:?}");
+    assert_eq!(p.originals(), ["0.heic", "1.heic", "2.heic"]);
+}
+
+#[test]
+fn another_language_is_no_reason_for_a_second_copy() {
+    let p = Place::new("language");
+    p.put("a.heic", &samsung(1));
+    let plan = |s: &str| Plan {
+        place: Where::Beside,
+        suffix: s.into(),
+        ..Plan::default()
+    };
+    let j = p.job(plan("-照样"));
+    assert_eq!(work(&j, &Shelf::default(), &Bin::new(&p)), Stop::Finished);
+    let before = tree(&p.src);
+    assert_eq!(before.len(), 3);
+    drop(j);
+    let j = p.job(plan("-stillmoves"));
+    assert_eq!(work(&j, &Shelf::default(), &Bin::new(&p)), Stop::Finished);
+    assert_eq!(tree(&p.src), before);
+    assert_eq!((j.tally().done, j.tally().known), (1, 1));
 }

@@ -1,12 +1,17 @@
 //! The real trash and the real Photos library, for the batch engine. Tests use stand-ins of their own.
 use std::path::{Path, PathBuf};
-use stillmoves_batch::{NO_TRASH, Photos, Trash};
+use stillmoves_batch::{NO_TRASH, Photos, Room, Trash};
 
 pub struct SystemTrash;
 
 impl Trash for SystemTrash {
-    fn has(&self, file: &Path) -> bool {
-        stillmoves_trash::has(file)
+    fn room(&self, files: &[&Path]) -> Room {
+        match stillmoves_trash::room(files) {
+            stillmoves_trash::Room::Yes => Room::Yes,
+            stillmoves_trash::Room::None => Room::None,
+            stillmoves_trash::Room::Off => Room::Off,
+            stillmoves_trash::Room::Full => Room::Full,
+        }
     }
     fn put(&self, file: &Path) -> Result<Option<PathBuf>, String> {
         stillmoves_trash::put(file).map_err(|e| {
