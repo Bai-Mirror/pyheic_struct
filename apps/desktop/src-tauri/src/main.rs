@@ -300,9 +300,15 @@ fn window(h: &AppHandle, s: &Settings) -> tauri::Result<()> {
          return true}}\
          if(!put()){{new MutationObserver(function(_,o){{if(put()){{o.disconnect()}}}}).observe(document,{{childList:true}})}}}})({first})"
     );
+    // 0 by 0: 1.0.0 on Windows left that behind if it was closed while minimized
+    let usual = Settings::default();
+    let size = if s.width > 0.0 { s } else { &usual };
     let b = WebviewWindowBuilder::new(h, "main", WebviewUrl::App("index.html".into()))
         .title(title(s))
-        .inner_size(s.width.clamp(640.0, 4000.0), s.height.clamp(480.0, 3000.0))
+        .inner_size(
+            size.width.clamp(640.0, 4000.0),
+            size.height.clamp(480.0, 3000.0),
+        )
         .min_inner_size(640.0, 480.0)
         .center()
         .visible(false)
@@ -319,6 +325,10 @@ fn window(h: &AppHandle, s: &Settings) -> tauri::Result<()> {
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
         .traffic_light_position(tauri::LogicalPosition::new(20.0, 28.0));
+    // The usual size is taller than what many laptops have to offer, and Windows would let the lower end disappear
+    // behind the taskbar. 1.0.0 also remembered the size of a maximized window as if it were a loose one.
+    #[cfg(not(target_os = "macos"))]
+    let b = b.prevent_overflow();
     b.build()?;
     Ok(())
 }
@@ -341,7 +351,10 @@ fn events(a: &Arc<App>, e: &WindowEvent) {
         WindowEvent::CloseRequested { api, .. } => {
             if let Some(w) = a.handle.get_webview_window("main") {
                 let scale = w.scale_factor().unwrap_or(1.0);
-                if let (Ok(size), Ok(false)) = (w.inner_size(), w.is_fullscreen()) {
+                // Windows: 0 by 0 while minimized, and maximized it is larger than a loose window can be
+                let own = cfg!(target_os = "macos")
+                    || matches!((w.is_minimized(), w.is_maximized()), (Ok(false), Ok(false)));
+                if let (Ok(size), Ok(false), true) = (w.inner_size(), w.is_fullscreen(), own) {
                     let size = size.to_logical::<f64>(scale);
                     let mut s = lock(&a.settings);
                     (s.width, s.height) = (size.width, size.height);
