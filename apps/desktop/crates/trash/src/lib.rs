@@ -4,10 +4,19 @@ use std::path::{Path, PathBuf};
 
 #[cfg(any(windows, test))]
 mod count;
-#[cfg(any(windows, test))]
 mod names;
 #[cfg(any(windows, test))]
 mod rules;
+
+/// Would Windows take this for the name of another file? See [`names::ends_badly`]. Other systems have no trouble
+/// with such names; asked about them only in tests.
+pub fn ends_badly(file: &Path) -> bool {
+    #[cfg(windows)]
+    let name: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(file.as_os_str()).collect();
+    #[cfg(not(windows))]
+    let name: Vec<u16> = file.to_string_lossy().encode_utf16().collect();
+    names::ends_badly(&name)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Room {
@@ -344,6 +353,10 @@ mod system {
     }
 
     pub fn room(files: &[&Path]) -> Room {
+        // Asked about by its ordinary name, this would be another file. Such files are left out long before.
+        if files.iter().any(|f| ends_badly(f)) {
+            return Room::Off;
+        }
         // `root` could not tell either, so this comes first; about the disk, its own name is enough
         if let Some(name) = files.iter().map(|f| wide(f)).find(|n| names::too_long(n)) {
             let disk = String::from_utf16_lossy(name.get(..3).unwrap_or(&[]));

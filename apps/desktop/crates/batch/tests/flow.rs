@@ -1228,3 +1228,17 @@ fn another_language_finds_a_numbered_result() {
         assert_eq!((j.tally().done, j.tally().known), (1, 1), "{taken}");
     }
 }
+
+/// Only Windows has trouble with these names.
+#[test]
+#[cfg(not(windows))]
+fn a_dot_at_the_end_is_an_ordinary_name_here() {
+    let p = Place::new("dots");
+    p.put("1./a.heic", &samsung(1));
+    p.put("1/a.heic", &samsung(2));
+    p.put("2 /b.heic", &samsung(3));
+    let j = p.job(trash());
+    let bin = Bin::new(&p);
+    assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
+    assert_eq!((j.tally().done, bin.names().len()), (3, 3));
+}

@@ -153,8 +153,34 @@ fn fill(f: &mut File, buf: &mut Vec<u8>, at: u64, n: usize) -> std::io::Result<(
     f.read_exact(buf)
 }
 
+/// Plays Windows, in the tests of this file.
+#[cfg(test)]
+static WINDOWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// This system would open another file under this name. Nothing may be read or even asked about it.
+fn barred(path: &Path) -> bool {
+    let windows = cfg!(windows);
+    #[cfg(test)]
+    let windows = windows || WINDOWS.load(Ordering::SeqCst);
+    windows && stillmoves_trash::ends_badly(path)
+}
+
+/// What to call it, without what is wrong with the end.
+fn trimmed(path: &Path) -> PathBuf {
+    path.to_string_lossy().trim_end_matches(['.', ' ']).into()
+}
+
 /// Also returns how many bytes were read, roughly, and the file's size and date.
 pub(crate) fn look(path: &Path, b: &mut Buffers) -> (Look, Stamp, u64) {
+    if barred(path) {
+        let name = trimmed(path);
+        let look = if photo_name(&name) || is_mov(&name) {
+            Look::Bad(Code::BadEnding, String::new())
+        } else {
+            Look::Other
+        };
+        return (look, Stamp::default(), 0);
+    }
     let bad = |e: std::io::Error| Look::Bad(fault_code(fault(&e)), e.to_string());
     let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
@@ -339,14 +365,22 @@ pub fn scan(roots: &[PathBuf], control: &Control, told: &mut dyn FnMut(&Progress
     // a link is followed if the user chose it, and only then
     let mut list: Vec<PathBuf> = roots
         .iter()
-        .map(|r| dunce::canonicalize(r).unwrap_or_else(|_| r.clone()))
+        .map(|r| match barred(r) {
+            true => r.clone(),
+            false => dunce::canonicalize(r).unwrap_or_else(|_| r.clone()),
+        })
         .collect();
     list.sort();
     list.dedup();
     let all = list.clone();
     list.retain(|r| !all.iter().any(|o| o != r && r.starts_with(o)));
 
-    let folder = |r: &PathBuf| if r.is_dir() { r.clone() } else { split(r).0 };
+    let is_dir = |r: &Path| match barred(r) {
+        // only its name can tell
+        true => !photo_name(&trimmed(r)) && !is_mov(&trimmed(r)),
+        false => r.is_dir(),
+    };
+    let folder = |r: &PathBuf| if is_dir(r) { r.clone() } else { split(r).0 };
     let folders: Vec<PathBuf> = list.iter().map(folder).collect();
     let base = common_parent(&folders);
     let starts = list.iter().zip(&folders).map(|(r, f)| {
@@ -410,6 +444,10 @@ fn walk(starts: Vec<Start>, control: &Control, say: &dyn Fn(Said), work: &dyn Fn
         if control.stopped() {
             return;
         }
+        if barred(&path) {
+            shut(&mut open, &path, &rel, Code::BadEnding, String::new());
+            continue;
+        }
         if library(&path) {
             shut(&mut open, &path, &rel, Code::Library, String::new());
             continue;
@@ -434,7 +472,7 @@ fn walk(starts: Vec<Start>, control: &Control, say: &dyn Fn(Said), work: &dyn Fn
                     let p = path.join(&name);
                     if skip(&name) {
                         say(Said::Hidden);
-                    } else if dest::is_marked(&p) {
+                    } else if !barred(&p) && dest::is_marked(&p) {
                         say(Said::Ours);
                     } else {
                         below.push((p, rel.join(&name)));
@@ -816,5 +854,78 @@ impl Entry {
             hints: notes.hints,
             ..Self::new(file)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On Windows, `a.heic.` and `b./a.heic` would be read as `a.heic` and `b/a.heic`, and then be called copies of
+    /// those. They have to be named instead, and nothing may be read under their names.
+    #[test]
+    fn names_that_windows_takes_for_others() {
+        let top = std::env::temp_dir().join(format!("stillmoves-{}-ends", std::process::id()));
+        let _ = fs::remove_dir_all(&top);
+        fs::create_dir(&top).unwrap();
+        // this way of writing it is the only one in which Windows takes such names
+        let exact = fs::canonicalize(&top).unwrap();
+        let text = b"nothing that is a photo or a movie";
+        for f in [
+            "in/a.jpg",
+            "in/a.jpg.",
+            "in/m.mov ",
+            "in/n.txt.",
+            "in/b/a.jpg",
+            "in/b./a.jpg",
+            "in/b./c/a.jpg",
+        ] {
+            let p: PathBuf = exact.iter().chain(Path::new(f)).collect();
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        }
+        let top = dunce::canonicalize(top).unwrap();
+        // earlier results of this program are not looked at; that is `b`, and not `b.`
+        fs::write(top.join("in").join("b").join(dest::MARKER), "").unwrap();
+        let look = |roots: &[&str]| {
+            let roots: Vec<PathBuf> = roots.iter().map(|r| top.join(r)).collect();
+            let ScanEnd::Done(f) = scan(&roots, &Control::default(), &mut |_| {}) else {
+                panic!("stopped");
+            };
+            let bad: Vec<(String, bool, Code)> = f
+                .entries
+                .iter()
+                .map(|e| match &e.state {
+                    State::Failed { code, .. } => {
+                        (e.file.name.to_string_lossy().into(), e.folder, *code)
+                    }
+                    _ => panic!("{e:?}"),
+                })
+                .collect();
+            (bad, f.counts)
+        };
+        let bad = |n: &str, folder| (n.to_string(), folder, Code::BadEnding);
+        // the other systems open all of them
+        #[cfg(not(windows))]
+        assert!(look(&["in"]).0.iter().all(|x| x.2 != Code::BadEnding));
+
+        WINDOWS.store(true, Ordering::SeqCst);
+        let (found, counts) = look(&["in"]);
+        assert_eq!(
+            found,
+            [bad("a.jpg.", false), bad("b.", true), bad("m.mov ", false)]
+        );
+        assert_eq!((counts.files, counts.others, counts.ours), (4, 2, 1));
+        // chosen by themselves, or something in them
+        for (root, want) in [
+            ("in/a.jpg.", bad("a.jpg.", false)),
+            ("in/b.", bad("b.", true)),
+            ("in/b./c", bad("c", true)),
+            ("in/b./a.jpg", bad("a.jpg", false)),
+        ] {
+            assert_eq!(look(&[root]).0, [want], "{root}");
+        }
+        WINDOWS.store(false, Ordering::SeqCst);
+        fs::remove_dir_all(&exact).unwrap();
     }
 }

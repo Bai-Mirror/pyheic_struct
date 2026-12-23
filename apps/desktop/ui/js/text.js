@@ -53,6 +53,7 @@ function problem(code) {
     busy: [t('正被占用', 'In use'), 'warning', t('别的程序正开着它。关掉以后再重试。', 'Another program has it open. Close that, then try again.')],
     too_long: [t('路径太长', 'Path too long'), 'warning', t('新文件的路径超过系统能接受的长度。换个浅一点的地方放，再重试。', 'The path of the new file is longer than the system accepts. Choose a place with a shorter path, then try again.')],
     dest_refused: [t('新文件夹不收', 'Refused by the new folder'), 'danger', t('放新文件的地方不收这一个。换个地方放，再重试。', 'The place for the new files refused this one. Choose another place, then try again.')],
+    bad_ending: [t('Windows 打不开这个名字', 'Windows cannot open this name'), 'warning', t('它自己，或者它所在的文件夹，名字结尾是点或空格，这台 Windows 打不开它。没转，也没动。在原来那台设备上把结尾的点或空格去掉，再重新拖进来。', 'Its own name, or that of a folder it is in, ends with a dot or a space, and this Windows cannot open it. It was neither converted nor touched. Remove the dot or space on the device it came from, then drop it in again.')],
     unsupported: [t('不支持', 'Not supported'), '', t('这种还转不了，先放着。', 'This kind cannot be converted yet.')],
     coming: [t('现在还不能转', 'Not supported yet'), '', t('别的手机的动态照片，现在还不能转。原片没动。', 'A motion photo of another phone. These cannot be converted yet. The original is untouched.')],
     library: [t('这是图库', 'Photo library'), '', t('图库里面的文件不直接动。先从“照片”里把原片导出到一个文件夹，再拖进来。', 'Files inside a library are left alone. Export the originals from Photos to a folder first, then drop that.')],

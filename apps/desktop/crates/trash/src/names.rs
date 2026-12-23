@@ -1,11 +1,13 @@
 //! Names of files on Windows, as numbers of 16 bits. No calls to the system, so that it can be tested everywhere.
 
+#[cfg(any(windows, test))]
 fn small(c: u16) -> u16 {
     u8::try_from(c).map_or(c, |c| c.to_ascii_lowercase().into())
 }
 
 /// Without the `\\?\` in front, which the shell does not take: `\\?\C:\a` is `C:\a`, and `\\?\UNC\server\a` is
 /// `\\server\a`. Anything else stays as it is.
+#[cfg(any(windows, test))]
 pub fn plain(name: &[u16]) -> Vec<u16> {
     let after = |start: &str| {
         let start: Vec<u16> = start.encode_utf16().collect();
@@ -21,23 +23,37 @@ pub fn plain(name: &[u16]) -> Vec<u16> {
 }
 
 /// `X:\…`. Only these can have a recycle bin; network names have none.
+#[cfg(any(windows, test))]
 pub fn on_drive(name: &[u16]) -> bool {
     let mut c = name.iter().map(|c| char::from_u32(u32::from(*c)));
     let mut next = || c.next().flatten();
     next().is_some_and(|c| c.is_ascii_alphabetic()) && next() == Some(':') && next() == Some('\\')
 }
 
+/// Does the name of the file, or of a folder on the way there, end with a dot or a space? Windows drops those from
+/// an ordinary name without a word, and then opens another file, if there is one with the shorter name.
+pub fn ends_badly(name: &[u16]) -> bool {
+    let [dot, space] = [u16::from(b'.'), u16::from(b' ')];
+    name.split(|c| [0, u16::from(b'\\'), u16::from(b'/')].contains(c))
+        // "." and ".." are no names
+        .filter(|part| *part != [dot] && *part != [dot, dot])
+        .any(|part| part.last().is_some_and(|c| *c == dot || *c == space))
+}
+
 /// The shell takes no more than this, with the zero at the end, whatever Windows itself is set to.
+#[cfg(any(windows, test))]
 const MAX_PATH: usize = 260;
 
 /// Longer than the shell can move? About the ordinary name, see [`plain`]. Of names on a drive only, since the
 /// others stay for another reason.
+#[cfg(any(windows, test))]
 pub fn too_long(name: &[u16]) -> bool {
     let name = plain(name);
     on_drive(&name) && name.iter().take_while(|c| **c != 0).count() >= MAX_PATH
 }
 
 /// Exactly `X:\`, perhaps with zeros behind it. A disk that is shown as a folder of another one begins elsewhere.
+#[cfg(any(windows, test))]
 pub fn is_drive(root: &[u16]) -> bool {
     on_drive(root) && root.get(3).is_none_or(|c| *c == 0)
 }
@@ -80,6 +96,38 @@ mod tests {
             "",
         ] {
             assert!(!on_drive(&plain(&w(no))), "{no}");
+        }
+    }
+
+    #[test]
+    fn a_dot_or_a_space_at_the_end() {
+        for yes in [
+            r"C:\旅行\a.heic.",
+            r"C:\旅行\a.heic ",
+            r"C:\旅行.\a.heic",
+            r"C:\旅行 \1\a.heic",
+            r"C:\...\a.heic",
+            r"C:\旅行.\",
+            r"\\?\C:\旅行.\a.heic",
+            r"\\?\UNC\server\share\a.heic. .",
+            "C:/旅行./a.heic",
+            "C:\\a.heic.\0",
+        ] {
+            assert!(ends_badly(&w(yes)), "{yes:?}");
+        }
+        for no in [
+            r"C:\旅行\a.heic",
+            r"C:\",
+            r"C:\ a\.b\a b.c.heic",
+            r"C:\1\..\.\a.heic",
+            r"\\?\C:\a.heic",
+            r"\\server\share\a.heic",
+            // the wide space and full stop of Chinese are letters like any other
+            "C:\\旅行。\\a\u{3000}",
+            "C:\\a.heic\0",
+            "",
+        ] {
+            assert!(!ends_badly(&w(no)), "{no:?}");
         }
     }
 

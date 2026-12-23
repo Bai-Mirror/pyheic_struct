@@ -34,6 +34,8 @@ pub enum Code {
     TooLong,
     /// The new place refuses this file or folder name, or this one folder.
     DestRefused,
+    /// A name that ends with a dot or a space, here or on the way there: Windows would open another file.
+    BadEnding,
     /// A photo library. It has its own rules and is left alone.
     Library,
     /// Anything else. The detail tells.
@@ -41,7 +43,7 @@ pub enum Code {
 }
 
 impl Code {
-    pub const ALL: [Code; 14] = [
+    pub const ALL: [Code; 15] = [
         Code::Half,
         Code::NoClip,
         Code::Broken,
@@ -52,6 +54,7 @@ impl Code {
         Code::Busy,
         Code::TooLong,
         Code::DestRefused,
+        Code::BadEnding,
         Code::Coming,
         Code::Unsupported,
         Code::Library,
@@ -71,6 +74,7 @@ impl Code {
             Code::Changed => "changed",
             Code::TooLong => "too_long",
             Code::DestRefused => "dest_refused",
+            Code::BadEnding => "bad_ending",
             Code::Library => "library",
             Code::Other => "other",
         }
@@ -79,7 +83,12 @@ impl Code {
     pub fn retry(self) -> bool {
         !matches!(
             self,
-            Code::Unsupported | Code::Coming | Code::NoClip | Code::Library
+            Code::Unsupported
+                | Code::Coming
+                | Code::NoClip
+                | Code::Library
+                // with a better name, it is another file for this program
+                | Code::BadEnding
         )
     }
 }
