@@ -5,14 +5,15 @@ mod app;
 mod mac;
 mod menu;
 mod settings;
+mod system;
 
-use app::{App, Change, List, Place, Snapshot, lock};
+use app::{App, Change, Choice, List, Place, Snapshot, lock};
 use settings::Settings;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::channel;
-use stillmoves_batch::{Filter, HintRow, LossRow, Page, Row};
+use stillmoves_batch::{Filter, HintRow, LossRow, Page, Row, SkipRow, StayRow, Where};
 use tauri::{
     AppHandle, DragDropEvent, Emitter, Manager, RunEvent, State, Theme, WebviewUrl,
     WebviewWindowBuilder, WindowEvent,
@@ -108,7 +109,7 @@ fn reset(a: S) {
 
 #[tauri::command(async)]
 fn try_dest(a: S, parent: Option<PathBuf>) -> Place {
-    a.place(parent.as_deref())
+    a.place(parent.as_deref(), Where::Folder)
 }
 #[tauri::command(async)]
 fn pick_dest(a: S, near: Option<PathBuf>) -> Option<Place> {
@@ -120,7 +121,7 @@ fn pick_dest(a: S, near: Option<PathBuf>) -> Option<Place> {
         near,
     };
     let list = dialog(&a.handle, ask)?;
-    Some(a.place(Some(list.first()?)))
+    Some(a.place(Some(list.first()?), Where::Folder))
 }
 #[tauri::command(async)]
 fn set_dest(a: S, parent: Option<PathBuf>) -> bool {
@@ -128,8 +129,13 @@ fn set_dest(a: S, parent: Option<PathBuf>) -> bool {
 }
 
 #[tauri::command(async)]
-fn start(a: S) -> Result<(), String> {
-    a.start()
+fn set_plan(a: S, choice: Choice) {
+    a.set_plan(&choice);
+}
+
+#[tauri::command(async)]
+fn start(a: S, moves: bool) -> Result<(), String> {
+    a.start(moves)
 }
 #[tauri::command]
 fn pause(a: S) {
@@ -158,6 +164,15 @@ fn losses(a: S, filter: Filter, from: usize) -> Option<Page<LossRow>> {
 #[tauri::command(async)]
 fn hints(a: S, filter: Filter, from: usize) -> Option<Page<HintRow>> {
     a.hints(&filter, from)
+}
+
+#[tauri::command(async)]
+fn skips(a: S, filter: Filter, from: usize) -> Option<Page<SkipRow>> {
+    a.skips(&filter, from)
+}
+#[tauri::command(async)]
+fn stays(a: S, filter: Filter, from: usize) -> Option<Page<StayRow>> {
+    a.stays(&filter, from)
 }
 
 fn copy(text: String) -> bool {
@@ -202,6 +217,23 @@ fn reveal(a: S, i: u32) -> bool {
 fn reveal_new(a: S) -> bool {
     a.new_folder().is_some_and(|p| show(&a.handle, p))
 }
+/// The system's own window for it. Nothing in there is looked at.
+#[tauri::command(async)]
+fn open_trash() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        mac::open_trash()
+    }
+    #[cfg(windows)]
+    {
+        let mut c = std::process::Command::new("explorer.exe");
+        c.arg("shell:RecycleBinFolder").spawn().is_ok()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        false
+    }
+}
 /// The only addresses this program can open. The page says which one, never where it leads.
 fn link(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -231,20 +263,18 @@ fn open_link(name: String) -> bool {
 fn import(a: S) {
     a.import();
 }
+#[tauri::command(async)]
+fn keep_files(a: S) {
+    a.keep_files();
+}
 
 #[tauri::command(async)]
 fn set_settings(a: S, change: Change) {
     let (s, lang) = {
         let mut s = lock(&a.settings);
         let was = s.chinese();
-        if let Some(v) = change.ask_dest {
-            s.ask_dest = v;
-        }
         if let Some(v) = change.notify {
             s.notify = v;
-        }
-        if let Some(v) = change.import {
-            s.import = v;
         }
         if let Some(v) = change
             .theme
@@ -347,7 +377,12 @@ fn events(a: &Arc<App>, e: &WindowEvent) {
             let _ = a.handle.emit("drag", None::<[usize; 2]>);
             a.begin(paths.clone());
         }
-        WindowEvent::Focused(f) => a.focused.store(*f, Ordering::SeqCst),
+        WindowEvent::Focused(f) => {
+            a.focused.store(*f, Ordering::SeqCst);
+            if *f {
+                a.back();
+            }
+        }
         WindowEvent::CloseRequested { api, .. } => {
             if let Some(w) = a.handle.get_webview_window("main") {
                 let scale = w.scale_factor().unwrap_or(1.0);
@@ -391,6 +426,7 @@ fn main() {
             try_dest,
             pick_dest,
             set_dest,
+            set_plan,
             start,
             pause,
             stop_here,
@@ -399,11 +435,15 @@ fn main() {
             problems,
             losses,
             hints,
+            skips,
+            stays,
             copy_path,
             copy_paths,
             reveal,
             reveal_new,
             import,
+            keep_files,
+            open_trash,
             open_link,
             set_settings,
             ready

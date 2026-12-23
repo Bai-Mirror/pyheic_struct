@@ -137,7 +137,9 @@ mod mac {
     }
 
     pub fn update(a: &App, stage: &str, t: &Tally) {
-        let trouble = t.failed + t.before > 0;
+        // those of other makers are in the list of what was skipped
+        let coming = t.before_by.get("coming").copied().unwrap_or(0);
+        let trouble = t.failed + t.before > coming;
         let go = stage == "review" && t.total > 0;
         let want = [
             go,

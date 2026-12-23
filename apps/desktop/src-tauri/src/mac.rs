@@ -52,6 +52,16 @@ pub fn reveal(list: &[PathBuf]) -> bool {
     true
 }
 
+/// Finder's window for the trash. This program does not look inside.
+pub fn open_trash() -> bool {
+    std::env::home_dir()
+        .and_then(|h| Some(h.join(".Trash").to_str()?.to_string()))
+        .is_some_and(|p| {
+            let u = NSURL::fileURLWithPath(&NSString::from_str(&p));
+            NSWorkspace::sharedWorkspace().openURL(&u)
+        })
+}
+
 /// In the program the user has chosen for such addresses.
 pub fn browse(address: &str) -> bool {
     NSURL::URLWithString(&NSString::from_str(address))

@@ -1,13 +1,15 @@
 //! Where the program is: from an empty window over looking and converting to the result.
 use crate::settings::Settings;
+use crate::system::{SystemPhotos, SystemTrash, photos};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use stillmoves_batch::{
-    Control, Counts, Filter, Found, HintRow, Job, Live, LossRow, Page, Progress, Row, ScanEnd,
-    Stop, Tally, dest, free_space, scan,
+    Control, Counts, Filter, Found, Handed, HintRow, Job, Live, LossRow, Page, Phase, Photos, Plan,
+    Progress, Row, SUFFIXES, ScanEnd, SkipRow, StayRow, Stop, Tally, Trash, Where, Which, dest,
+    free_space, scan,
 };
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -45,26 +47,26 @@ impl Stage {
     }
 }
 
-/// The three lists the page can show.
+/// The lists the page can show.
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum List {
     Problems,
     Losses,
     Hints,
+    Skips,
+    Stays,
 }
 
-#[derive(Clone, Default, Serialize)]
-pub struct Import {
-    pub running: bool,
-    pub done: u64,
-    pub total: u64,
-    /// Photos did not take these.
-    pub refused: u64,
-    /// Not handed over, because the files are not what was written.
-    pub spoiled: u64,
-    /// `denied`, `notes` (nothing can be written down), or what Photos said.
-    pub error: Option<String>,
+/// Is there a trash where the originals are?
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Bins {
+    #[default]
+    None,
+    /// Not for every folder that was chosen.
+    Some,
+    All,
 }
 
 #[derive(Clone, Serialize)]
@@ -91,7 +93,16 @@ pub struct Snapshot {
     dest: Option<Place>,
     dests: Vec<String>,
     source: String,
-    import: Import,
+    /// What was chosen, for this batch or for the one that is running.
+    plan: Plan,
+    /// Where new files really go: the library is not for what goes to Samsung, and not on Windows.
+    place: Where,
+    /// The choices are those of last time, and not the usual ones.
+    last: bool,
+    bins: Bins,
+    /// `yes`, `no`, `unknown`, or `asking` while the system's question is on the screen.
+    photos: &'static str,
+    import: Handed,
     closing: bool,
     settings: Settings,
     zh: bool,
@@ -108,9 +119,13 @@ pub struct App {
     progress: Mutex<Progress>,
     /// Folder the user picked for this batch; the new folder is made inside.
     parent: Mutex<Option<PathBuf>>,
-    /// The user has said where, or need not.
-    placed: AtomicBool,
-    import: Mutex<Import>,
+    /// For the batch that is being looked at. Starts from the settings, but always with originals staying.
+    plan: Mutex<Plan>,
+    last: AtomicBool,
+    bins: Mutex<Bins>,
+    /// The system is asking the user about Photos.
+    asking: AtomicBool,
+    handed: Mutex<Handed>,
     control: Control,
     /// Counts scans and runs, so that a late thread does not touch what came after it.
     turn: AtomicU64,
@@ -146,8 +161,11 @@ impl App {
             live: Mutex::default(),
             progress: Mutex::default(),
             parent: Mutex::default(),
-            placed: AtomicBool::new(false),
-            import: Mutex::default(),
+            plan: Mutex::default(),
+            last: AtomicBool::new(false),
+            bins: Mutex::default(),
+            asking: AtomicBool::new(false),
+            handed: Mutex::default(),
             control: Control::default(),
             turn: AtomicU64::new(0),
             closing: AtomicBool::new(false),
@@ -193,7 +211,12 @@ impl App {
             dest: None,
             dests: Vec::new(),
             source: String::new(),
-            import: lock(&self.import).clone(),
+            plan: lock(&self.plan).clone(),
+            place: Where::Folder,
+            last: self.last.load(Ordering::SeqCst),
+            bins: *lock(&self.bins),
+            photos: "no",
+            import: lock(&self.handed).clone(),
             closing: self.closing.load(Ordering::SeqCst),
             zh: settings.chinese(),
             settings,
@@ -209,7 +232,11 @@ impl App {
             s.tally = j.tally();
             let (ran, scan) = j.times();
             (s.ran_ms, s.scan_ms) = (ran.as_millis() as u64, scan.as_millis() as u64);
-            s.dests = j.dests().iter().map(|p| show(p)).collect();
+            s.plan = j.plan();
+            s.place = s.plan.place;
+            // the folder on the way to Photos is gone when it is empty
+            let there = |p: &&PathBuf| s.place != Where::Library || p.is_dir();
+            s.dests = j.dests().iter().filter(there).map(|p| show(p)).collect();
             s.source = show(&j.source());
         } else if let Some(f) = &found {
             s.counts = f.counts.clone();
@@ -219,9 +246,16 @@ impl App {
             if s.tally.total <= 8 {
                 s.first = f.first(8);
             }
-            let asked = self.placed.load(Ordering::SeqCst) || !s.settings.ask_dest;
+            s.place = effective(&s.plan, &s.tally);
             let parent = lock(&self.parent).clone();
-            s.dest = asked.then(|| self.place(parent.as_deref()));
+            s.dest = Some(self.place(parent.as_deref(), s.place));
+        }
+        if s.place == Where::Library {
+            s.photos = if self.asking.load(Ordering::SeqCst) {
+                "asking"
+            } else {
+                photos(s.plan.album.is_some())
+            };
         }
         s
     }
@@ -242,8 +276,11 @@ impl App {
         };
         let (status, value) = match s.stage {
             "working" => {
-                let all = s.live.total.max(1);
-                let done = (s.live.done + s.live.failed) * 100 / all;
+                let l = &s.live;
+                let done = match l.phase {
+                    Phase::Convert => (l.done + l.failed) * 100 / l.total.max(1),
+                    _ => l.step * 100 / l.steps.max(1),
+                };
                 (ProgressBarStatus::Normal, Some(done))
             }
             _ => (ProgressBarStatus::None, None),
@@ -272,7 +309,7 @@ impl App {
                 Stage::Stopped(j, _) | Stage::Resume(j) => Some(j.clone()),
                 _ => None,
             };
-            if lock(&self.import).running {
+            if lock(&self.handed).running {
                 return;
             }
             *g = Stage::Scanning(before);
@@ -280,9 +317,16 @@ impl App {
         let turn = self.turn.fetch_add(1, Ordering::SeqCst) + 1;
         self.control.clear();
         *lock(&self.progress) = Progress::default();
-        *lock(&self.import) = Import::default();
+        *lock(&self.handed) = Handed::default();
         *lock(&self.parent) = None;
-        self.placed.store(false, Ordering::SeqCst);
+        *lock(&self.plan) = self.usual();
+        self.last.store(
+            {
+                let (s, d) = (lock(&self.settings), Settings::default());
+                (s.which, s.place) != (d.which, d.place)
+            },
+            Ordering::SeqCst,
+        );
         self.told();
         let me = self.clone();
         std::thread::spawn(move || {
@@ -302,10 +346,13 @@ impl App {
                 _ => None,
             };
             match (end, before) {
-                (ScanEnd::Done(f), before) => {
+                (ScanEnd::Done(mut f), before) => {
                     if let Some(j) = before {
                         j.tidy();
+                        j.settle(&SystemTrash);
                     }
+                    *lock(&me.bins) = bins(&f.roots);
+                    f.choose(lock(&me.plan).which);
                     me.set(Stage::Review(Arc::from(f)));
                 }
                 (ScanEnd::Stopped, Some(j)) => me.set(Stage::Stopped(j, Stop::Paused)),
@@ -333,23 +380,103 @@ impl App {
     pub fn reset(&self) {
         let old = {
             let mut g = lock(&self.stage);
-            if matches!(&*g, Stage::Working(_) | Stage::Scanning(_)) || lock(&self.import).running {
+            if matches!(&*g, Stage::Working(_) | Stage::Scanning(_)) || lock(&self.handed).running {
                 return;
             }
             std::mem::replace(&mut *g, Stage::Empty)
         };
         if let Some(j) = old.job() {
             j.tidy();
+            j.settle(&SystemTrash);
             let _ = j.hold(true);
         }
-        *lock(&self.import) = Import::default();
+        *lock(&self.handed) = Handed::default();
         self.told();
     }
 
-    // ---- where to ----
+    // ---- what, where to, and what about the originals ----
 
-    /// What the new folder would be if made inside `parent`, or in the default place.
-    pub fn place(&self, parent: Option<&Path>) -> Place {
+    /// The choices of last time. Originals stay, whatever happened last time.
+    fn usual(&self) -> Plan {
+        let s = lock(&self.settings).clone();
+        self.speak(Plan {
+            which: s.which,
+            place: s.place,
+            album: s.album.then(String::new),
+            ..Plan::default()
+        })
+    }
+    /// Names that end up on files and in Photos, in the language of now.
+    fn speak(&self, mut p: Plan) -> Plan {
+        let [zh, en] = SUFFIXES;
+        p.suffix = self.say(zh, en);
+        if p.album.is_some() {
+            p.album = Some(self.say("照样", "Still Moves"));
+        }
+        p
+    }
+
+    /// One of the choices was changed.
+    pub fn set_plan(self: &Arc<Self>, c: &Choice) {
+        {
+            let mut g = lock(&self.stage);
+            let Stage::Review(f) = &mut *g else { return };
+            let mut p = lock(&self.plan);
+            if let Some(w) = c.which {
+                p.which = w;
+                Arc::make_mut(f).choose(w);
+            }
+            if let Some(w) = c.place {
+                p.place = w;
+            }
+            if let Some(a) = c.album {
+                p.album = a.then(String::new);
+            }
+            if let Some(t) = c.trash {
+                p.trash = t && *lock(&self.bins) != Bins::None;
+            }
+            *p = self.speak(p.clone());
+            let mut s = lock(&self.settings);
+            (s.which, s.place, s.album) = (p.which, p.place, p.album.is_some());
+            s.save(&self.dir);
+        }
+        self.last.store(false, Ordering::SeqCst);
+        // right when Photos is chosen, not in the middle of the work
+        if c.place == Some(Where::Library) || c.album.is_some() {
+            self.ask_photos();
+        }
+        self.told();
+    }
+
+    /// Lets the system ask the user, if it has not done so yet.
+    fn ask_photos(self: &Arc<Self>) {
+        let p = lock(&self.plan).clone();
+        let album = p.album.is_some();
+        if cfg!(not(target_os = "macos")) || p.place != Where::Library || photos(album) != "unknown"
+        {
+            return;
+        }
+        if self.asking.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let me = self.clone();
+        std::thread::spawn(move || {
+            SystemPhotos.allowed(album);
+            me.asking.store(false, Ordering::SeqCst);
+            me.told();
+        });
+    }
+    /// The user may have been in the system's settings meanwhile.
+    pub fn back(&self) {
+        let photos = matches!(&*lock(&self.stage), Stage::Review(_))
+            && lock(&self.plan).place == Where::Library;
+        if photos {
+            self.told();
+        }
+    }
+
+    /// Where new files would go: into a folder inside `parent` or in the default place, or beside the originals.
+    pub fn place(&self, parent: Option<&Path>, to: Where) -> Place {
         let (source, base, roots, need) = match &*lock(&self.stage) {
             Stage::Review(f) => (
                 f.source(),
@@ -367,6 +494,18 @@ impl App {
                 None => (PathBuf::new(), None, vec![], 0),
             },
         };
+        if to == Where::Beside {
+            // Windows would have to be tried out, and nothing is tried out among originals: there, a folder that
+            // refuses shows itself photo by photo
+            let ok = cfg!(windows) || roots.iter().all(|r| writable(folder_of(r)));
+            return Place {
+                path: String::new(),
+                parent: None,
+                need,
+                free: free_space(&source),
+                problem: (!ok).then_some("denied"),
+            };
+        }
         let pictures = self.handle.path().picture_dir().ok();
         let (path, problem) = match parent {
             Some(p) => {
@@ -394,7 +533,7 @@ impl App {
     }
 
     pub fn set_dest(&self, parent: Option<PathBuf>) -> bool {
-        let p = self.place(parent.as_deref());
+        let p = self.place(parent.as_deref(), Where::Folder);
         if p.problem.is_some() {
             return false;
         }
@@ -403,30 +542,49 @@ impl App {
             return false;
         }
         *lock(&self.parent) = parent;
-        self.placed.store(true, Ordering::SeqCst);
         self.told();
         true
     }
 
     // ---- converting ----
 
-    pub fn start(self: &Arc<Self>) -> Result<(), String> {
-        let place = {
-            let parent = lock(&self.parent).clone();
-            self.place(parent.as_deref())
+    /// Begin, or go on. `moves`: the user has seen how many originals would go to the trash, and agreed.
+    /// Refuses with `confirm`, `photos` or `place` if something has to be cleared up first.
+    pub fn start(self: &Arc<Self>, moves: bool) -> Result<(), String> {
+        let review = match &*lock(&self.stage) {
+            Stage::Review(f) => Some(f.tally()),
+            _ => None,
         };
+        let mut plan = lock(&self.plan).clone();
+        let mut place = None;
+        if let Some(t) = &review {
+            if plan.trash && !moves {
+                return Err("confirm".into());
+            }
+            plan.place = effective(&plan, t);
+            // the system asks only if it never has
+            if plan.place == Where::Library && !SystemPhotos.allowed(plan.album.is_some()) {
+                self.told();
+                return Err("photos".into());
+            }
+            let parent = lock(&self.parent).clone();
+            place = Some(self.place(parent.as_deref(), plan.place));
+        }
         let mut g = lock(&self.stage);
         let job = match &*g {
             Stage::Review(f) => {
-                if place.problem.is_some() || f.tally().total == 0 {
+                let place = place.filter(|p| p.problem.is_none() && f.tally().total > 0);
+                let Some(place) = place else {
                     return Err("place".into());
-                }
-                let source = f.source();
-                let new = Job::create(&self.dir, (**f).clone(), &source, Path::new(&place.path));
+                };
+                let (source, to) = (f.source(), Path::new(&place.path));
+                let new = Job::begin_with(&self.dir, (**f).clone(), &source, to, plan);
                 Arc::new(new.map_err(|e| e.to_string())?)
             }
             Stage::Stopped(j, _) | Stage::Resume(j) => {
-                if j.tally().pending == 0 {
+                let t = j.tally();
+                // stopped after everything was converted: there may be only originals or Photos left to do
+                if t.pending == 0 && t.to_move == 0 && t.not_in_photos == 0 {
                     j.take().map_err(|e| e.to_string())?;
                 }
                 j.clone()
@@ -453,13 +611,16 @@ impl App {
         let me = self.clone();
         std::thread::spawn(move || {
             let mut last = Instant::now();
-            let stop = job.run(&me.control, &mut |l| {
+            let mut told = |l: &Live, h: &Handed| {
                 *lock(&me.live) = l.clone();
+                *lock(&me.handed) = h.clone();
                 if last.elapsed() > Duration::from_millis(250) {
                     last = Instant::now();
                     me.told();
                 }
-            });
+            };
+            let stop = job.work(&me.control, &SystemPhotos, &SystemTrash, &mut told);
+            lock(&me.handed).running = false;
             let end = match stop {
                 Stop::Finished => Stage::Finished(job.clone()),
                 s => Stage::Stopped(job.clone(), s),
@@ -470,10 +631,6 @@ impl App {
             }
             if stop != Stop::Paused {
                 me.call_user(stop, &job);
-            }
-            let auto = lock(&me.settings).import;
-            if stop == Stop::Finished && auto && cfg!(target_os = "macos") {
-                me.import();
             }
         });
     }
@@ -492,7 +649,10 @@ impl App {
             _ => return,
         };
         job.tidy();
+        job.settle(&SystemTrash);
         let _ = job.hold(true);
+        // what Photos has already need not lie around twice
+        let _ = job.clear_out();
         *g = Stage::Finished(job);
         drop(g);
         self.told();
@@ -502,9 +662,13 @@ impl App {
     pub fn rest(self: &Arc<Self>) {
         let mut g = lock(&self.stage);
         let job = match &*g {
-            Stage::Finished(j) if j.tally().left > 0 && !lock(&self.import).running => j.clone(),
+            Stage::Finished(j) if !lock(&self.handed).running => j.clone(),
             _ => return,
         };
+        let t = job.tally();
+        if t.left == 0 && !t.stay_by.contains_key("stopped") {
+            return;
+        }
         if job.take().is_err() {
             return;
         }
@@ -522,7 +686,7 @@ impl App {
                 Stage::Stopped(j, s) => (j.clone(), Stage::Stopped(j.clone(), *s)),
                 _ => return None,
             };
-            if lock(&self.import).running {
+            if lock(&self.handed).running {
                 return None;
             }
             // nothing else may happen to the batch meanwhile
@@ -553,28 +717,40 @@ impl App {
             return;
         }
         let t = job.tally();
+        let kept = t.stayed + t.failed;
+        let bin = if cfg!(windows) {
+            self.say("回收站", "Recycle Bin")
+        } else {
+            self.say("废纸篓", "Trash")
+        };
+        // says what became of the originals, not what usually becomes of them
+        let originals = match (job.plan().trash, t.failed) {
+            (true, _) => self.say(
+                &format!("原片移到{bin} {} 张，留下 {kept} 张。", t.moved),
+                &format!("{} originals moved to the {bin}, {kept} kept.", t.moved),
+            ),
+            (false, 0) => self.say("原片没动。", "The originals are untouched."),
+            (false, _) => self.say("原片都还在。", "The originals are all there."),
+        };
         let (title, body) = match (stop, t.failed) {
             (Stop::Finished, 0) => (
                 self.say("都转好了", "All done"),
                 self.say(
-                    &format!("{} 张都转好了，原片没动。", t.done),
-                    &format!("{} converted. The originals are untouched.", t.done),
+                    &format!("{} 张都转好了。{originals}", t.done),
+                    &format!("{} converted. {originals}", t.done),
                 ),
             ),
             (Stop::Finished, n) => (
                 self.say("转完了", "Finished"),
                 self.say(
-                    &format!("转好 {} 张，{n} 张没转成。原片都还在。", t.done),
-                    &format!(
-                        "{} converted, {n} not. The originals are all there.",
-                        t.done
-                    ),
+                    &format!("转好 {} 张，{n} 张没转成。{originals}", t.done),
+                    &format!("{} converted, {n} not. {originals}", t.done),
                 ),
             ),
             _ => (
                 self.say("先停下了", "Stopped for now"),
                 self.say(
-                    "转好的都在，原片没动。打开照样看看怎么接着转。",
+                    "转好的都在。打开照样看看怎么接着转。",
                     "Everything converted so far is safe. Open Still Moves to go on.",
                 ),
             ),
@@ -612,6 +788,16 @@ impl App {
             s => Some(s.job()?.hints(f, from, PAGE)),
         }
     }
+    pub fn skips(&self, f: &Filter, from: usize) -> Option<Page<SkipRow>> {
+        let g = lock(&self.stage);
+        match &*g {
+            Stage::Review(x) => Some(x.skips(f, from, PAGE)),
+            s => Some(s.job()?.skips(f, from, PAGE)),
+        }
+    }
+    pub fn stays(&self, f: &Filter, from: usize) -> Option<Page<StayRow>> {
+        Some(lock(&self.stage).job()?.stays(f, from, PAGE))
+    }
     pub fn path_of(&self, i: u32) -> Option<PathBuf> {
         let g = lock(&self.stage);
         match &*g {
@@ -630,6 +816,9 @@ impl App {
             (Stage::Review(x), _, List::Problems) => ids(x.problems(f, 0, all), |r| r.i),
             (Stage::Review(x), _, List::Losses) => ids(x.losses(f, 0, all), |r| r.i),
             (Stage::Review(x), _, List::Hints) => ids(x.hints(f, 0, all), |r| r.i),
+            (Stage::Review(x), _, List::Skips) => ids(x.skips(f, 0, all), |r| r.i),
+            (_, Some(j), List::Skips) => ids(j.skips(f, 0, all), |r| r.i),
+            (_, Some(j), List::Stays) => ids(j.stays(f, 0, all), |r| r.i),
             (_, Some(j), List::Problems) => ids(j.problems(f, 0, all), |r| r.i),
             (_, Some(j), List::Losses) => ids(j.losses(f, 0, all), |r| r.i),
             (_, Some(j), List::Hints) => ids(j.hints(f, 0, all), |r| r.i),
@@ -646,90 +835,71 @@ impl App {
         let g = lock(&self.stage);
         let j = g.job()?;
         let there = |p: &PathBuf| p.is_dir();
-        j.dests().into_iter().rev().find(there)
+        // beside originals there is no folder to show, but a file in it
+        j.dests().into_iter().rev().find(there).or(j.a_result())
     }
 
     // ---- Photos ----
 
-    #[cfg(not(target_os = "macos"))]
-    pub fn import(self: &Arc<Self>) {}
-
-    /// Photo and movie of every new Live Photo, added as one. Remembers what is in, so doing it twice adds nothing.
-    #[cfg(target_os = "macos")]
+    /// What was not handed to Photos yet, once more. After a batch that went into a folder, this only adds to
+    /// Photos and changes nothing else. After one that was meant for Photos, it finishes that: clears out what
+    /// Photos took, and moves originals if they were to be moved.
     pub fn import(self: &Arc<Self>) {
-        let job = match &*lock(&self.stage) {
-            Stage::Finished(j) => j.clone(),
-            _ => return,
-        };
-        let list = job.to_import();
-        let mut state = lock(&self.import);
-        if state.running || list.is_empty() {
+        if cfg!(not(target_os = "macos")) {
             return;
         }
-        *state = Import {
-            running: true,
-            total: list.len() as u64,
-            ..Import::default()
+        let mut g = lock(&self.stage);
+        let job = match &*g {
+            Stage::Finished(j) if !lock(&self.handed).running => j.clone(),
+            _ => return,
         };
-        drop(state);
+        if job.to_import().is_empty() {
+            return;
+        }
+        if job.plan().place == Where::Library {
+            *g = Stage::Working(job.clone());
+            drop(g);
+            self.work(job);
+            return;
+        }
+        lock(&self.handed).running = true;
+        drop(g);
         self.control.clear();
         self.told();
         let me = self.clone();
         std::thread::spawn(move || {
-            let mut error = None;
-            if !stillmoves_photos::allowed() {
-                error = Some("denied".to_string());
-            } else {
-                // One at a time, each written down before and after: a crash leaves at most one in doubt, and
-                // one that Photos refuses does not hold up the others.
-                let mut in_a_row = 0;
-                let mut last = Instant::now();
-                for x in &list {
-                    if me.control.stopped() {
-                        break;
-                    }
-                    if !x.intact() {
-                        let mut g = lock(&me.import);
-                        g.done += 1;
-                        g.spoiled += 1;
-                        continue;
-                    }
-                    if job.importing(x).is_err() {
-                        error = Some("notes".to_string());
-                        break;
-                    }
-                    let r = stillmoves_photos::add(&[(&x.photo, &x.movie)]);
-                    let noted = job.import_ended(x, r.is_ok());
-                    {
-                        let mut g = lock(&me.import);
-                        g.done += 1;
-                        g.refused += u64::from(r.is_err());
-                    }
-                    in_a_row = if r.is_ok() { 0 } else { in_a_row + 1 };
-                    if let Err(e) = r {
-                        error = Some(e);
-                    }
-                    if noted.is_err() {
-                        error = Some("notes".to_string());
-                    }
-                    // Photos is not taking anything at all
-                    if in_a_row >= 5 || noted.is_err() {
-                        break;
-                    }
-                    if last.elapsed() > Duration::from_millis(200) {
-                        last = Instant::now();
-                        me.told();
-                    }
+            let mut last = Instant::now();
+            let end = job.hand_over(&me.control, &SystemPhotos, &mut |h| {
+                *lock(&me.handed) = Handed {
+                    running: true,
+                    ..h.clone()
+                };
+                if last.elapsed() > Duration::from_millis(200) {
+                    last = Instant::now();
+                    me.told();
                 }
-            }
-            {
-                let mut g = lock(&me.import);
-                g.running = false;
-                g.error = error;
-            }
+            });
+            *lock(&me.handed) = end;
             me.told();
             me.leave_if_closing();
         });
+    }
+
+    /// Photos is out of the question after all: what was made for it stays in the new folder.
+    pub fn keep_files(self: &Arc<Self>) {
+        let mut g = lock(&self.stage);
+        let job = match &*g {
+            Stage::Stopped(j, _) => j.clone(),
+            Stage::Finished(j) if !lock(&self.handed).running => j.clone(),
+            _ => return,
+        };
+        if job.plan().place != Where::Library || job.keep_in_folder().is_err() {
+            return;
+        }
+        *lock(&self.handed) = Handed::default();
+        *g = Stage::Working(job.clone());
+        drop(g);
+        self.work(job);
     }
 
     // ---- the end ----
@@ -737,7 +907,7 @@ impl App {
     /// Stop first if something is going on. True if the program may end right away.
     pub fn leave(&self) -> bool {
         let busy = matches!(&*lock(&self.stage), Stage::Working(_) | Stage::Scanning(_))
-            || lock(&self.import).running;
+            || lock(&self.handed).running;
         if busy {
             self.closing.store(true, Ordering::SeqCst);
             self.control.stop();
@@ -756,6 +926,31 @@ impl App {
 
 const PAGE: usize = 200;
 
+/// Photos takes only Live Photos, and only the Mac has it. Then a new folder it is; the choice itself is kept.
+fn effective(p: &Plan, t: &Tally) -> Where {
+    match p.place {
+        Where::Library if cfg!(not(target_os = "macos")) || t.to_iphone == 0 => Where::Folder,
+        w => w,
+    }
+}
+
+fn folder_of(p: &Path) -> &Path {
+    if p.is_dir() {
+        p
+    } else {
+        p.parent().unwrap_or(p)
+    }
+}
+
+fn bins(roots: &[PathBuf]) -> Bins {
+    let n = roots.iter().filter(|r| SystemTrash.has(r)).count();
+    match n {
+        0 => Bins::None,
+        n if n == roots.len() => Bins::All,
+        _ => Bins::Some,
+    }
+}
+
 /// Asking is enough on the Mac. On Windows only trying tells, with an empty folder that is gone at once.
 fn writable(p: &Path) -> bool {
     #[cfg(unix)]
@@ -770,10 +965,16 @@ fn writable(p: &Path) -> bool {
 }
 
 #[derive(Deserialize)]
+pub struct Choice {
+    pub which: Option<Which>,
+    pub place: Option<Where>,
+    pub album: Option<bool>,
+    pub trash: Option<bool>,
+}
+
+#[derive(Deserialize)]
 pub struct Change {
-    pub ask_dest: Option<bool>,
     pub notify: Option<bool>,
-    pub import: Option<bool>,
     pub theme: Option<String>,
     pub lang: Option<String>,
 }

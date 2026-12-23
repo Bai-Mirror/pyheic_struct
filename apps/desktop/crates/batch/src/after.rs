@@ -225,6 +225,23 @@ impl Job {
         trash: &dyn Trash,
         told: &mut dyn FnMut(u64, u64, &Path),
     ) -> Option<Stop> {
+        self.moves(control, trash, &|_| true, told)
+    }
+
+    /// The user is done with this batch. If the program was killed between photo and movie, that one is still
+    /// brought to an end; nothing else is touched.
+    pub fn settle(&self, trash: &dyn Trash) {
+        let begun = |e: &Entry| e.fate == Fate::Moving;
+        self.moves(&Control::default(), trash, &begun, &mut |_, _, _| {});
+    }
+
+    fn moves(
+        &self,
+        control: &Control,
+        trash: &dyn Trash,
+        want: &dyn Fn(&Entry) -> bool,
+        told: &mut dyn FnMut(u64, u64, &Path),
+    ) -> Option<Stop> {
         let (list, uses) = {
             let g = lock(&self.inner);
             let books = lock(&self.imported);
@@ -234,7 +251,7 @@ impl Job {
                     *uses.entry(g.path(s)).or_default() += 1;
                 }
             }
-            let due = |e: &Entry| g.stays(e, &books) == Some("waiting");
+            let due = |e: &Entry| want(e) && g.stays(e, &books) == Some("waiting");
             let list = g.entries.iter().enumerate().filter(|(_, e)| due(e));
             (list.map(|(i, _)| i as u32).collect::<Vec<_>>(), uses)
         };

@@ -10,8 +10,8 @@ publish.workspace = true
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSError", "NSString", "NSURL"] }
-objc2-photos = { version = "0.3", default-features = false, features = ["std", "PHPhotoLibrary", "PHAssetCreationRequest", "PHAssetChangeRequest", "PHAssetResource", "PHChangeRequest", "PhotosTypes", "block2", "dispatch2"] }
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSBundle", "NSEnumerator", "NSError", "NSObject", "NSString", "NSURL"] }
+objc2-photos = { version = "0.3", default-features = false, features = ["std", "PHPhotoLibrary", "PHAssetCreationRequest", "PHAssetChangeRequest", "PHAssetCollectionChangeRequest", "PHCollection", "PHFetchOptions", "PHFetchResult", "PHObject", "PHAssetResource", "PHChangeRequest", "PhotosTypes", "block2", "dispatch2"] }
 
 [lints]
 workspace = true

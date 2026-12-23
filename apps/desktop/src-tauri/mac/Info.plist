@@ -14,5 +14,7 @@
 	<true/>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Adds the converted Live Photos to Photos. Only adds, never looks at or removes anything.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>You chose to use a “Still Moves” album. The system only lets apps with full access make or find an album. Still Moves only adds; it never changes or removes anything. You can go without the album instead.</string>
 </dict>
 </plist>

@@ -16,6 +16,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 stillmoves-batch.workspace = true
+stillmoves-trash = { path = "../crates/trash" }
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2", default-features = false, features = ["wry", "compression", "common-controls-v6", "dynamic-acl"] }

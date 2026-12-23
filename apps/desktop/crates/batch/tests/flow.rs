@@ -663,6 +663,28 @@ fn killed_while_moving() {
         (1, vec!["b.HEIC".to_string()])
     );
 
+    // the user does not go on with it, but the pair is not left torn apart
+    let p = Place::new("kill1b");
+    live(&p, "b", 2);
+    p.put("c.heic", &samsung(3));
+    let j = p.job(trash());
+    let mut bin = Bin::new(&p);
+    bin.after = Some(p.freeze());
+    (bin.refuses, bin.tells) = ("b.HEIC", false);
+    bin.before = Some(Box::new(|f| assert_ne!(name(f), "c.heic")));
+    let c = Control::default();
+    // only the first photo, as if killed right there
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        j.work(&c, &Shelf::default(), &bin, &mut |_, _| {})
+    }));
+    drop(j);
+    let j = p.thawed();
+    let bin = Bin::new(&p);
+    j.hold(true).unwrap();
+    j.settle(&bin);
+    assert_eq!(bin.names(), ["b.HEIC"]);
+    assert_eq!(p.originals(), ["c.heic"]);
+
     // after both, before that was written down: it counts, and nothing is moved again
     let p = Place::new("kill2");
     live(&p, "b", 2);

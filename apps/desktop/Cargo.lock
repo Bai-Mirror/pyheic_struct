@@ -3025,6 +3025,7 @@ dependencies = [
  "serde_json",
  "stillmoves-batch",
  "stillmoves-photos",
+ "stillmoves-trash",
  "sys-locale",
  "tauri",
  "tauri-build",

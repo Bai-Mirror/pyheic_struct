@@ -892,6 +892,15 @@ impl Job {
         let e = g.entries.get(i as usize)?;
         Some(g.path(&e.file))
     }
+    /// One of the new files, to show where they are when there is no folder of their own.
+    pub fn a_result(&self) -> Option<PathBuf> {
+        let g = lock(&self.inner);
+        let one = |e: &Entry| {
+            let folder = g.dests.get(e.dest as usize)?.join(&e.made);
+            e.results(&folder, &e.stem).pop()
+        };
+        g.done().filter(|e| !e.cleared).find_map(one)
+    }
     /// Live Photos that Photos has not got yet, each content once.
     pub fn to_import(&self) -> Vec<Import> {
         let g = lock(&self.inner);
