@@ -10,14 +10,21 @@ use crate::rules::{EACH, Rules};
 use std::time::{Duration, Instant};
 
 const GIB: u64 = 1 << 30;
-/// Others may put something in there meanwhile, so Windows is asked again after so long or so many files.
+/// Others may put something in there meanwhile, so Windows is asked again after so long or so many files. This
+/// begins with the answer and not with the question: with a very full bin the question alone takes seconds, and
+/// what it says would be too old before it could be used once.
 const LONG: Duration = Duration::from_secs(2);
 const MANY: u32 = 100;
+/// Windows may have counted at any moment since it was asked. So what is believed is never older than this and
+/// [`LONG`] together, twelve seconds, and in these others would have to put in more than what is kept free, 1 GiB
+/// or a tenth of the bin. An answer that took longer is good for the one question only.
+const SLOW: Duration = Duration::from_secs(10);
 
 struct Known {
     /// What was in there, and what has gone there since.
     used: u64,
     files: u32,
+    /// When the answer came.
     when: Instant,
 }
 
@@ -26,29 +33,32 @@ struct Known {
 pub struct Count(Option<Known>);
 
 impl Count {
-    /// Would these files fit? `most` as in [`Rules::room`]; `ask` asks Windows how much is in there, and has
-    /// nothing to say if there is no bin.
+    /// Would these files fit? `most` as in [`Rules::room`]; `clock` says what time it is; `ask` asks Windows how
+    /// much is in there, and has nothing to say if there is no bin.
     pub fn room(
         &mut self,
         rules: &Rules,
         most: u64,
         files: &[u64],
-        now: Instant,
+        clock: impl Fn() -> Instant,
         ask: impl FnOnce() -> Option<u64>,
     ) -> Room {
-        if let Some(used) = self.plenty(rules.cap().min(most), files, now) {
+        let began = clock();
+        if let Some(used) = self.plenty(rules.cap().min(most), files, began) {
             return rules.room(used, files, most);
         }
-        self.0 = ask().map(|used| Known {
+        self.0 = None;
+        let Some(used) = ask() else {
+            return Room::None;
+        };
+        let when = clock();
+        let took = when.checked_duration_since(began);
+        self.0 = took.filter(|t| *t <= SLOW).map(|_| Known {
             used,
             files: 0,
-            // from before the question, which may take a while
-            when: now,
+            when,
         });
-        match &self.0 {
-            Some(k) => rules.room(k.used, files, most),
-            None => Room::None,
-        }
+        rules.room(used, files, most)
     }
 
     /// What must be in there by now, if that is certain enough and leaves plenty of room.
@@ -93,6 +103,10 @@ mod tests {
         used: u64,
         asked: u32,
         now: Instant,
+        /// How long Windows takes to answer. It has counted at the very beginning.
+        slow: Duration,
+        /// How many bytes others put in there every millisecond.
+        others: u64,
     }
     impl Real {
         fn new(used: u64) -> Self {
@@ -101,6 +115,8 @@ mod tests {
                 used,
                 asked: 0,
                 now: Instant::now(),
+                slow: Duration::ZERO,
+                others: 0,
             }
         }
         fn room(&mut self, r: &Rules, files: &[u64]) -> Room {
@@ -108,10 +124,25 @@ mod tests {
         }
         fn room_below(&mut self, r: &Rules, most: u64, files: &[u64]) -> Room {
             let (used, asked) = (self.used, &mut self.asked);
-            self.count.room(r, most, files, self.now, || {
-                *asked += 1;
-                Some(used)
-            })
+            let (now, slow) = (std::cell::Cell::new(self.now), self.slow);
+            let room = self.count.room(
+                r,
+                most,
+                files,
+                || now.get(),
+                || {
+                    *asked += 1;
+                    now.set(now.get() + slow);
+                    Some(used)
+                },
+            );
+            self.passes(now.get() - self.now);
+            room
+        }
+        /// Time goes by, and others are not idle.
+        fn passes(&mut self, t: Duration) {
+            self.now += t;
+            self.used += self.others * t.as_millis() as u64;
         }
         fn moved(&mut self, size: u64) {
             self.used += size;
@@ -190,7 +221,7 @@ mod tests {
         b.moved(MIB);
         assert_eq!((b.room(&r, &[MIB]), b.asked), (Room::Yes, 5));
         // the disk has gone, and it is not taken for one that was there
-        let none = b.count.room(&r, u64::MAX, &[MIB], b.now + LONG, || None);
+        let none = b.count.room(&r, u64::MAX, &[MIB], || b.now + LONG, || None);
         assert_eq!(none, Room::None);
         assert_eq!((b.room(&r, &[MIB]), b.asked), (Room::Yes, 6));
     }
@@ -214,6 +245,76 @@ mod tests {
                 assert!(b.used <= cap, "{} of {cap} after {moved}", b.used);
             }
             assert!(b.asked > 2 && b.used > cap - free, "{} {}", b.asked, b.used);
+        }
+    }
+
+    /// A photo and its movie forty times, a tenth of a second each. Windows is asked when an answer is two seconds
+    /// old, however long it took to come; but if that was too long, it is asked about everything again.
+    #[test]
+    fn slow_answers_help_as_long_as_they_are_not_too_old() {
+        // each time about both together, and then about each of them
+        for (ms, asked) in [
+            (0, 2),
+            (100, 2),
+            (1900, 2),
+            (3000, 2),
+            (9000, 2),
+            (10_000, 2),
+        ]
+        .into_iter()
+        .chain([(10_001, 120), (11_000, 120)])
+        {
+            let (r, mut b) = (rules(50 * GIB), Real::new(5 * GIB));
+            b.slow = Duration::from_millis(ms);
+            for _ in 0..40 {
+                assert_eq!(b.room(&r, &[4 * MIB, 2 * MIB]), Room::Yes);
+                for size in [4 * MIB, 2 * MIB] {
+                    assert_eq!(b.room(&r, &[size]), Room::Yes);
+                    b.passes(Duration::from_millis(50));
+                    b.moved(size);
+                }
+            }
+            assert_eq!(b.asked, asked, "{ms} ms");
+        }
+        // a clock that goes backwards while Windows is asked
+        let (r, mut b) = (rules(50 * GIB), Real::new(0));
+        let ticks = std::cell::Cell::new(b.now + LONG);
+        let clock = || ticks.replace(b.now);
+        assert_eq!(
+            b.count.room(&r, u64::MAX, &[MIB], clock, || Some(0)),
+            Room::Yes
+        );
+        assert_eq!((b.room(&r, &[MIB]), b.asked), (Room::Yes, 1));
+    }
+
+    /// Others fill the bin while Windows is asked and while its answer is used, as fast as they can without needing
+    /// more than what is kept free. Wherever this program does not ask, there really is room.
+    #[test]
+    fn others_may_use_it_while_windows_is_asked() {
+        for cap in [4 * GIB, 50 * GIB] {
+            for ms in [100, 1900, 3000, 9000, 10_000] {
+                let mut trusted = 0;
+                // it matters how full the bin is when an answer comes
+                for part in 0..200 {
+                    let (r, mut b) = (rules(cap), Real::new(cap / 200 * part));
+                    b.slow = Duration::from_millis(ms);
+                    let free = (cap / 10).max(GIB);
+                    b.others = free / (ms + LONG.as_millis() as u64);
+                    loop {
+                        let asked = b.asked;
+                        if b.room(&r, &[8 * MIB]) != Room::Yes {
+                            break;
+                        }
+                        if b.asked == asked {
+                            trusted += 1;
+                            assert!(b.used + 8 * MIB <= cap, "{} of {cap}, {ms} ms", b.used);
+                        }
+                        b.moved(8 * MIB);
+                        b.passes(Duration::from_millis(50));
+                    }
+                }
+                assert!(trusted > 1000, "{trusted} {cap} {ms}");
+            }
         }
     }
 

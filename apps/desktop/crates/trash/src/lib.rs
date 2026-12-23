@@ -417,7 +417,7 @@ mod system {
         };
         look(&root, |rules, bin| {
             let ask = || used(&root);
-            bin.count.room(rules, bin.most, &sizes, Instant::now(), ask)
+            bin.count.room(rules, bin.most, &sizes, Instant::now, ask)
         })
         .unwrap_or(Room::Off)
     }
