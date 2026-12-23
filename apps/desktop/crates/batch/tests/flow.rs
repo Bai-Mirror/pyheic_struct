@@ -1406,7 +1406,9 @@ fn network_names_are_shown_as_people_write_them() {
     let Ok(root) = fs::canonicalize(format!(r"\\localhost\{local}")) else {
         return println!("this account cannot reach its own disk through the network");
     };
-    assert!(root.starts_with(r"\\?\UNC\localhost\"), "{root:?}");
+    // as text: a path only starts with whole parts, and here the share belongs to the first one
+    let text = root.to_string_lossy();
+    assert!(text.starts_with(r"\\?\UNC\localhost\"), "{text}");
     let f = look(&[root]);
     let source = f.source();
     let j = Job::begin_with(&p.state(), f, &source, &p.out(), trash()).unwrap();
