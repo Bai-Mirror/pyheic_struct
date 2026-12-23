@@ -1,4 +1,4 @@
-Still Moves 1.0.1 (MIT)
+Still Moves 1.1.0 (MIT)
 
 MIT License
 

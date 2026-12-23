@@ -60,6 +60,9 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Tests of the batch engine
         run: cargo test --locked -p stillmoves-batch
+      - name: Tests of the program itself, such as old settings
+        if: runner.os == 'macOS'
+        run: cargo test --locked -p stillmoves-desktop -p stillmoves-trash
       - name: Full, unplugged and foreign disks
         if: runner.os == 'macOS'
         run: cargo test --locked -p stillmoves-batch --test disks -- --ignored --test-threads 1
