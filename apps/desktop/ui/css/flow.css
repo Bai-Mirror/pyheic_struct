@@ -1,0 +1,64 @@
+/* 三件事选在一屏、移走原片前对数、结果的账。类名前缀 f2-，只用 tokens.css 的变量；部件沿用 base.css（rn-）和 app.css（zy-）。
+   日夜两面几何相同：这里没有按 [data-theme] 分开写的尺寸。 */
+
+/* ---------- “看一遍”：左边三件事，右边这次转什么、不转什么 ---------- */
+.f2-review > .zy-hero { gap: var(--space-3); }
+.f2-review > .zy-detail > .rn-heading:not(:first-child) { margin-top: var(--space-3); }
+@container zy-main (min-width: 1024px) {
+  .zy-stage--split.f2-review { grid-template-columns: minmax(0, 6fr) minmax(0, 5fr); gap: var(--space-6); padding-top: var(--space-6); padding-bottom: var(--space-6); }
+  .zy-stage--split.f2-review > .zy-hero { top: var(--space-6); }
+  /* 左栏比窗口高的时候不钉住，跟着一起滚 */
+  .zy-stage--split.f2-loose > .zy-hero { position: static; }
+}
+
+.f2-plan { border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-raised); container: f2-plan / inline-size; }
+.f2-ask { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 6px var(--space-3); align-items: center; padding: var(--space-3) var(--space-4); }
+.f2-ask + .f2-ask { border-top: 1px solid var(--line); }
+.f2-ask__q { color: var(--ink); }
+.f2-ask__a { grid-column: 2; display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+@container f2-plan (max-width: 459px) {
+  .f2-ask { grid-template-columns: minmax(0, 1fr); }
+  .f2-ask__a { grid-column: 1; }
+}
+.f2-seg { justify-self: start; flex-wrap: wrap; border-radius: 26px; }
+.f2-seg .rn-seg__item { padding: 0 var(--space-3); }
+.f2-seg .rn-seg__item[aria-disabled="true"] { text-decoration: line-through; cursor: not-allowed; }
+.f2-seg .rn-seg__item:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+.f2-say { margin: 0; color: var(--ink); font: 400 13px/20px var(--font-sans); }
+.f2-say--warn { color: var(--warning); }
+.f2-say strong { font-weight: 700; }
+.f2-where { display: flex; align-items: flex-start; gap: var(--space-2); margin: 0; color: var(--ink); font: 400 13px/20px var(--font-sans); }
+.f2-where > .rn-icon { flex: none; width: 16px; height: 16px; margin-top: 2px; color: var(--ink-muted); }
+.f2-where > span { min-width: 0; }
+.f2-mono { font: 500 13px/20px var(--font-mono); overflow-wrap: anywhere; }
+.f2-album { min-height: var(--touch-target); font-size: 14px; }
+.f2-album .rn-check__text { padding: var(--space-2) 0; line-height: 28px; }
+
+.f2-go { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.f2-go > .rn-caption { flex: 1 1 180px; }
+/* 开始的按钮贴在窗口底下：三件事的说明再长、窗口再矮，也够得着 */
+.f2-review .f2-go { position: sticky; z-index: 2; bottom: 0; padding: var(--space-3) 0; background: var(--surface); }
+.f2-loose .f2-go { border-top: 1px solid var(--line); }
+@container zy-main (max-width: 1023px) {
+  .f2-review .f2-go { margin: 0 calc(var(--space-4) * -1); padding: var(--space-3) var(--space-4); border-top: 1px solid var(--line); }
+}
+@container zy-main (min-width: 600px) and (max-width: 1023px) {
+  .f2-review .f2-go { margin: 0 calc(var(--space-5) * -1); padding: var(--space-3) var(--space-5); }
+}
+
+/* ---------- 开始前对一次数 ---------- */
+.f2-sum { margin: 0; }
+.f2-sum .rn-row { min-height: 52px; padding-top: var(--space-2); padding-bottom: var(--space-2); }
+.f2-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-3); }
+[data-os="win"] .f2-dialog-actions { justify-content: flex-start; }
+
+/* ---------- 结果 ---------- */
+.f2-lede { margin: 0; color: var(--ink); font: 400 16px/28px var(--font-sans); }
+.f2-lede strong { font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* 窗口矮的时候对话框自己会滚，按钮贴在它底下，不用滚就够得着 */
+.f2-dialog-actions { position: sticky; z-index: 1; bottom: calc(var(--space-5) * -1); margin-bottom: calc(var(--space-5) * -1); padding: var(--space-3) 0 var(--space-5); background: var(--surface-raised); }
+.f2-link { padding: 0; border: 0; background: none; font: inherit; text-align: left; cursor: pointer; }
+.f2-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--radius-sm, 4px); }
+.f2-album small { display: block; line-height: 20px; }

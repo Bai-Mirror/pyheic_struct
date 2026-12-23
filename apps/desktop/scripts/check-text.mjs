@@ -24,7 +24,11 @@ for (const f of fs.readdirSync(path.join(here, src), { recursive: true }).filter
 const disk = read('crates/batch/src/disk.rs');
 const problems = [...disk.slice(disk.indexOf('fn name(self)'), disk.indexOf('fn retry(self)')).matchAll(/=> "([a-z_]+)"/g)].map(m => m[1]);
 
+const after = read('crates/batch/src/after.rs'), listed = after.slice(after.indexOf('pub const STAYS'));
+const stays = [...listed.slice(0, listed.indexOf('];')).matchAll(/"([a-z_]+)"/g)].map(m => m[1]);
+
 const bad = [];
+if (stays.length < 15) bad.push('the reasons for an original to stay were not found: ' + stays);
 if (!['movie_location', 'movie_time', 'movie_device', 'movie_lens', 'samsung_edit', 'maker_note', 'hdr_index', 'movie_layout'].every(c => losses.has(c))) bad.push('the list of codes was not found in the core: ' + [...losses]);
 if (problems.length < 14) bad.push('the list of problems was not found: ' + problems);
 if (!['no_capture_time', 'time_from_samsung_data', 'hdr_index_corrected', 'android_mark_unusual'].every(c => hints.has(c))) bad.push('the list of hints was not found in the core: ' + [...hints]);
@@ -38,7 +42,9 @@ for (const lang of ['zh-CN', 'en']) for (const os of ['mac', 'win']) {
   if (!other[0] || !other[1] || /_/.test(other.join())) bad.push(`${lang}: an unknown code shows as ${other}`);
   const odd = box.hint('nobody_knows_this');
   if (odd[0] !== (lang === 'en' ? 'Other' : '其他') || odd[1]) bad.push(`${lang}: an unknown hint shows as ${odd}`);
-  for (const [kind, list] of [['loss', losses], ['hint', hints], ['problem', problems]]) for (const c of list) {
+  const still = box.stay('nobody_knows_this')[0];
+  for (const c of stays) if (box.stay(c)[0] === still) bad.push(`${lang} stay ${c}: has no entry of its own`);
+  for (const [kind, list] of [['loss', losses], ['hint', hints], ['problem', problems], ['stay', stays], ['skip', ['iphone', 'samsung', 'coming']]]) for (const c of list) {
     const w = box[kind](c), text = w[0] + w[w.length - 1];
     if (!w[0] || !w[w.length - 1]) bad.push(`${lang} ${kind} ${c}: no words`);
     if (kind === 'loss' && w[0] === other[0]) bad.push(`${lang} loss ${c}: has no entry of its own`);
@@ -66,5 +72,5 @@ for (const f of ['ui/js/app.js', 'ui/js/text.js']) {
   const m = read(f).match(/.{0,12}(安卓系统|三星相册|真机|Samsung Gallery|real phones?).{0,12}/);
   if (m) bad.push(`${f}: a claim about real phones: ${m[0]}`);
 }
-console.log(`${losses.size} kinds of loss, ${hints.size} hints, ${problems.length} problems`);
+console.log(`${losses.size} kinds of loss, ${hints.size} hints, ${problems.length} problems, ${stays.length} reasons to stay`);
 if (bad.length) { console.error(bad.join('\n')); process.exit(1); }

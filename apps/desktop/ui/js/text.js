@@ -35,6 +35,7 @@ function names() {
     finder: MAC ? t('访达', 'Finder') : t('文件资源管理器', 'File Explorer'),
     copy: MAC ? t('拷贝', 'Copy') : t('复制', 'Copy'),
     reveal: MAC ? t('在访达中显示', 'Show in Finder') : t('在文件资源管理器中显示', 'Show in File Explorer'),
+    trash: MAC ? t('废纸篓', 'Trash') : t('回收站', 'Recycle Bin'), toTrash: MAC ? t('移到废纸篓', 'Move to Trash') : t('移到回收站', 'Move to Recycle Bin'),
     settings: MAC ? t('设置…', 'Settings…') : t('设置', 'Settings'),
     start: MAC ? '⌘↩' : 'Ctrl+Enter', open: MAC ? '⌘O' : 'Ctrl+O', pause: MAC ? '⌘.' : t('空格', 'Space')
   };
@@ -53,7 +54,7 @@ function problem(code) {
     too_long: [t('路径太长', 'Path too long'), 'warning', t('新文件的路径超过系统能接受的长度。换个浅一点的地方放，再重试。', 'The path of the new file is longer than the system accepts. Choose a place with a shorter path, then try again.')],
     dest_refused: [t('新文件夹不收', 'Refused by the new folder'), 'danger', t('放新文件的地方不收这一个。换个地方放，再重试。', 'The place for the new files refused this one. Choose another place, then try again.')],
     unsupported: [t('不支持', 'Not supported'), '', t('这种还转不了，先放着。', 'This kind cannot be converted yet.')],
-    coming: [t('即将支持', 'Coming'), '', t('小米、华为、谷歌这些手机的动态照片还在准备，现在先不转。原片没动。', 'Motion photos from other phones, such as Xiaomi, Huawei and Google, are being prepared and left alone for now.')],
+    coming: [t('现在还不能转', 'Not supported yet'), '', t('别的手机的动态照片，现在还不能转。原片没动。', 'A motion photo of another phone. These cannot be converted yet. The original is untouched.')],
     library: [t('这是图库', 'Photo library'), '', t('图库里面的文件不直接动。先从“照片”里把原片导出到一个文件夹，再拖进来。', 'Files inside a library are left alone. Export the originals from Photos to a folder first, then drop that.')],
     other: [t('没转成', 'Not converted'), 'danger', t('可以再重试一次。', 'You can try again.')]
   })[code] || [t('没转成', 'Not converted'), 'danger', t('可以再重试一次。', 'You can try again.')];
@@ -87,4 +88,33 @@ function loss(code) {
     earlier_spoiled: [t('以前那份坏了', 'Earlier file is damaged'), t('新文件夹里以前转好的这个文件，内容已经不对了，可能是拷贝中断或盘有问题。没动它，另存了一份好的。确认以后可以自己删掉：', 'This earlier result in the new folder no longer has the right content, perhaps from a broken copy or a failing disk. It was left alone and a good one was made next to it. You can delete it yourself:')],
     file_date: [t('文件日期', 'File date'), t('新文件的日期没能写成原片的日期，拍摄时间还在照片里。', 'The new file’s date could not be set. The time it was taken is still in the photo.')]
   })[code] || [t('其他附加数据', 'Other attached data'), t('新文件里没有这一项，原片里还在。', 'Not in the new file. It is still in the original.')];
+}
+/* 为什么跳过：叫什么、之后怎么办 */
+function skip(code) {
+  return ({
+    iphone: [t('已经是 iPhone 的', 'Already for iPhone'), t('不用管。', 'Nothing to do.')],
+    samsung: [t('已经是三星的', 'Already for Samsung'), t('不用管。', 'Nothing to do.')],
+    coming: [t('现在还不能转', 'Not supported yet'), t('以后支持了，再拖进来转。', 'Drop it in again once it is supported.')]
+  })[code] || [t('跳过', 'Skipped'), t('原样不动。', 'Left as it is.')];
+}
+/* 选了移走，这张原片为什么还留着：叫什么、颜色、说明 */
+function stay(code) {
+  var bin = MAC ? t('废纸篓', 'Trash') : t('回收站', 'Recycle Bin');
+  return ({
+    lost: [t('新文件少了东西', 'New file lost something'), '', t('录音、景深这些新文件里放不下，只有原片里有，所以留着。', 'Sound, depth or the like exist only in the original, so it stays.')],
+    known: [t('以前转过', 'Converted before'), '', t('这次只是认出来，没有重新转，也就没有当场核对，原片先留着。', 'It was only recognised this time, not converted and checked, so the original stays.')],
+    photos_before: [t('以前就进过“照片”', 'In Photos before'), '', t('是以前放进图库的，这次没有再放，说不准还在不在，原片先留着。', 'Photos got it earlier. Whether it is still there is not known, so the original stays.')],
+    shared: [t('和别的照片共用', 'Shared with another photo'), '', t('同一个 MOV 不止一张照片在用，移走会伤到别的，所以留着。', 'More than one photo uses the same MOV, so nothing was moved.')],
+    unsure: [t('说不准进没进图库', 'Photos may not have it'), 'warning', t('放到一半程序断了。到“照片”里看一眼再说。', 'The program ended in the middle. Have a look in Photos first.')],
+    not_in_photos: [t('没进图库', 'Not in Photos'), 'warning', t('图库还没收下新文件，原片不移。', 'Photos has not taken the new file, so the original stays.')],
+    waiting: [t('还没轮到', 'Not its turn yet'), '', t('接着来的时候再核对、再移。', 'It is checked and moved when you go on.')],
+    stopped: [t('你停在了前面', 'You stopped before'), '', t('停下的时候还没轮到，照旧留着。', 'Its turn had not come when you stopped.')],
+    failed: [t('没转成', 'Not converted'), 'danger', t('没有新文件，原片当然留着。', 'There is no new file, so the original stays.')],
+    changed: [t('查过以后改动过', 'Changed since'), 'warning', t('大小或日期和查的时候不一样了，不敢移。', 'Size or date is not what it was when it was looked at.')],
+    gone: [t('已经不在原处', 'No longer there'), 'warning', t('轮到它的时候，照片或 MOV 已经不在那里了。没有去动剩下的。', 'When its turn came, the photo or its MOV was not there any more. Nothing was done to the rest.')],
+    unread: [t('新文件核对不上', 'New file not confirmed'), 'danger', t('把新文件重新读了一遍，和转好时不一样，或者读不出来。盘可能有问题，原片千万留着。', 'Reading the new file again gave something else, or failed. The disk may be failing. Do keep the original.')],
+    no_trash: [t('那块盘没有' + bin, 'No ' + bin + ' there'), '', t('网络盘和有些外接盘没有' + bin + '。照样不会直接删，所以留着。', 'Network disks and some outer disks have none. Still Moves never deletes instead, so it stays.')],
+    refused: [t('系统没让移', 'The system refused'), 'warning', t('可能正被占用，或者没有权限。照片和 MOV 都在原处。', 'It may be in use or protected. Photo and MOV are both where they were.')],
+    split: [t('照片和 MOV 分开了', 'Photo and MOV apart'), 'danger', t('一个在' + bin + '里，另一个还在原处。都没有丢，从' + bin + '放回来就行。还在原处的是：', 'One is in the ' + bin + ', the other is still in place. Neither is lost; put back the one in the ' + bin + '. Still in place:')]
+  })[code] || [t('留着', 'Kept'), '', t('没有移走。', 'It was not moved.')];
 }
