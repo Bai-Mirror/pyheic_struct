@@ -1,7 +1,7 @@
 //! A trash, a Photos library and folders to play with. Nothing real is ever touched.
 use super::*;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use stillmoves_batch::*;
 
 pub type Hook = Box<dyn Fn(&Path) + Sync + Send>;
@@ -25,6 +25,8 @@ pub struct Bin {
     pub after: Option<Hook>,
     pub asked: Option<Hook>,
     pub got: Mutex<Vec<PathBuf>>,
+    /// How many times it was told that files are about to be moved.
+    pub begun: AtomicU32,
 }
 impl Bin {
     pub fn new(p: &Place) -> Self {
@@ -43,6 +45,7 @@ impl Bin {
             after: None,
             asked: None,
             got: Mutex::default(),
+            begun: AtomicU32::new(0),
         }
     }
     pub fn names(&self) -> Vec<String> {
@@ -60,7 +63,11 @@ impl Bin {
     }
 }
 impl Trash for Bin {
+    fn begin(&self) {
+        self.begun.fetch_add(1, Ordering::SeqCst);
+    }
     fn room(&self, files: &[&Path]) -> Room {
+        assert_ne!(self.begun.load(Ordering::SeqCst), 0, "asked too early");
         assert!(
             !files.is_empty(),
             "about nothing, Windows says that there is no bin"

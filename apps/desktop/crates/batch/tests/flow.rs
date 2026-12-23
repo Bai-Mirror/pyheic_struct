@@ -1064,6 +1064,24 @@ fn a_full_bin_pushes_nothing_out() {
     assert_eq!(j.tally().stay_by.get("bin_off"), Some(&1));
 }
 
+/// The trash may remember how full it is, but not from one run to the next: a lot can happen in between.
+#[test]
+fn the_trash_is_told_when_moving_begins() {
+    let p = Place::new("begin");
+    p.put("a.heic", &samsung(1));
+    p.put("b.heic", &samsung(2));
+    let j = p.job(trash());
+    let mut bin = Bin::new(&p);
+    let c = std::sync::Arc::new(Control::default());
+    let stop = c.clone();
+    bin.after = Some(Box::new(move |_| stop.stop()));
+    let begun = |b: &Bin| b.begun.load(std::sync::atomic::Ordering::SeqCst);
+    let said = j.work(&c, &Shelf::default(), &bin, &mut |_, _| {});
+    assert_eq!((said, begun(&bin)), (Stop::Paused, 1));
+    assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
+    assert_eq!((bin.names().len(), begun(&bin)), (2, 2));
+}
+
 #[test]
 fn a_renamed_folder_does_not_hold_up_the_rest() {
     let p = Place::new("renamed");

@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 
 #[cfg(any(windows, test))]
+mod count;
+#[cfg(any(windows, test))]
 mod names;
 #[cfg(any(windows, test))]
 mod rules;
@@ -24,6 +26,12 @@ pub const NO_TRASH: &str = "no trash";
 /// Can the disk this file is on have a trash? Only asks. Some outer disks say so only when it is tried.
 pub fn has(file: &Path) -> bool {
     system::has(file)
+}
+
+/// A new batch: what was worked out about how full the trash is does not count any more, see `count.rs`.
+pub fn begin() {
+    #[cfg(windows)]
+    system::begin();
 }
 
 /// Would the trash take all of these files together, and keep what it has? They are on one disk. The Mac's trash
@@ -112,11 +120,13 @@ mod system {
 #[cfg(windows)]
 mod system {
     use super::*;
+    use crate::count::Count;
     use crate::names;
     use crate::rules::Rules;
     use std::collections::HashMap;
     use std::os::windows::ffi::OsStrExt;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, MutexGuard};
+    use std::time::Instant;
     use windows::Win32::Foundation::{
         E_ABORT, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
         S_OK, WIN32_ERROR,
@@ -288,25 +298,45 @@ mod system {
         Some(r)
     }
 
-    /// The smallest size of each bin since this program started. Windows reads the size once for each program and
-    /// goes by that, even if the user makes the bin larger meanwhile.
-    static SEEN: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
+    struct Bin {
+        /// The smallest size since this program started. Windows reads the size once for each program and goes by
+        /// that, even if the user makes the bin larger meanwhile.
+        most: u64,
+        count: Count,
+    }
 
-    fn look(root: &[u16; 261]) -> Option<(Rules, u64)> {
+    /// By the names of the disks, see [`id`].
+    static BINS: Mutex<Option<HashMap<String, Bin>>> = Mutex::new(None);
+
+    fn bins() -> MutexGuard<'static, Option<HashMap<String, Bin>>> {
+        BINS.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// How the bin of this disk is set, and what is remembered about it.
+    fn look<T>(root: &[u16; 261], then: impl FnOnce(&Rules, &mut Bin) -> T) -> Option<T> {
         let id = id(root)?;
         let r = rules(root, &id)?;
-        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-        let most = seen.get_or_insert_default().entry(id).or_insert(u64::MAX);
-        *most = r.cap().min(*most);
-        Some((r, *most))
+        let mut all = bins();
+        let bin = all.get_or_insert_default().entry(id).or_insert(Bin {
+            most: u64::MAX,
+            count: Count::default(),
+        });
+        bin.most = r.cap().min(bin.most);
+        Some(then(&r, bin))
+    }
+
+    pub fn begin() {
+        for b in bins().iter_mut().flat_map(HashMap::values_mut) {
+            b.count.forget();
+        }
     }
 
     pub fn has(file: &Path) -> bool {
         let Some(root) = root(file) else {
             return false;
         };
-        // before Windows looks for the first time, see `SEEN`
-        let _ = look(&root);
+        // before Windows looks for the first time, see `Bin`
+        let _ = look(&root, |_, _| ());
         used(&root).is_some()
     }
 
@@ -319,17 +349,15 @@ mod system {
         if !roots.all(|r| r == Some(root)) {
             return Room::Off;
         }
-        let Some((rules, most)) = look(&root) else {
+        let sizes = files.iter().map(|f| f.symlink_metadata().map(|m| m.len()));
+        let Ok(sizes) = sizes.collect::<Result<Vec<_>, _>>() else {
             return Room::Off;
         };
-        let Some(used) = used(&root) else {
-            return Room::None;
-        };
-        let sizes = files.iter().map(|f| f.symlink_metadata().map(|m| m.len()));
-        match sizes.collect::<Result<Vec<_>, _>>() {
-            Ok(s) => rules.room(used, &s, most),
-            Err(_) => Room::Off,
-        }
+        look(&root, |rules, bin| {
+            let ask = || used(&root);
+            bin.count.room(rules, bin.most, &sizes, Instant::now(), ask)
+        })
+        .unwrap_or(Room::Off)
     }
 
     #[derive(Default)]
@@ -474,6 +502,22 @@ mod system {
     }
 
     pub fn put(file: &Path) -> Result<Option<PathBuf>, String> {
+        let size = file.symlink_metadata().map(|m| m.len());
+        let id = root(file).and_then(|r| id(&r));
+        let said = recycle(file);
+        // anything but a clear yes: Windows is asked again before the next one
+        match (&said, size, id) {
+            (Ok(Some(_)), Ok(size), Some(id)) => {
+                if let Some(b) = bins().as_mut().and_then(|all| all.get_mut(&id)) {
+                    b.count.moved(size);
+                }
+            }
+            _ => begin(),
+        }
+        said
+    }
+
+    fn recycle(file: &Path) -> Result<Option<PathBuf>, String> {
         let said = Arc::new(Mutex::new(Said::default()));
         let text = |e: windows_core::Error| format!("{:#010x}", e.code().0);
         // SAFETY: COM is ready on this thread before anything uses it, everything made here is released before

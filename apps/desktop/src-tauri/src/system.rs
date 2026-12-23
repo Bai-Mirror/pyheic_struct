@@ -5,6 +5,9 @@ use stillmoves_batch::{NO_TRASH, Photos, Room, Trash};
 pub struct SystemTrash;
 
 impl Trash for SystemTrash {
+    fn begin(&self) {
+        stillmoves_trash::begin();
+    }
     fn room(&self, files: &[&Path]) -> Room {
         match stillmoves_trash::room(files) {
             stillmoves_trash::Room::Yes => Room::Yes,

@@ -26,6 +26,8 @@ pub trait Photos: Sync {
 
 /// The system's trash, or something that stands in for it in tests.
 pub trait Trash: Sync {
+    /// Files are about to be moved. What it remembers from earlier about how full it is does not count any more.
+    fn begin(&self);
     /// Will the trash of their disk take these files, all of them, without deleting anything for good, neither
     /// them nor what is in it already? Anything but [`Room::Yes`] means that nothing is moved.
     fn room(&self, files: &[&Path]) -> Room;
@@ -359,6 +361,7 @@ impl Job {
         };
         let all = list.len() as u64;
         let mut away = false;
+        trash.begin();
         for (n, i) in list.into_iter().enumerate() {
             if control.stopped() {
                 return Some(Stop::Paused);
