@@ -1,0 +1,332 @@
+%@ · %lld 张	%1$@ · %2$lld
+%@到%@，共 %@。	%1$@ to %2$@, %3$@ in all.
+%lld / %lld	%1$lld / %2$lld
+%lld 个文件在你选的文件夹里。	1 file is in the folder you chose.|%lld files are in the folder you chose.
+%lld 个文件好了	1 file is ready|%lld files are ready
+%lld 张原片放进了“待删除”，还没有删。	1 original is in “To delete”. It has not been deleted.|%lld originals are in “To delete”. None has been deleted.
+%lld 张原片等你决定	1 original for you to decide on|%lld originals for you to decide on
+%lld 张原片要留着	1 original to keep|%lld originals to keep
+%lld 张原片都留着	Keeping 1 original|Keeping all %lld originals
+%lld 张都会动了	1 photo moves again|%lld photos move again
+这张没转成	This photo was not converted
+%lld 张都没转成	1 photo was not converted|None of the %lld photos was converted
+%lld 张，共 %lld 张	%1$lld of %2$lld
+1 找照片	1 Find
+2 转实况	2 Convert
+3 清原片	3 Clean up
+30 天内可以在相册的“最近删除”里找回。过了 30 天，才会真正腾出 %@。	You can get them back from Recently Deleted in Photos for 30 days. After that, %@ is freed.
+HDR	HDR
+iCloud 里还有 %lld 张没查	1 photo in iCloud not checked yet|%lld photos in iCloud not checked yet
+“发给三星手机”不用相册权限，现在就能用。	“Send to a Samsung” needs no photo access. You can use it now.
+一样	Same
+三星	Samsung
+三星原片 · 在 iPhone 上不动	Samsung original · still on iPhone
+三星原片，不会动	Samsung original, does not move
+三星的动态照片搬到 iPhone，照样会动。	Samsung motion photos, still moving on iPhone.
+三星自己的小记录，比如水印文字、拍摄模式。不影响照片	Samsung’s own small records, such as watermark text and camera mode. The photo is not affected
+三步都做完了	All three steps done
+上一张	Previous photo
+上次停在第 %lld 张，没有重头来。	Last time it stopped at photo %lld. It did not start over.
+上次查：%@。	Last checked: %@.
+下一张	Next photo
+下一步系统会问相册权限。选“允许完全访问”，才能找全，之后也才能帮你清原片。	iOS will ask for photo access next. Choose “Allow Full Access” so that every photo can be found and originals can be cleaned up later.
+不一样	Different
+不收集任何数据，也没有统计。	No data is collected. There are no analytics.
+不看了，%lld 张都删掉	Skip the rest, delete 1|Skip the rest, delete all %lld
+不要 %@	Remove %@
+以后再说	Later
+以后想删，在相册里直接删就行。	If you change your mind, delete them in Photos.
+以后想查，在首页点“接着查”	You can check them later from the home screen
+以后有新照片存进来会自动查。什么时候查由系统安排，不一定马上。	New photos are checked automatically. iOS decides when, so it may not be right away.
+会丢：三星相册里的修改记录，没法再改回修之前	Lost: Samsung’s edit history, needed to undo edits
+会丢：三星相机存的其他数据	Lost: other data saved by Samsung’s camera
+会丢：三星记下的拍摄时间	Lost: the time recorded by Samsung
+会丢：另外录的一段声音	Lost: a separately recorded sound
+会丢：只写在视频里的时间、地点或手机型号	Lost: time, place or phone model written only in the video
+会丢：景深数据（以后改虚化要用）	Lost: depth data, needed to change the blur later
+会丢：相机厂商自己的拍摄数据	Lost: the camera maker’s own data
+会丢：视频里附带的其他内容	Lost: other content attached to the video
+会另存一张新的实况照片。原片先不动，放进“待删除”等你决定。	A new Live Photo is saved next to it. The original stays untouched and waits in “To delete” for you to decide.
+你留下了 %lld 张，它们已经从这里移走。剩下的里面，%lld 张标了要删，%lld 张还没看。	Kept and moved out of here: %1$lld. Of the rest, marked to delete: %2$lld, not looked at: %3$lld.
+停下	Stop
+停下了	Stopped
+停在第 %lld 张。什么时候接着查都行，不会重头来。	Stopped at photo %lld. Continue whenever you like. It will not start over.
+先不转	Not now
+先处理转好的 %lld 张	Handle the 1 converted photo first|Handle the %lld converted photos first
+先抽 %lld 张对比	Compare 1 first|Compare %lld first
+先查这 %lld 张	Check just this 1|Check just these %lld
+先记下你的选择。最后一起删，到时系统会再问一次。	Your choice is only noted. Deleting happens once, at the end, and iOS will ask again.
+先转放得下的 %lld 张	Convert the 1 that fits|Convert the %lld that fit
+先转这 %lld 张	Convert this 1 now|Convert these %lld now
+全部转成实况照片	Convert all to Live Photos
+共 %@。它们的新版本（会动的实况照片）已经在相册里了。	%@ in all. Their new versions, moving Live Photos, are already in your library.
+关于	About
+关掉以后会用流量，照片多的时候很费。	When off, mobile data is used. That adds up with many photos.
+再加几张	Add more
+再多选几张	Select more photos
+再查一遍	Check again
+再试一次	Try again
+再转几张	Convert more
+分享	Share
+刚才在系统的确认里选了“不允许”。%lld 张原片都还在这里，什么都没变。	You chose “Don’t Allow” when iOS asked. The original is still here. Nothing changed.|You chose “Don’t Allow” when iOS asked. All %lld originals are still here. Nothing changed.
+删不删，每次都由你决定	Deleting is always your decision
+删之前先确认新的都在、都会动：%lld / %lld	Making sure every new photo is there and moves before deleting: %1$lld / %2$lld
+删了会丢东西，所以没放进来。看看会丢什么	Deleting them would lose something, so they are not in here. See what
+删掉了 %lld 张原片	Deleted 1 original|Deleted %lld originals
+删掉原片	Delete original
+删掉标了的 %lld 张	Delete the 1 marked|Delete the %lld marked
+删掉这 %lld 张原片	Delete this original|Delete these %lld originals
+删的时候系统会再问一次。删掉的在相册的“最近删除”里留 30 天，随时能找回。	iOS will ask again before deleting. Deleted photos stay in Recently Deleted for 30 days, and you can get them back.
+别在聊天软件里当图片发，会动的那段会被丢掉。	Do not send it as a picture in a chat app. The moving part gets dropped.
+剩下的 %lld 张留在这里，腾出空间后接着转。原片一张没动。	The other 1 stays here until there is room. No original was touched.|The other %lld stay here until there is room. No original was touched.
+剩下的都留着	Keep the rest
+华为 · 即将支持	Huawei · coming soon
+即将支持	Coming soon
+原来就没有	Had none
+原片 %@，新的 %@	Original %1$@, new %2$@
+原片 · 不动	Original · still
+原片不会自己消失	Originals never vanish by themselves
+原片在这台手机上修过；新的实况照片是没修过的样子	The original was edited on this phone. The new Live Photo shows it unedited
+原片的 HDR 记录有一处不对，新的里面改过了	The original’s HDR record had an error, corrected in the new one
+原片都还在，一张没动。	All originals are still there, untouched.
+去处理原片	Go to originals
+去清空间	Free up space
+去相册里按住一张，看它动起来。	Press and hold one in Photos and watch it move.
+去设置打开	Open Settings
+去设置看看	Look in Settings
+发给三星手机	Send to a Samsung
+另有 %lld 张要留着	1 more to keep|%lld more to keep
+只有一种情况会联网：原图在 iCloud 时，由系统把它下载回来。那是你自己的 iCloud。	There is one reason to go online: when an original is in iCloud, iOS downloads it. That is your own iCloud.
+只用 Wi‑Fi 下载 iCloud 原图	Download iCloud originals on Wi‑Fi only
+回到首页	Back to home
+多半是这两种情况	It is probably one of these
+夜	Night
+大小	Size
+好	OK
+存到“文件”	Save to Files
+存好了	Saved
+存进相册后取出来核对，对不上，所以不算转好。原片会留着。	It was checked after saving and did not match, so it does not count as converted. The original stays.
+它们的原图没存在手机里，要先下载才能查，一共约 %@。查完系统会自己腾掉。	Their originals are not on this phone and must be downloaded to be checked, about %@ in all. iOS clears them away afterwards.
+它们还在相册里，和新的实况照片排在一起。	They are still in your library, next to the new Live Photos.
+实况照片 · %@	Live Photo · %@
+对比第 %lld 张	Compare photo %lld
+小米 · 即将支持	Xiaomi · coming soon
+小米、华为	Xiaomi, Huawei
+小米、华为的动态照片：即将支持。	Xiaomi and Huawei motion photos: coming soon.
+左边：搬到 iPhone 的三星动态照片不会动。右边：转好以后会动。	Left: a Samsung motion photo moved to iPhone does not move. Right: once converted, it does.
+已下载 %@，还剩约 %@。可以去做别的：关掉再打开，会从这里接着查。	Downloaded %1$@, about %2$@ to go. You can do other things: close the app and it continues from here.
+已支持	Supported
+已暂停	Paused
+开始找照片	Find my photos
+开源许可	Open source licenses
+张	photos
+张不会动的三星照片	Samsung photos that do not move
+张原片等你决定	originals for you to decide on
+张照片	photos
+张等着转	waiting to be converted
+张，共 %lld 张	of %lld
+待删除	To delete
+怎么发才不会坏	How to send them safely
+所有照片。点这里去系统设置里改	All photos. Tap to change it in Settings
+手机空间不够全部转完	Not enough space to convert all
+手机空间不够接着查	Not enough space to keep checking
+手机空间不够，没存进去。清出一点再试。	Not enough space to save it. Free some up and try again.
+手机空间刚好满了。清出一点再试。	The phone just ran out of space. Free some up and try again.
+手机空间满了，先停在这里	Out of space, stopped here
+手机里的查完了	Photos on this phone checked
+手机里的照片已经查完，能照常转。在 iCloud 的 %lld 张，等有网了会自己接着查。	Photos on this phone are checked and can be converted. The 1 in iCloud will be checked once you are online.|Photos on this phone are checked and can be converted. The %lld in iCloud will be checked once you are online.
+打开系统的选择器，把要查的照片加进来	Opens the system picker to add photos to check
+找、转、对比，全在这台手机上做，不上传到任何地方。	Finding, converting and comparing all happen on this phone. Nothing is uploaded anywhere.
+找到	Found
+找到的那张照片	The photo that was found
+找和转都在手机上做	Finding and converting happen on the phone
+把实况照片转成三星能认的文件	Turn Live Photos into files a Samsung understands
+把没成的再试一次	Retry the failed ones
+拍摄时间、地点、HDR 都留着	Time, place and HDR all stay
+拍摄时间和地点	Time and place
+挑着转	Choose which ones
+接着上次的查	Continuing from last time
+接着对比	Continue comparing
+接着查	Continue
+接着转剩下的 %lld 张	Convert the remaining 1|Convert the remaining %lld
+搬过来：不会动	Moved over: still
+支持的手机	Supported phones
+改成所有照片	Allow all photos
+改成所有照片要去系统设置里点一下，改完会自己回来。	Allowing all photos takes one tap in Settings.
+放得下	Room for
+整批处理	All at once
+新照片没能存进相册，系统拒绝了这一次。	The new photo could not be saved. iOS refused this time.
+新的 · 会动	New · moves
+新的实况照片	The new Live Photo
+新的实况照片 · 按住会动	New Live Photo · press and hold
+新的实况照片已经不在相册里，这张是唯一的一份。	The new Live Photo is no longer in your library. This is the only copy.
+新的实况照片已经存进相册，就排在原片旁边。	The new Live Photos are in your library, next to the originals.
+新的实况照片都在相册里。	The new Live Photos are all in your library.
+日	Day
+暂停	Pause
+有 %lld 张没成	1 did not work|%lld did not work
+有 %lld 张没有删	1 was not deleted|%lld were not deleted
+有新照片存进来就查。什么时候查由系统安排，不一定马上。	Checks photos as they arrive. iOS decides when, so it may not be right away.
+有新的三星照片存进来会自动查。什么时候查由系统安排，不一定马上。	New Samsung photos are checked automatically. iOS decides when, so it may not be right away.
+权限	Access
+查 iCloud 里的照片要先临时放下原图。清出一点空间再接着查，查过的不会重来。	Checking photos in iCloud needs room for the originals for a moment. Free some space and continue. Checked photos are not checked again.
+查了 %lld 张，共 %lld 张	Checked %1$lld of %2$lld
+查完了	All checked
+查照片	Checking photos
+标了要删	Marked to delete
+正在取照片	Getting photos
+正在查 iCloud 里的照片	Checking photos in iCloud
+正在查手机里的照片	Checking photos on this phone
+正在核对新照片	Checking the new photos
+正在比	Comparing
+正在转	Converting
+正在转成实况照片	Converting to Live Photos
+每张存好以后都会从相册里取出来核对一遍。中途停下也没关系，转好的已经存进相册。	Each one is read back from your library and checked after saving. You can stop at any time. Finished ones are already saved.
+每张实况照片变成了一个三星动态照片文件。原来的实况照片没有动。	Each Live Photo became one Samsung motion photo file. The Live Photos themselves were not touched.
+没带过来的	Not carried over
+没成的原片都还在相册里，没有放进“待删除”。	The originals that failed are still in your library and are not in “To delete”.
+没成的：%@。原来的实况照片没有动，可以重新选一次。	Not converted: %@. The Live Photos were not touched. You can select them again.
+没找到不会动的三星照片	No Samsung photos that stopped moving
+没有删	Nothing deleted
+没有它就分不清哪些转过、哪些没转过，所以先不动相册。照片都还在。重开 App 试试；还不行，多半是手机空间满了。	Without it, there is no telling which photos were converted, so your library is left alone. All photos are still there. Try reopening the app. If that does not help, the phone is probably out of space.
+没有拍摄时间	No date
+没有相册权限，就找不出哪些照片不会动。打开以后，照片也不会离开这台手机。	Without photo access, there is no way to find the photos that stopped moving. With it, photos still never leave this phone.
+没有等着处理的原片	No originals waiting
+没留住	Not kept
+点“照片”	Tap “Photos”
+点下面的“去设置打开”	Tap “Open Settings” below
+照样	Still Moves
+照片不离开这台手机	Photos stay on this phone
+照片转好以后，原片会先放到这里，等你决定留还是删。这个 App 自己从不删照片。	Once photos are converted, their originals wait here for you to keep or delete. This app never deletes photos by itself.
+版本	Version
+现在只能看到	Can only see
+现在是空的	Empty right now
+现在查一遍	Check now
+现在比不了	Cannot compare now
+现在没有网络	You are offline
+现在没连 Wi‑Fi。点了以后会等连上再查，不用流量。	No Wi‑Fi right now. It will wait for Wi‑Fi and not use mobile data.
+现在用的是流量。剩下 %lld 张还要下载约 %@，连上 Wi‑Fi 会自己接着来。	You are on mobile data. Still to check: %1$lld, a download of about %2$@. It continues by itself on Wi‑Fi.
+现在连着 Wi‑Fi。分批下载，随时能暂停。	You are on Wi‑Fi. It downloads in batches and you can pause at any time.
+用 Wi‑Fi 接着查	Continue on Wi‑Fi
+用不压缩的方式发过去，或者存到“文件”	Send them uncompressed, or save them to Files
+用到的开源组件，点开是许可全文。	Open source components used here. Tap one for the full license.
+用原文件发：网盘、数据线、邮件附件都行。	Send the original file: cloud drive, cable or mail attachment all work.
+画面	Picture
+画面原样	The picture is untouched
+留着	Kept
+留着原片	Keep original
+相册存新照片时改动了文件，稳妥起见留着原片	Photos changed the file while saving. The original is kept to be safe
+相册权限	Photo access
+相册权限被改了。去设置里把“照片”改回“所有照片”。	Photo access was changed. In Settings, set Photos back to “All Photos”.
+相册里其余的照片看不到，所以找不全。以后清原片，系统也只让删你选过的。	The rest of your library is hidden, so some photos will be missed. Later, iOS only lets you delete the ones you selected.
+看哪一张	Which photo to show
+程序挑了最早、最大和最近的各一张。新旧看着一样，再整批处理。	The oldest, the largest and the newest were picked. If old and new look the same, handle the rest all at once.
+第 %lld 张，共 %lld 张	%1$lld of %2$lld
+第 %lld 步，共 3 步：	Step %lld of 3: 
+等 Wi‑Fi	Waiting for Wi‑Fi
+等网络	Waiting for network
+等连上 Wi‑Fi 再接着查	Continues on Wi‑Fi
+系统没有删掉它们，或者只删了一部分。还在这里的就是还没删的，可以再试一次。	iOS did not delete them, or only some. Whatever is still here has not been deleted. You can try again.
+系统还没回应	No answer from iOS yet
+约 %@。点这里接着查	About %@. Tap to continue
+翻面	Flip between day and night
+自动查新照片	Check new photos automatically
+要留着的原片	Originals to keep
+记录打不开	The record cannot be opened
+设置	Settings
+转 %lld 张要再占约 %@，手机只剩 %@。	Converting %1$lld takes about %2$@ more. The phone has %3$@ left.
+转好	Done
+转好了 %lld 张。没转的原片都还在，腾出空间再接着转。	Converted: %lld. The other originals are all still there. Free some space, then continue.
+转好了 %lld 张，%lld 张没成	Converted: %1$lld. Failed: %2$lld
+转好了 %lld 张，还有 %lld 张没转。没转的原片都还在。	Converted: %1$lld. Not yet: %2$lld. Their originals are all still there.
+转好以后另存为新的实况照片，要再占约 %@。原片先放进“待删除”，由你决定留不留。	Converted photos are saved as new Live Photos and take about %@ more. Originals go to “To delete”, where you decide.
+转好：照样会动	Converted: moves again
+转成 %lld 个文件	Convert to 1 file|Convert to %lld files
+转成实况照片	Convert to a Live Photo
+转成文件，很快	Convert them to files, which is quick
+转换用的核心是开源的，谁都可以检查它做了什么。	The conversion core is open source. Anyone can check what it does.
+转这 %lld 张	Convert this 1|Convert these %lld
+还有 %lld 张在 iCloud	1 more is in iCloud|%lld more are in iCloud
+还有 %lld 张没列出来	1 more not listed|%lld more not listed
+还没有。点这里去系统设置里改	None yet. Tap to change it in Settings
+还看不到相册	Cannot see your library yet
+这个 App 自己从不删照片。删除要你点，系统还会再问一次。	This app never deletes photos by itself. You have to tap delete, and iOS asks once more.
+这个大小是按像素估的，实际可能差一些。	This size is estimated from the pixels and may be off a little.
+这些先不查	Skip these for now
+这张照片已经不在相册里了。	This photo is no longer in your library.
+这张现在不会动	Does not move right now
+这张的格式比较少见，还转不了。照片会照原样留着。	This photo has an unusual format that cannot be converted yet. It stays as it is.
+这张里会动的那段是坏的，转不了。照片本身没事，会照原样留着。	The moving part of this photo is damaged and cannot be converted. The photo itself is fine and stays as it is.
+这次没有删完	Not everything was deleted
+这次用流量查	Use mobile data this time
+这里空了	Nothing left here
+选“所有照片”，再回来	Choose “All Photos”, then come back
+选了 %lld 张实况照片	1 Live Photo selected|%lld Live Photos selected
+选了 %lld 张，共 %lld 张。	Selected %1$lld of %2$lld.
+选几张实况照片，转成三星手机能认的动态照片。一张照片变成一个文件，在这台手机上转，不上传。	Pick some Live Photos and turn them into motion photos a Samsung understands. One photo becomes one file, converted on this phone, not uploaded.
+选实况照片	Select Live Photos
+逐张对比	Compare one by one
+部分照片	Some photos
+部分照片。点这里去系统设置里改	Some photos. Tap to change it in Settings
+都留着	Keep them all
+都转好了	All converted
+隐私	Privacy
+隔空投送发不到三星手机，换上面几种。	AirDrop does not reach a Samsung. Use one of the ways above.
+默认全选。不想转的点一下去掉。	All are selected. Tap the ones you do not want.
+有 %lld 张读不出来	1 could not be read|%lld could not be read
+没有算进去。点这里重新试	Not counted. Tap to try again
+原图这次没读出来。照片没动，可以再试。	The original could not be read this time. It was not touched. You can try again.
+三星自带相册还没验证	Samsung’s own Gallery is not verified
+全都查一遍	Check everything
+删了会丢东西。点这里看会丢什么	Deleting them would lose something. See what
+原图或以前转好的那张在 iCloud，没取下来，多半是网络断了。没有另存，免得存成两份。	The original, or an earlier converted copy, is in iCloud and did not download. The connection probably dropped. Nothing was saved, to avoid a duplicate.
+原图或以前转好的那张在 iCloud，现在没连 Wi‑Fi，没有用流量取。	The original, or an earlier converted copy, is in iCloud and there is no Wi‑Fi. Mobile data was not used.
+另有 %lld 张文件名不像三星拍的，没有查。改过名的三星照片可能在里面。手机里的直接查，iCloud 里的会先问你	1 photo without a Samsung-style name was not checked. It could be a renamed Samsung photo. If it is in iCloud, you will be asked first|%lld photos without Samsung-style names were not checked. Renamed Samsung photos may be among them. You will be asked before any in iCloud are downloaded
+只查了你选的照片	Only the photos you selected were checked
+名字不像的，iCloud 里还有 %lld 张没查	Other names: 1 in iCloud not checked yet|Other names: %lld in iCloud not checked yet
+名字像三星的查完了	Samsung-style names checked
+找到的都转完了	Everything found is done
+拍摄时间、地点、收藏、所在的相册都核对过，和原片一样。	Time, place, favorite and albums were checked and match the originals.
+收藏没能带过去	The favorite mark could not be carried over
+查了 %lld 张文件名像三星拍的，里面没有会动的三星照片。相册里的照片一张没动。	Checked 1 photo with a Samsung-style name. It is not a Samsung motion photo. Nothing in your library was touched.|Checked %lld photos with Samsung-style names. None is a Samsung motion photo. Nothing in your library was touched.
+查了 %lld 张，里面没有会动的三星照片。相册里的照片一张没动。	Checked 1 photo. It is not a Samsung motion photo. Nothing in your library was touched.|Checked %lld photos. None is a Samsung motion photo. Nothing in your library was touched.
+正在删，名单先不能改。	Deleting is under way. The list cannot be changed right now.
+没能放进原片所在的相册	Could not be added to the original’s album
+现在只能看到 %lld 张，相册里其余的没有查。	Only 1 photo is visible. The rest of your library was not checked.|Only %lld photos are visible. The rest of your library was not checked.
+现在只能看到部分照片，看不到这张，或者没法确认上次存没存进去。改成所有照片再试。	Only some photos are visible. This one is hidden, or it is unclear whether it was saved last time. Allow all photos and try again.
+相册里 %lld 张，文件名像三星拍的有 %lld 张。先查已经在手机里的。	Photos in your library: %1$lld. With Samsung-style names: %2$lld. Those already on the phone come first.
+确认框已经弹出来了，可能被别的界面挡住。这时名单改不了：想留着，就在框里点“不允许”，再回来改。结果出来以前不会弹第二次。	The confirmation is already showing, perhaps behind something. The list cannot be changed now: to keep a photo, tap “Don’t Allow” there, then come back. It will not be shown twice before there is an answer.
+能不能在三星自带的相册里直接播，还没有确认。	Whether they play directly in Samsung’s own Gallery has not been confirmed.
+能看到的查完了	Visible photos checked
+这些的文件名不像三星拍的，多半不是。	These do not have Samsung-style names. Most are probably not from a Samsung.
+%@，共 %@。	%1$@, %2$@ in all.
+在系统设置里改	Change it in Settings
+另有 %lld 张动态照片不是三星拍的，或看不出是什么手机：这次没有转，照片没动。别的牌子即将支持。	1 motion photo is not from a Samsung, or does not say what took it. It was not converted or touched. Other brands are coming soon.|%lld motion photos are not from a Samsung, or do not say what took them. They were not converted or touched. Other brands are coming soon.
+能读的都查完了	All readable photos checked
+%lld 张的时间、地点、收藏或相册和原片不一样。这几张原片会留着。	1 photo differs from its original in time, place, favorite or album. That original stays.|%lld photos differ from their originals in time, place, favorite or album. Those originals stay.
+新照片已经在相册里，只是没能取回来核对，多半是网络断了，所以还不算转好。再试时先核对它，不会存成两份。	The new photo is in your library but could not be read back for checking, probably because the connection dropped, so it does not count as converted yet. Trying again checks it first and does not save a second copy.
+全不选	Select none
+全选	Select all
+它们的新照片不在了、取不下来或核对不过，或者照片后来又改过、现在看不到。为了不丢照片，原片都留着。	Their new photos are gone, could not be downloaded or failed the check, or a photo was edited since or is hidden from the app. The originals stay so that nothing is lost.
+这些原片请留着，原因写在每张下面。	Please keep these originals. The reason is given below each one.
+新照片的拍摄时间和它不一样	The new photo has a different time
+新照片的地点和它不一样	The new photo has a different place
+提问题	Questions
+写邮件	Send an email
+拷贝邮箱地址	Copy the email address
+拷贝好了，粘贴到你常用的邮件里	Copied. Paste it into your email app
+拷贝好了	Copied
+GitHub 上提	Ask on GitHub
+用浏览器打开，要有 GitHub 账号	Opens in the browser. Needs a GitHub account
+隐私政策	Privacy policy
+隐私政策全文	Full privacy policy
+用浏览器打开	Opens in the browser
+其他：%@	Other: %@
+视频里的镜头参数、显示尺寸这类小记录。不影响照片	Small records in the video, such as lens details and display size. The photo is not affected
+原来的照片里没写拍摄时间	The original photo has no capture time
+拍摄时间取自三星自己的记录	The capture time was taken from Samsung’s own record
+HDR 记录里有一处大小不对，已经改正	A wrong size in the HDR record was corrected
+这张自带的说明写法少见，安卓相册可能把它当成普通照片。那段视频还在文件里	This photo’s own description has an unusual form. Android’s gallery may treat it as an ordinary photo. The video is still in the file
+邮件没有打开	Mail did not open
+拷贝地址	Copy address
+这台手机可能没装邮件 App。地址是 %@，可以用别的方式写信。	This phone may have no mail app. The address is %@. You can write from anywhere else.

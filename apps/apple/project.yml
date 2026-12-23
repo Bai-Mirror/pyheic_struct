@@ -1,0 +1,51 @@
+# 生成工程：scripts/build-core.sh 之后跑 xcodegen generate
+name: StillMoves
+options:
+  bundleIdPrefix: com.dmwf994
+  deploymentTarget: { iOS: "18.0" }
+  developmentLanguage: en
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_EMIT_LOC_STRINGS: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    CODE_SIGN_STYLE: Automatic
+    DEAD_CODE_STRIPPING: YES
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+packages:
+  Engine: { path: Engine }
+targets:
+  StillMoves:
+    type: application
+    platform: iOS
+    sources: [App]
+    dependencies:
+      - package: Engine
+        product: StillMovesEngine
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1"   # 第一版只上 iPhone；iPad 上以兼容模式打开
+        PRODUCT_BUNDLE_IDENTIFIER: com.dmwf994.stillmoves   # 占位，上架前由用户定
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Still Moves
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        LSApplicationCategoryType: public.app-category.photography
+        ITSAppUsesNonExemptEncryption: false
+        NSPhotoLibraryUsageDescription: Used to find Samsung motion photos, save them as Live Photos, and remove originals when you ask. Photos never leave this device.
+        PHPhotoLibraryPreventAutomaticLimitedAccessAlert: true
+        BGTaskSchedulerPermittedIdentifiers: [com.dmwf994.stillmoves.look]
+        UIBackgroundModes: [processing]
+        UILaunchScreen: { UIColorName: Surface }
+        UIApplicationSceneManifest: { UIApplicationSupportsMultipleScenes: false }
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        # iPad 兼容模式下四个方向都能转
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]

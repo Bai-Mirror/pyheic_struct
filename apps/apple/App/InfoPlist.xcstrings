@@ -1,0 +1,57 @@
+{
+ "sourceLanguage": "en",
+ "strings": {
+  "CFBundleDisplayName": {
+   "extractionState": "manual",
+   "localizations": {
+    "zh-Hans": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "照样"
+     }
+    },
+    "en": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Still Moves"
+     }
+    }
+   }
+  },
+  "CFBundleName": {
+   "extractionState": "manual",
+   "localizations": {
+    "zh-Hans": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "照样"
+     }
+    },
+    "en": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Still Moves"
+     }
+    }
+   }
+  },
+  "NSPhotoLibraryUsageDescription": {
+   "extractionState": "manual",
+   "localizations": {
+    "zh-Hans": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "用来找出三星动态照片、转成实况照片，并在你同意后清理原片。照片不会离开这台手机。"
+     }
+    },
+    "en": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Used to find Samsung motion photos, save them as Live Photos, and remove originals when you ask. Photos never leave this device."
+     }
+    }
+   }
+  }
+ },
+ "version": "1.0"
+}

@@ -1,0 +1,4 @@
+.build/
+Engine/.build/
+Engine/Frameworks/
+StillMoves.xcodeproj/
