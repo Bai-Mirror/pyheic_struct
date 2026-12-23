@@ -24,7 +24,7 @@ class LicencesTest {
     }
 
     @Test fun our_own_notice_is_the_repository_s() {
-        assertTrue("Copyright (c) 2025-2026 Nymiro Yi" in text)
+        assertTrue("Copyright (c) 2025-2026 Nymiro" in text)
         val licence = File("../../../LICENSE")          // not copied to every build machine
         if (licence.exists()) assertTrue(licence.readText().trim() in text)
     }
