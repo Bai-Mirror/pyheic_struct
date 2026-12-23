@@ -5,7 +5,7 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 sh "$here/remote-sync.sh" </dev/null
-cls=${1:+-Pandroid.testInstrumentationRunnerArguments.class=com.dmwf994.stillmoves.$1}
+cls=${1:+-Pandroid.testInstrumentationRunnerArguments.class=moe.nymiro.stillmoves.$1}
 ssh -o BatchMode=yes $BUILD_HOST "cd ~/${BUILD_DIR:-stillmoves-build}/apps/android && export ANDROID_SERIAL=emulator-5584 && nice -n 10 ./gradlew --no-daemon -Dorg.gradle.workers.max=6 :app:connectedDebugAndroidTest -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true $cls > last-test.log 2>&1; echo exit \$? >> last-test.log
 python3 - <<'PY'
 import glob

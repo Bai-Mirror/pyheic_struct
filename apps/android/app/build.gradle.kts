@@ -29,11 +29,11 @@ val signing: Map<String, String> = run {
 }
 
 android {
-    namespace = "com.dmwf994.stillmoves"
+    namespace = "moe.nymiro.stillmoves"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.dmwf994.stillmoves"
+        applicationId = "moe.nymiro.stillmoves"
         minSdk = 29
         targetSdk = 36
         versionCode = 1

@@ -37,7 +37,7 @@ enum TrayNotice: Equatable { case denied(Int), waiting, failed, deleted(Int, Int
     /// 账本打不开时说清楚，不假装没事。
     var broken = false
 
-    nonisolated static let lookTask = "com.dmwf994.stillmoves.look"
+    nonisolated static let lookTask = "moe.nymiro.stillmoves.look"
 
     init(demo: Bool = false) {
         guard !demo else { return }

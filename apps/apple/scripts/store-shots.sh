@@ -2,7 +2,7 @@
 # 摆出商店截图的六屏并截图（调试版才有，照片都是程序画的，不碰相册）。
 # 用法：[ONLY="2 3"] store-shots.sh 模拟器编号 输出目录     先用 Debug 编译到 .build/dd。iPhone 17 Pro 出的正好是 1206 x 2622
 set -eu
-sim=$1; out=$2; here=$(cd "$(dirname "$0")/.." && pwd); id=com.dmwf994.stillmoves
+sim=$1; out=$2; here=$(cd "$(dirname "$0")/.." && pwd); id=moe.nymiro.stillmoves
 mkdir -p "$out"
 xcrun simctl install "$sim" "$here/.build/dd/Build/Products/Debug-iphonesimulator/StillMoves.app"
 xcrun simctl status_bar "$sim" override --time 9:41 --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularMode active --cellularBars 4 --operatorName ''

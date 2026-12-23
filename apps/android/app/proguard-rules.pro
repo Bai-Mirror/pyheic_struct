@@ -1,2 +1,2 @@
 # The JNI functions are looked up by name.
--keep class com.dmwf994.stillmoves.core.Native { *; }
+-keep class moe.nymiro.stillmoves.core.Native { *; }

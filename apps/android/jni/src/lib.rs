@@ -1,4 +1,4 @@
-//! JNI bridge for `com.dmwf994.stillmoves.core.Native`. It only moves texts across: every function returns
+//! JNI bridge for `moe.nymiro.stillmoves.core.Native`. It only moves texts across: every function returns
 //! `{"n":<error number, 0 = done>,"r":<the core's JSON text, or null>}` and the Kotlin side takes it from there.
 //! The conversions themselves are the core's (`motion-ffi`), called unchanged.
 use jni::JNIEnv;
@@ -34,7 +34,7 @@ fn reply(env: &mut JNIEnv, code: i32, out: *mut c_char) -> jstring {
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_dmwf994_stillmoves_core_Native_inspectFile(
+pub extern "system" fn Java_moe_nymiro_stillmoves_core_Native_inspectFile(
     mut env: JNIEnv,
     _class: JClass,
     file: JString,
@@ -47,7 +47,7 @@ pub extern "system" fn Java_com_dmwf994_stillmoves_core_Native_inspectFile(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_dmwf994_stillmoves_core_Native_inspectVideoFile(
+pub extern "system" fn Java_moe_nymiro_stillmoves_core_Native_inspectVideoFile(
     mut env: JNIEnv,
     _class: JClass,
     file: JString,
@@ -60,7 +60,7 @@ pub extern "system" fn Java_com_dmwf994_stillmoves_core_Native_inspectVideoFile(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_dmwf994_stillmoves_core_Native_toIphone(
+pub extern "system" fn Java_moe_nymiro_stillmoves_core_Native_toIphone(
     mut env: JNIEnv,
     _class: JClass,
     photo: JString,
@@ -91,7 +91,7 @@ pub extern "system" fn Java_com_dmwf994_stillmoves_core_Native_toIphone(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_dmwf994_stillmoves_core_Native_toSamsung(
+pub extern "system" fn Java_moe_nymiro_stillmoves_core_Native_toSamsung(
     mut env: JNIEnv,
     _class: JClass,
     still: JString,
@@ -121,7 +121,7 @@ pub extern "system" fn Java_com_dmwf994_stillmoves_core_Native_toSamsung(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_dmwf994_stillmoves_core_Native_removeLeftovers(
+pub extern "system" fn Java_moe_nymiro_stillmoves_core_Native_removeLeftovers(
     mut env: JNIEnv,
     _class: JClass,
     folder: JString,
