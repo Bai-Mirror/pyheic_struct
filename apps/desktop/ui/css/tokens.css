@@ -97,7 +97,7 @@
   --ribbon-width: 12px;
   --font-sans: "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
   --font-title: "Noto Serif SC", "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", "STSong", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --font-mono: "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+  --font-mono: "JetBrains Mono", "SF Mono", Menlo, Consolas, "PingFang SC", "Microsoft YaHei", monospace;
 }
 .display { font-family: var(--font-title); font-size: 56px; line-height: 64px; font-weight: 600; letter-spacing: 0.04em; }
 .display-compact { font-family: var(--font-title); font-size: 36px; line-height: 44px; font-weight: 600; letter-spacing: 0.04em; }
