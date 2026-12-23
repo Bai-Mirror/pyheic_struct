@@ -378,6 +378,45 @@ fn runs() -> Vec<(String, Make)> {
             }),
         );
     }
+    for last in ["a.heic", "b.MOV"] {
+        add(
+            &format!("{last} gone without a note, and another file in its place"),
+            Box::new(move |n| {
+                let p = Place::new(n);
+                fill(&p);
+                let (j, before) = (Arc::new(p.job(folder(true))), p.originals());
+                let bin = full_after(&j, &p, last);
+                j.room_for_notes(usize::MAX);
+                fs::write(p.src.join(last), OTHER).unwrap();
+                let j = Arc::try_unwrap(j).unwrap_or_else(|_| panic!("still used"));
+                Run::new(p, before, End::Ran(j, Stop::Journal), Some(bin))
+            }),
+        );
+    }
+    for tried in [false, true] {
+        add(
+            &format!("all done, stop here not noted, tried again: {tried}"),
+            Box::new(move |n| {
+                let p = Place::new(n);
+                let (j, stop) = full_at_the_end(&p, tried);
+                let before = p.originals();
+                Run::new(p, before, End::Ran(j, stop), None)
+            }),
+        );
+    }
+    add(
+        "one is lost, stop here not noted",
+        Box::new(|n| {
+            let p = Place::new(n);
+            fill(&p);
+            let (j, before) = (p.job(folder(true)), p.originals());
+            let mut bin = Bin::new(&p);
+            bin.eats = "a.heic";
+            assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Vanished);
+            let (j, stop) = halted_full(j, &p);
+            Run::new(p, before, End::Ran(j, stop), Some(bin))
+        }),
+    );
     for place in [folder(true), library()] {
         add(
             &format!("paused, stop here not noted, {:?}", place.place),
@@ -429,31 +468,64 @@ fn runs() -> Vec<(String, Make)> {
         }),
     );
     add(
-        "stopped here, one tried again and paused, then another",
+        "two were away, and others have not had their turn",
         Box::new(|n| {
             let p = Place::new(n);
-            fill(&p);
-            let s = samsung(4);
-            p.put("d.heic", &s[..s.len() * 2 / 3]);
-            let (j, before) = (p.job(folder(true)), p.originals());
-            j.run(&Control::default(), &mut |_| {});
-            j.hold(true).unwrap();
-            let c = Control::default();
-            c.stop();
-            let mut stop = Stop::Finished;
-            for (f, n) in [("d.heic", 4), ("broken.heic", 6)] {
-                p.put(f, &samsung(n));
-                let only = Filter {
-                    text: f.into(),
-                    ..all_kinds()
-                };
-                assert_eq!(j.retry(&only, &Control::default()).unwrap(), 1);
-                stop = j.work(&c, &Shelf::default(), &Bin::new(&p), &mut |_, _| {});
+            let gone =
+                ["a.heic", "d.heic"].map(|f| p.put(f, &samsung(if f < "b" { 1 } else { 4 })));
+            for k in 0..3 {
+                p.put(&format!("x{k}.heic"), &samsung(10 + k));
             }
-            assert_eq!((j.tally().pending, j.tally().left), (1, 1));
-            Run::new(p, before, End::Ran(j, stop), None)
+            let (j, before) = (p.job(library()), p.originals());
+            gone.iter().for_each(|f| fs::remove_file(f).unwrap());
+            // room for the short lines about those two, but not for one about a new file
+            j.room_for_notes(100);
+            let stop = work(&j, &Shelf::default(), &Bin::new(&p));
+            j.room_for_notes(usize::MAX);
+            let t = j.tally();
+            assert_eq!((stop, t.failed, t.pending), (Stop::Journal, 2, 3));
+            Run {
+                user: vec!["a.heic", "d.heic"],
+                ..Run::new(p, before, End::Ran(j, stop), None)
+            }
         }),
     );
+    for full in [false, true] {
+        add(
+            if full {
+                "stopped here, one tried again, stop here not noted"
+            } else {
+                "stopped here, one tried again and paused, then another"
+            },
+            Box::new(move |n| {
+                let p = Place::new(n);
+                fill(&p);
+                let s = samsung(4);
+                p.put("d.heic", &s[..s.len() * 2 / 3]);
+                let (mut j, before) = (p.job(folder(true)), p.originals());
+                j.run(&Control::default(), &mut |_| {});
+                j.hold(true).unwrap();
+                let c = Control::default();
+                c.stop();
+                let mut stop = Stop::Finished;
+                for (f, n) in [("d.heic", 4), ("broken.heic", 6)] {
+                    p.put(f, &samsung(n));
+                    let only = Filter {
+                        text: f.into(),
+                        ..all_kinds()
+                    };
+                    assert_eq!(j.retry(&only, &Control::default()).unwrap(), 1);
+                    stop = j.work(&c, &Shelf::default(), &Bin::new(&p), &mut |_, _| {});
+                }
+                assert_eq!((j.tally().pending, j.tally().left), (1, 1));
+                if full {
+                    (j, stop) = halted_full(j, &p);
+                    assert_eq!(stop, Stop::Unnoted);
+                }
+                Run::new(p, before, End::Ran(j, stop), None)
+            }),
+        );
+    }
     // ---- killed ----
     for at in ["a.heic", "b.MOV", "b.HEIC", "d.heic"] {
         add(
@@ -523,6 +595,9 @@ fn runs() -> Vec<(String, Make)> {
     all
 }
 
+/// What is in a file that has come to be where an original was.
+const OTHER: &[u8] = b"another";
+
 /// Where the files of one photo are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum At {
@@ -545,7 +620,8 @@ fn photos(before: &[String]) -> BTreeMap<String, Vec<String>> {
 
 fn at(r: &Run, files: &[String]) -> At {
     let one = |f: &String| {
-        if r.p.src.join(f).is_file() || r.p.top.join("away").join(f).is_file() {
+        let here = |p: PathBuf| p.is_file() && fs::read(p).unwrap() != OTHER;
+        if here(r.p.src.join(f)) || here(r.p.top.join("away").join(f)) {
             At::Here
         } else if r.took.iter().any(|t| name(t) == *f) {
             At::Trash
@@ -996,6 +1072,47 @@ fn count(j: &Job) -> (u64, u64, u64) {
     (t.moved, t.to_move, t.vanished)
 }
 
+/// What the window shows after “Stop Here” if nothing can be noted, and then there is room again.
+fn halted_full(j: Job, p: &Place) -> (Job, Stop) {
+    j.room_for_notes(0);
+    let stage = halted(Arc::new(j), &Bin::new(p));
+    let (j, s) = match stage {
+        Stage::Finished(j) => (j, Stop::Finished),
+        Stage::Stopped(j, s) => (j, s),
+        _ => panic!("neither"),
+    };
+    j.room_for_notes(usize::MAX);
+    (
+        Arc::try_unwrap(j).unwrap_or_else(|_| panic!("still used")),
+        s,
+    )
+}
+
+/// The disk with the notes is full once everything is converted; then “Stop Here”. If `tried`, the user had stopped
+/// here before, and it is one that was tried again.
+fn full_at_the_end(p: &Place, tried: bool) -> (Job, Stop) {
+    p.put("a.heic", &samsung(1));
+    live(p, "b", 2);
+    let away = p.top.join("d.heic");
+    let d = p.put("d.heic", &samsung(4));
+    let j = p.job(folder(tried));
+    if tried {
+        fs::rename(&d, &away).unwrap();
+        j.run(&Control::default(), &mut |_| {});
+        j.hold(true).unwrap();
+        fs::rename(&away, &d).unwrap();
+        assert_eq!(j.retry(&all_kinds(), &Control::default()).unwrap(), 1);
+    }
+    let (c, bin) = (Control::default(), Bin::new(p));
+    j.work(&c, &Shelf::default(), &bin, &mut |_, _| {
+        if j.tally().pending == 0 {
+            j.room_for_notes(0);
+        }
+    });
+    assert_eq!((j.tally().done, j.tally().pending), (3, 0));
+    halted_full(j, p)
+}
+
 /// Moves until `last` has gone; that cannot be written down any more.
 fn full_after(j: &Arc<Job>, p: &Place, last: &'static str) -> Bin {
     let mut bin = Bin::new(p);
@@ -1147,4 +1264,15 @@ fn leaving_a_batch_that_cannot_be_noted() {
     assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
     j.room_for_notes(0);
     assert!(matches!(left(&Stage::Finished(j), &bin), Stage::Empty));
+}
+
+/// Everything is done, and only the last line does not fit any more. Nothing would come back in the next window, so
+/// nothing is open that “Stop Here” would have to note.
+#[test]
+fn a_batch_that_is_all_done_ends_without_a_note() {
+    for tried in [false, true] {
+        let p = Place::new(&format!("all-done-{tried}"));
+        assert_eq!(full_at_the_end(&p, tried).1, Stop::Finished, "{tried}");
+        assert!(matches!(opened(&p.state()), Stage::Empty));
+    }
 }

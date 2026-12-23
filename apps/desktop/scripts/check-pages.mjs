@@ -55,6 +55,7 @@ function program({ state, lists, os, zh, me }) {
         if (n === 'state') return structuredClone(state);
         if (n === 'ready') window.__ready = me;
         if (n === 'space') return window.__space;
+        if (n === 'stop_here') return window.__noted;
         if (n === 'reveal' || n === 'reveal_new') return window.__shown;
         if (!lists[n]) return null;
         const all = lists[n].rows, k = a.filter.kinds, rows = all.filter(r => !k.length || codes(r).some(c => k.includes(c)));
@@ -98,6 +99,12 @@ async function open() {
     if (row) out.shows.reveal = await show(row);
     main.querySelector('[data-act="back"]')?.click();
     await nap();
+  }
+  // “Stop Here”: what the program answers is whether that could be noted
+  const here = main.querySelector('[data-act="here"]');
+  if (window.__TAURI__ && here) {
+    out.here = {};
+    for (const noted of [true, false]) { window.__noted = noted; here.click(); await nap(); await nap(); out.here[noted] = document.querySelector('#toast').innerText; document.querySelector('#toast').innerHTML = ''; }
   }
   return out;
 }
@@ -193,14 +200,23 @@ async function look(sessionId, { name, state, lists, truth, then, again, goes, t
     const num = re => +(text.match(re)?.[1] ?? 0), more = num(zh ? /还剩 (\d+) 张/ : /(\d+) photos? left/), not = num(zh ? /另外 (\d+) 张这次先不转/ : /(\d+) other photos? will not be converted/), rest = T.total - T.done - T.failed - turns;
     // what is wrong with the place comes first there, and photos_denied says nothing of it
     if (!/^(photos_denied|dest_.*|disk_full|vanished)$/.test(state.stop) && (more !== turns || not !== rest)) wrong(`says that ${more} are converted next and ${not} are not, really ${turns} and ${rest}`);
+    if (T.left && T.not_in_photos && !T.pending && !T.to_move && !state.ended) seen['Photos first, others left'] = (seen['Photos first, others left'] ?? 0) + 1;
     if (rest) seen[`${state.stage}, some wait`] = (seen[`${state.stage}, some wait`] ?? 0) + 1;
   }
   if (state.stop === 'unnoted') {
     seen.unnoted = (seen.unnoted ?? 0) + 1;
-    if (state.ended) wrong('it was noted after all');
+    if (T.total === T.done + T.failed && !T.to_move && !T.not_in_photos && !T.vanished) wrong('nothing is open, so there was nothing to note');
     if (!(zh ? /还没停下来.*没能记下/ : /not over yet.*could not be noted/).test(text) || !p.acts.includes('here')) wrong('does not say that stopping here was not noted, or offers no other try');
-    if (p.acts.includes('reset') === T.cut > 0) wrong('leaving is offered while it is open what became of an original, or the other way round');
+    // stopped here before, and then something was tried again: that one counts, and only the new one was not noted
+    const first = (zh ? /你的选择才算数。.*你点之前，原片一张都不会动。/ : /Your choice counts only once .* No original moves until you click something\./).test(text), again = (zh ? /上次点的“到此为止”还算数，没记下的是这一次/ : /earlier “Stop Here” still counts; only this one could not be noted/).test(text);
+    if (first === state.ended || again !== state.ended) wrong(`the user ${state.ended ? 'stopped here before' : 'had not stopped here'}, but it says: ${text}`);
+    if (state.ended) seen['unnoted, stopped here before'] = (seen['unnoted, stopped here before'] ?? 0) + 1;
+    const others = (zh ? /也可以先换一批/ : /You can also choose others first/).test(text);
+    if (p.acts.includes('reset') === T.cut > 0 || others !== p.acts.includes('reset')) wrong('leaving is offered while it is open what became of an original, or the other way round');
+    if (T.vanished) seen['unnoted, one is lost'] = (seen['unnoted, one is lost'] ?? 0) + 1;
   }
+  // only who has read that it could not be noted, and tries once more, has to be told that nothing changed
+  if (p.here && (p.here.true || !!p.here.false !== (state.stop === 'unnoted') || p.here.false && !(zh ? /还是没能记下/ : /still could not be noted/).test(p.here.false))) wrong(`“Stop Here” answers ${JSON.stringify(p.here)}`);
   // everything is converted, but not everything is done
   if (/^(stopped|resume)$/.test(state.stage) && T.total === T.done + T.failed) {
     const all = text + ' ' + p.bar, move = zh ? /(\d+) 张原片(?:还)?没移/ : /(\d+) originals? not (?:completely )?moved/, photos = zh ? /(\d+) 张还没放进“照片”/ : /(\d+) photos? not in Photos yet/;
@@ -401,6 +417,6 @@ try {
 }
 
 // what has to have been tried, or the checks above mean nothing
-for (const need of ['before', 'stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal', 'finished, tried again: moves', 'finished, tried again: stays', 'finished, tried again: others', 'stopped, tried again: others', 'stopped after converting', 'resume after converting', 'stopped, stopped here', 'resume, stopped here', 'working convert, stopped here', 'working import, stopped here', 'stopped, moves', 'resume, moves', 'working convert, moves', 'working import, moves', 'working move, moves', 'stopped, moves nothing', 'resume, moves nothing', 'stopped, some wait', 'resume, some wait', 'losses, stopped here', 'unnoted']) if (!seen[need]) bad.push(`never tried: ${need}`);
+for (const need of ['before', 'stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal', 'finished, tried again: moves', 'finished, tried again: stays', 'finished, tried again: others', 'stopped, tried again: others', 'stopped after converting', 'resume after converting', 'stopped, stopped here', 'resume, stopped here', 'working convert, stopped here', 'working import, stopped here', 'stopped, moves', 'resume, moves', 'working convert, moves', 'working import, moves', 'working move, moves', 'stopped, moves nothing', 'resume, moves nothing', 'stopped, some wait', 'resume, some wait', 'losses, stopped here', 'unnoted', 'unnoted, stopped here before', 'unnoted, one is lost', 'Photos first, others left']) if (!seen[need]) bad.push(`never tried: ${need}`);
 console.log(`${pages.length} endings, ${count} pages, ${tags} labels measured, ${words} texts with numbers, lists opened: ${Object.entries(seen).map(x => x.join(' ')).join(', ')}`);
 if (bad.length) { console.error(bad.join('\n')); process.exit(1); }

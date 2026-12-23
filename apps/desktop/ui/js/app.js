@@ -369,7 +369,10 @@
     }
     /* “到此为止”或“换一批”没能记下：不算数，这一批还和刚才一样 */
     if (why === 'unnoted') {
-      return stage(kicker(t('这一批还没停下来。', 'This batch is not over yet.')) + h1(t('你的选择没能记下', 'Your choice could not be noted')) + reached('danger', text) + banner('danger', t('这台电脑自己的盘可能满了', 'This computer’s own disk may be full'), t('照样要先记下来，你的选择才算数。腾出一点地方，再点一次“到此为止”。你点之前，原片一张都不会动。', 'Your choice counts only once Still Moves has noted it. Free some space, then choose “Stop Here” again. No original moves until you click something. ') + O + (T.cut ? '' : t('也可以先换一批，不过这一批下次打开可能还会问你。', ' You can also choose others first, but you may be asked about this batch again next time.')), 'alert') +
+      /* 以前点过“到此为止”又重试的：那一次还算数，没记下的只是这一次 */
+      var u = S.ended ? [t('重试的还没停下来。', 'What you tried again is not over yet.'), t('这一次没能记下', 'This time it could not be noted'), t('上次点的“到此为止”还算数，没记下的是这一次。腾出一点地方，再点一次，重试的就不再转。', 'Your earlier “Stop Here” still counts; only this one could not be noted. Free some space, then choose it again, and what you tried again is not converted any more. ')]
+        : [t('这一批还没停下来。', 'This batch is not over yet.'), t('你的选择没能记下', 'Your choice could not be noted'), t('照样要先记下来，你的选择才算数。腾出一点地方，再点一次“到此为止”。你点之前，原片一张都不会动。', 'Your choice counts only once Still Moves has noted it. Free some space, then choose “Stop Here” again. No original moves until you click something. ')];
+      return stage(kicker(u[0]) + h1(u[1]) + reached('danger', text) + banner('danger', t('这台电脑自己的盘可能满了', 'This computer’s own disk may be full'), u[2] + O + (T.cut ? '' : t('也可以先换一批，不过这一批下次打开可能还会问你。', ' You can also choose others first, but you may be asked about this batch again next time.')), 'alert') +
         actions(btn('primary', t('腾好了，到此为止', 'Made Space, Stop Here'), act('here')), btn('outline', go, act('start')), T.cut ? '' : btn('', t('换一批', 'Choose Others'), act('reset'))), side);
     }
     if (why === 'source_gone' || why === 'journal') {

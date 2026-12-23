@@ -17,8 +17,8 @@ use tauri::{AppHandle, Emitter, Manager};
 
 pub enum Stage {
     Empty,
-    /// The unfinished batch before it, in case the user changes their mind.
-    Scanning(Option<Arc<Job>>),
+    /// The unfinished batch before it and why it stopped, in case the user changes their mind.
+    Scanning(Option<(Arc<Job>, Stop)>),
     Review(Arc<Found>),
     Working(Arc<Job>),
     Stopped(Arc<Job>, Stop),
@@ -207,14 +207,31 @@ fn due(before: Phase, now: Phase, since: Duration) -> bool {
 }
 
 /// The user stops here: the result as it is now. That counts only once it is noted; if it cannot be, the batch stays
-/// stopped as it was, and the window says so.
+/// stopped as it was, and the window says so. Unless nothing is open any more: then there is nothing to note.
 pub fn halted(j: Arc<Job>, trash: &dyn Trash) -> Stage {
-    if j.let_go(trash).is_none() || j.hold(true).is_err() {
+    if j.let_go(trash).is_none() {
         return Stage::Stopped(j, Stop::Unnoted);
     }
-    // what Photos has already need not lie around twice
-    let _ = j.clear_out();
+    if j.hold(true).is_ok() {
+        // what Photos has already need not lie around twice
+        let _ = j.clear_out();
+    } else if !j.closed() {
+        return Stage::Stopped(j, Stop::Unnoted);
+    }
     Stage::Finished(j)
+}
+
+/// New files are looked at: the batch that waits meanwhile, and why it stopped.
+fn aside(old: &Stage) -> Option<(Arc<Job>, Stop)> {
+    match old {
+        Stage::Stopped(j, s) => Some((j.clone(), *s)),
+        Stage::Resume(j) => Some((j.clone(), Stop::Paused)),
+        _ => None,
+    }
+}
+/// The user does not want the new files after all: everything is as it was.
+fn back(before: Option<(Arc<Job>, Stop)>) -> Stage {
+    before.map_or(Stage::Empty, |(j, s)| Stage::Stopped(j, s))
 }
 
 /// The user goes on to something else. If letting go of the old batch shows that an original is not accounted for,
@@ -407,11 +424,10 @@ impl App {
         }
         {
             let mut g = lock(&self.stage);
-            let before = match &*g {
-                Stage::Working(_) | Stage::Scanning(_) => return,
-                Stage::Stopped(j, _) | Stage::Resume(j) => Some(j.clone()),
-                _ => None,
-            };
+            if matches!(&*g, Stage::Working(_) | Stage::Scanning(_)) {
+                return;
+            }
+            let before = aside(&g);
             if lock(&self.handed).running {
                 return;
             }
@@ -451,7 +467,7 @@ impl App {
             };
             match (end, before) {
                 (ScanEnd::Done(mut f), before) => {
-                    if let Some(s) = before.and_then(|j| news(&j, &SystemTrash)) {
+                    if let Some(s) = before.and_then(|(j, _)| news(&j, &SystemTrash)) {
                         me.set(s);
                         me.leave_if_closing();
                         return;
@@ -460,8 +476,7 @@ impl App {
                     f.choose(lock(&me.plan).which);
                     me.set(Stage::Review(Arc::from(f)));
                 }
-                (ScanEnd::Stopped, Some(j)) => me.set(Stage::Stopped(j, Stop::Paused)),
-                (ScanEnd::Stopped, None) => me.set(Stage::Empty),
+                (ScanEnd::Stopped, before) => me.set(back(before)),
             }
             me.leave_if_closing();
         });
@@ -1173,5 +1188,27 @@ mod tests {
                 assert!(due(a, b, long));
             }
         }
+    }
+
+    /// Looking at new files and then not wanting them changes nothing, also not what is said of the old batch.
+    #[test]
+    fn a_batch_comes_back_as_it_was() {
+        let dir = std::env::temp_dir().join(format!("stillmoves-{}-back", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("in")).unwrap();
+        let end = scan(&[dir.join("in")], &Control::default(), &mut |_| {});
+        let ScanEnd::Done(f) = end else {
+            panic!("stopped")
+        };
+        let j = Job::create(&dir.join("state"), *f, &dir.join("in"), &dir.join("out"));
+        let j = Arc::new(j.unwrap());
+        for s in [Stop::Unnoted, Stop::DiskFull, Stop::Paused] {
+            let now = back(aside(&Stage::Stopped(j.clone(), s)));
+            assert!(matches!(now, Stage::Stopped(_, x) if x == s), "{s:?}");
+        }
+        let now = back(aside(&Stage::Resume(j.clone())));
+        assert!(matches!(now, Stage::Stopped(_, Stop::Paused)));
+        assert!(matches!(back(aside(&Stage::Finished(j))), Stage::Empty));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
