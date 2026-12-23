@@ -734,9 +734,10 @@ impl App {
         std::thread::spawn(move || {
             let mut last = Instant::now();
             let mut told = |l: &Live, h: &Handed| {
-                *lock(&me.live) = l.clone();
+                // A new step is always shown: its first photo may take long, and nothing is told meanwhile.
+                let turned = std::mem::replace(&mut *lock(&me.live), l.clone()).phase != l.phase;
                 *lock(&me.handed) = h.clone();
-                if last.elapsed() > Duration::from_millis(250) {
+                if turned || last.elapsed() > Duration::from_millis(250) {
                     last = Instant::now();
                     me.told();
                 }
