@@ -1,4 +1,5 @@
 //! Where the program is: from an empty window over looking and converting to the result.
+use crate::gate::{self, Asked};
 use crate::settings::Settings;
 use crate::system::{SystemPhotos, SystemTrash, photos};
 use serde::{Deserialize, Serialize};
@@ -102,6 +103,8 @@ pub struct Snapshot {
     bins: Bins,
     /// `yes`, `no`, `unknown`, or `asking` while the system's question is on the screen.
     photos: &'static str,
+    /// Goes up whenever the batch or a choice changes; `start` has to name the one that the user looked at.
+    round: u64,
     import: Handed,
     closing: bool,
     settings: Settings,
@@ -122,6 +125,8 @@ pub struct App {
     /// For the batch that is being looked at. Starts from the settings, but always with originals staying.
     plan: Mutex<Plan>,
     last: AtomicBool,
+    /// See `Snapshot`. Only changed while `stage` is locked.
+    round: AtomicU64,
     bins: Mutex<Bins>,
     /// The system is asking the user about Photos.
     asking: AtomicBool,
@@ -163,6 +168,7 @@ impl App {
             parent: Mutex::default(),
             plan: Mutex::default(),
             last: AtomicBool::new(false),
+            round: AtomicU64::new(0),
             bins: Mutex::default(),
             asking: AtomicBool::new(false),
             handed: Mutex::default(),
@@ -186,7 +192,7 @@ impl App {
 
     pub fn snapshot(&self) -> Snapshot {
         let settings = lock(&self.settings).clone();
-        let (stage, job, found, stop) = {
+        let (stage, job, found, stop, round, plan) = {
             let g = lock(&self.stage);
             let found = match &*g {
                 Stage::Review(f) => Some(f.clone()),
@@ -196,7 +202,9 @@ impl App {
                 Stage::Stopped(_, s) => Some(*s),
                 _ => None,
             };
-            (g.name(), g.job().cloned(), found, stop)
+            let round = self.round.load(Ordering::SeqCst);
+            let plan = lock(&self.plan).clone();
+            (g.name(), g.job().cloned(), found, stop, round, plan)
         };
         let mut s = Snapshot {
             stage,
@@ -211,11 +219,12 @@ impl App {
             dest: None,
             dests: Vec::new(),
             source: String::new(),
-            plan: lock(&self.plan).clone(),
+            plan,
             place: Where::Folder,
             last: self.last.load(Ordering::SeqCst),
             bins: *lock(&self.bins),
             photos: "no",
+            round,
             import: lock(&self.handed).clone(),
             closing: self.closing.load(Ordering::SeqCst),
             zh: settings.chinese(),
@@ -291,8 +300,16 @@ impl App {
         });
     }
 
+    fn changed(&self) {
+        self.round.fetch_add(1, Ordering::SeqCst);
+    }
+
     fn set(&self, s: Stage) {
-        *lock(&self.stage) = s;
+        {
+            let mut g = lock(&self.stage);
+            *g = s;
+            self.changed();
+        }
         self.told();
     }
 
@@ -313,6 +330,7 @@ impl App {
                 return;
             }
             *g = Stage::Scanning(before);
+            self.changed();
         }
         let turn = self.turn.fetch_add(1, Ordering::SeqCst) + 1;
         self.control.clear();
@@ -383,6 +401,7 @@ impl App {
             if matches!(&*g, Stage::Working(_) | Stage::Scanning(_)) || lock(&self.handed).running {
                 return;
             }
+            self.changed();
             std::mem::replace(&mut *g, Stage::Empty)
         };
         if let Some(j) = old.job() {
@@ -416,11 +435,23 @@ impl App {
         p
     }
 
-    /// One of the choices was changed.
-    pub fn set_plan(self: &Arc<Self>, c: &Choice) {
-        {
+    /// The names of new files follow the language.
+    pub fn relang(&self) {
+        let g = lock(&self.stage);
+        if matches!(&*g, Stage::Review(_)) {
+            let mut p = lock(&self.plan);
+            *p = self.speak(p.clone());
+            self.changed();
+        }
+    }
+
+    /// One of the choices was changed. Returns the round after that.
+    pub fn set_plan(self: &Arc<Self>, c: &Choice) -> u64 {
+        let round = {
             let mut g = lock(&self.stage);
-            let Stage::Review(f) = &mut *g else { return };
+            let Stage::Review(f) = &mut *g else {
+                return self.round.load(Ordering::SeqCst);
+            };
             let mut p = lock(&self.plan);
             if let Some(w) = c.which {
                 p.which = w;
@@ -439,13 +470,16 @@ impl App {
             let mut s = lock(&self.settings);
             (s.which, s.place, s.album) = (p.which, p.place, p.album.is_some());
             s.save(&self.dir);
-        }
+            self.changed();
+            self.round.load(Ordering::SeqCst)
+        };
         self.last.store(false, Ordering::SeqCst);
         // right when Photos is chosen, not in the middle of the work
         if c.place == Some(Where::Library) || c.album.is_some() {
             self.ask_photos();
         }
         self.told();
+        round
     }
 
     /// Lets the system ask the user, if it has not done so yet.
@@ -532,51 +566,67 @@ impl App {
         }
     }
 
-    pub fn set_dest(&self, parent: Option<PathBuf>) -> bool {
+    /// The round after that, or nothing if it cannot be there.
+    pub fn set_dest(&self, parent: Option<PathBuf>) -> Option<u64> {
         let p = self.place(parent.as_deref(), Where::Folder);
         if p.problem.is_some() {
-            return false;
+            return None;
         }
         let job = lock(&self.stage).job().cloned();
         if job.is_some_and(|j| j.set_dest(Path::new(&p.path)).is_err()) {
-            return false;
+            return None;
         }
-        *lock(&self.parent) = parent;
+        let round = {
+            let _g = lock(&self.stage);
+            *lock(&self.parent) = parent;
+            self.changed();
+            self.round.load(Ordering::SeqCst)
+        };
         self.told();
-        true
+        Some(round)
     }
 
     // ---- converting ----
 
-    /// Begin, or go on. `moves`: the user has seen how many originals would go to the trash, and agreed.
-    /// Refuses with `confirm`, `photos` or `place` if something has to be cleared up first.
-    pub fn start(self: &Arc<Self>, moves: bool) -> Result<(), String> {
-        let review = match &*lock(&self.stage) {
-            Stage::Review(f) => Some(f.tally()),
-            _ => None,
-        };
-        let mut plan = lock(&self.plan).clone();
+    /// Begin, or go on. Refuses with `changed`, `confirm`, `photos` or `place` if something has to be cleared up
+    /// first; then nothing has begun.
+    pub fn start(self: &Arc<Self>, asked: Asked) -> Result<(), String> {
         let mut place = None;
-        if let Some(t) = &review {
-            if plan.trash && !moves {
-                return Err("confirm".into());
-            }
-            plan.place = effective(&plan, t);
+        let look = || {
+            let g = lock(&self.stage);
+            let trash = matches!(&*g, Stage::Review(_)) && lock(&self.plan).trash;
+            let round = self.round.load(Ordering::SeqCst);
+            (g, gate::Now { round, trash })
+        };
+        let passed = gate::pass(asked, look, || {
+            let (plan, to) = match &*lock(&self.stage) {
+                Stage::Review(f) => {
+                    let p = lock(&self.plan).clone();
+                    let to = effective(&p, &f.tally());
+                    (p, to)
+                }
+                _ => return Ok(()),
+            };
             // the system asks only if it never has
-            if plan.place == Where::Library && !SystemPhotos.allowed(plan.album.is_some()) {
-                self.told();
-                return Err("photos".into());
+            if to == Where::Library && !self.may_add(plan.album.is_some()) {
+                return Err("photos");
             }
             let parent = lock(&self.parent).clone();
-            place = Some(self.place(parent.as_deref(), plan.place));
-        }
-        let mut g = lock(&self.stage);
+            place = Some(self.place(parent.as_deref(), to));
+            Ok(())
+        });
+        let mut g = passed.map_err(|e| {
+            self.told();
+            e.to_string()
+        })?;
         let job = match &*g {
             Stage::Review(f) => {
                 let place = place.filter(|p| p.problem.is_none() && f.tally().total > 0);
                 let Some(place) = place else {
                     return Err("place".into());
                 };
+                let mut plan = lock(&self.plan).clone();
+                plan.place = effective(&plan, &f.tally());
                 let (source, to) = (f.source(), Path::new(&place.path));
                 let new = Job::begin_with(&self.dir, (**f).clone(), &source, to, plan);
                 Arc::new(new.map_err(|e| e.to_string())?)
@@ -595,6 +645,20 @@ impl App {
         drop(g);
         self.work(job);
         Ok(())
+    }
+
+    /// Waits for the answer if the system has to ask, and says so in the window meanwhile.
+    fn may_add(&self, album: bool) -> bool {
+        if photos(album) != "unknown" {
+            return SystemPhotos.allowed(album);
+        }
+        let first = !self.asking.swap(true, Ordering::SeqCst);
+        self.told();
+        let ok = SystemPhotos.allowed(album);
+        if first {
+            self.asking.store(false, Ordering::SeqCst);
+        }
+        ok
     }
 
     fn work(self: &Arc<Self>, job: Arc<Job>) {
@@ -738,6 +802,15 @@ impl App {
                 self.say(
                     &format!("{} 张都转好了。{originals}", t.done),
                     &format!("{} converted. {originals}", t.done),
+                ),
+            ),
+            (Stop::Vanished, _) => (
+                self.say("停下了，请来看一眼", "Stopped, please have a look"),
+                self.say(
+                    &format!("有原片不在原处，也没法确认在{bin}里。新文件都在，后面的原片没有再动。"),
+                    &format!(
+                        "An original is not where it was and could not be found in the {bin}. The new files are all there, and no more originals are moved."
+                    ),
                 ),
             ),
             (Stop::Finished, n) => (

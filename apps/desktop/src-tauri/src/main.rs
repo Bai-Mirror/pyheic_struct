@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! The window around `stillmoves-batch`. The page in `ui/` shows what [`app::App`] says and sends back clicks.
 mod app;
+mod gate;
 #[cfg(target_os = "macos")]
 mod mac;
 mod menu;
@@ -124,18 +125,18 @@ fn pick_dest(a: S, near: Option<PathBuf>) -> Option<Place> {
     Some(a.place(Some(list.first()?), Where::Folder))
 }
 #[tauri::command(async)]
-fn set_dest(a: S, parent: Option<PathBuf>) -> bool {
+fn set_dest(a: S, parent: Option<PathBuf>) -> Option<u64> {
     a.set_dest(parent)
 }
 
 #[tauri::command(async)]
-fn set_plan(a: S, choice: Choice) {
-    a.set_plan(&choice);
+fn set_plan(a: S, choice: Choice) -> u64 {
+    a.set_plan(&choice)
 }
 
 #[tauri::command(async)]
-fn start(a: S, moves: bool) -> Result<(), String> {
-    a.start(moves)
+fn start(a: S, moves: bool, round: u64) -> Result<(), String> {
+    a.start(gate::Asked { moves, round })
 }
 #[tauri::command]
 fn pause(a: S) {
@@ -288,6 +289,9 @@ fn set_settings(a: S, change: Change) {
         (s.clone(), s.chinese() != was)
     };
     s.save(&a.dir);
+    if lang {
+        a.relang();
+    }
     if let Some(w) = a.handle.get_webview_window("main") {
         let _ = w.set_theme(theme(&s));
         if lang {
