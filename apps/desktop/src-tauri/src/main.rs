@@ -385,6 +385,24 @@ fn window(h: &AppHandle, s: &Settings) -> tauri::Result<()> {
     Ok(())
 }
 
+/// The window opens like this next time.
+fn keep_size(a: &App) {
+    if let Some(w) = a.handle.get_webview_window("main") {
+        let scale = w.scale_factor().unwrap_or(1.0);
+        // Windows: 0 by 0 while minimized, and maximized it is larger than a loose window can be
+        let own = cfg!(target_os = "macos")
+            || matches!((w.is_minimized(), w.is_maximized()), (Ok(false), Ok(false)));
+        if let (Ok(size), Ok(false), true) = (w.inner_size(), w.is_fullscreen(), own) {
+            let size = size.to_logical::<f64>(scale);
+            let mut s = lock(&a.settings);
+            if (s.width, s.height) != (size.width, size.height) {
+                (s.width, s.height) = (size.width, size.height);
+                s.save(&a.dir);
+            }
+        }
+    }
+}
+
 fn events(a: &Arc<App>, e: &WindowEvent) {
     match e {
         WindowEvent::DragDrop(DragDropEvent::Enter { paths, .. }) => {
@@ -403,21 +421,14 @@ fn events(a: &Arc<App>, e: &WindowEvent) {
             a.focused.store(*f, Ordering::SeqCst);
             if *f {
                 a.back();
+            } else {
+                // The installer of the next version ends this program, and then no request to close arrives. Its window
+                // was in front by then.
+                keep_size(a);
             }
         }
         WindowEvent::CloseRequested { api, .. } => {
-            if let Some(w) = a.handle.get_webview_window("main") {
-                let scale = w.scale_factor().unwrap_or(1.0);
-                // Windows: 0 by 0 while minimized, and maximized it is larger than a loose window can be
-                let own = cfg!(target_os = "macos")
-                    || matches!((w.is_minimized(), w.is_maximized()), (Ok(false), Ok(false)));
-                if let (Ok(size), Ok(false), true) = (w.inner_size(), w.is_fullscreen(), own) {
-                    let size = size.to_logical::<f64>(scale);
-                    let mut s = lock(&a.settings);
-                    (s.width, s.height) = (size.width, size.height);
-                    s.save(&a.dir);
-                }
-            }
+            keep_size(a);
             if !a.leave() {
                 // ends by itself once the files in progress are finished
                 api.prevent_close();
