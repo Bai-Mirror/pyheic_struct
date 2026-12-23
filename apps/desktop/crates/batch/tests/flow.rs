@@ -499,7 +499,8 @@ fn killed_while_moving() {
     assert_eq!(bin.names(), ["b.HEIC", "b.MOV"]);
     assert_eq!(j.tally().moved, 1);
 
-    // killed in between, and the other half was edited since: said, not moved
+    // killed in between, and the other half is not the same file any more: the user may have edited it, or it went
+    // and something else is there now. Nobody can say, so that is said, and nothing is moved
     let p = Place::new("kill4");
     live(&p, "b", 2);
     let j = p.job(trash());
@@ -509,9 +510,10 @@ fn killed_while_moving() {
     p.put("b.HEIC", b"edited");
     let j = p.thawed();
     let bin = Bin::new(&p);
-    assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
+    assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Vanished);
     assert!(bin.names().is_empty());
-    assert_eq!(j.tally().stay_by.get("split"), Some(&1));
+    assert_eq!(j.tally().vanished, 1);
+    assert!(j.stays(&all(), 0, 9).rows[0].detail.ends_with("b.HEIC"));
 }
 
 #[test]
@@ -1478,4 +1480,95 @@ fn the_numbers_before_are_those_after() {
         assert_eq!(sum, (size, got.len() as u64), "{name}");
         assert_eq!((t.movable, t.keep, t.shared), (go, keep, shared), "{name}");
     }
+}
+
+/// The move was cut off, and since then there is another file where the original was. That is not the original, so
+/// it must not pass for one that never moved.
+#[test]
+fn another_file_in_its_place_is_not_the_original() {
+    let other = |p: &Place, f: &str| fs::write(p.src.join(f), "another").unwrap();
+    // gone without a note, alone or with its movie
+    for (k, (last, photo)) in [("a.heic", "a.heic"), ("b.MOV", "b.HEIC")]
+        .into_iter()
+        .enumerate()
+    {
+        for reopened in [false, true] {
+            let p = Place::new(&format!("other-{k}-{reopened}"));
+            match last {
+                "a.heic" => drop(p.put("a.heic", &samsung(1))),
+                _ => live(&p, "b", 2),
+            }
+            let j = killed_after(&p, last);
+            other(&p, last);
+            if reopened {
+                j.check();
+            } else {
+                assert_eq!(j.let_go(&Bin::new(&p)), Some(false), "{last}");
+            }
+            j.hold(true).unwrap();
+            let rows = j.stays(&all(), 0, 9).rows;
+            assert_eq!(rows.len(), 1);
+            assert_eq!((&*rows[0].name, &*rows[0].why), (photo, "vanished"));
+            assert!(rows[0].detail.ends_with(last), "{}", rows[0].detail);
+            assert_eq!(fs::read(p.src.join(last)).unwrap(), b"another");
+        }
+    }
+
+    // it is known that the movie went: the photo follows it, and the other file is left alone
+    for off in [false, true] {
+        let p = Place::new(&format!("other-half-{off}"));
+        live(&p, "b", 2);
+        let j = p.job(trash());
+        work(&j, &Shelf::default(), &tear(&p, "b.HEIC", Some(p.freeze())));
+        drop(j);
+        other(&p, "b.MOV");
+        let j = p.thawed();
+        let mut bin = Bin::new(&p);
+        bin.off = off;
+        assert_eq!(j.let_go(&bin), Some(!off));
+        assert_eq!(fs::read(p.src.join("b.MOV")).unwrap(), b"another");
+        if !off {
+            assert_eq!((j.tally().moved, bin.names()), (1, vec!["b.HEIC".into()]));
+            continue;
+        }
+        // only what is really still there is named
+        let rows = j.stays(&all(), 0, 9).rows;
+        assert_eq!(rows[0].why, "split");
+        assert!(rows[0].detail.ends_with("b.HEIC") && !rows[0].detail.contains("b.MOV"));
+    }
+
+    // the photo is refused, and its movie cannot come back, because something else is there: that is not named
+    for cut_off in [false, true] {
+        let p = Place::new(&format!("other-refused-{cut_off}"));
+        live(&p, "b", 2);
+        let mut j = p.job(trash());
+        if cut_off {
+            work(&j, &Shelf::default(), &tear(&p, "b.HEIC", Some(p.freeze())));
+            drop(j);
+            j = p.thawed();
+        }
+        let mut bin = Bin::new(&p);
+        let place = p.src.join("b.MOV");
+        bin.before = Some(Box::new(move |f| {
+            if name(f) == "b.HEIC" {
+                fs::write(&place, "another").unwrap();
+            }
+        }));
+        bin.refuses = "b.HEIC";
+        work(&j, &Shelf::default(), &bin);
+        let rows = j.stays(&all(), 0, 9).rows;
+        assert_eq!(rows[0].why, "split");
+        assert!(rows[0].detail.ends_with("b.HEIC") && !rows[0].detail.contains("b.MOV"));
+    }
+
+    // changed before its turn came: it never moved, as before
+    let p = Place::new("other-never");
+    p.put("a.heic", &samsung(1));
+    let j = p.job(trash());
+    j.run(&Control::default(), &mut |_| {});
+    other(&p, "a.heic");
+    let bin = Bin::new(&p);
+    work(&j, &Shelf::default(), &bin);
+    assert_eq!(why(&j).get("a.heic").map(|w| &**w), Some("changed"));
+    assert!(bin.names().is_empty());
 }

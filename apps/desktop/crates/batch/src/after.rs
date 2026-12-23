@@ -148,10 +148,13 @@ fn seen(f: &File, roots: &[PathBuf]) -> Now {
 }
 
 /// How a move ended that was cut off, if that can be told already; not while the disk of what is left is away. A
-/// file that is gone is only known to be in the trash if that was written down.
+/// file that is gone is only known to be in the trash if that was written down. Another file in its place does not
+/// mean that it is still there.
 fn ended(i: u32, e: &Entry, files: &[File], states: &[Now]) -> Option<Line> {
     let all = files.iter().zip(states).enumerate();
-    let gone: Vec<_> = all.filter(|(_, (_, s))| matches!(s, Now::Gone)).collect();
+    let gone: Vec<_> = all
+        .filter(|(_, (_, s))| matches!(s, Now::Gone | Now::Changed))
+        .collect();
     let unseen = gone.iter().filter(|(k, _)| e.went.get(*k).is_none());
     let unseen: Vec<_> = unseen.map(|(_, (f, _))| shown(&f.0)).collect();
     if !unseen.is_empty() {
@@ -372,7 +375,7 @@ impl Job {
                 continue;
             };
             // nothing of it has gone
-            let whole = |f: &File| matches!(now(&f.0, f.1), Now::Here | Now::Changed);
+            let whole = |f: &File| matches!(now(&f.0, f.1), Now::Here);
             if only_torn && files.iter().all(whole) {
                 continue;
             }
@@ -446,13 +449,11 @@ impl Job {
         if any(|s| matches!(s, Now::Away)) {
             return Err(Stop::SourceGone);
         }
-        let left: Vec<&File> = files
-            .iter()
-            .zip(&states)
-            .filter(|(_, s)| !matches!(s, Now::Gone))
-            .map(|(f, _)| f)
-            .collect();
         let begun = e.fate == Fate::Moving;
+        // once it has begun, another file in the place of one that went is none of ours
+        let went = |s: &Now| matches!(s, Now::Gone) || begun && matches!(s, Now::Changed);
+        let left = files.iter().zip(&states).filter(|(_, s)| !went(s));
+        let left: Vec<&File> = left.map(|(f, _)| f).collect();
         if begun && let Some(l) = ended(i, e, files, &states) {
             return Ok(l);
         }
@@ -472,7 +473,7 @@ impl Job {
         if !half && any(|s| matches!(s, Now::Gone)) {
             return no("gone");
         }
-        if any(|s| matches!(s, Now::Changed)) {
+        if !begun && any(|s| matches!(s, Now::Changed)) {
             return no("changed");
         }
         if shared {
@@ -531,7 +532,14 @@ impl Job {
             if back && !half {
                 return stay(why, detail);
             }
-            let names = files.iter().filter(|f| f.0.symlink_metadata().is_ok());
+            let went =
+                |f: &File| !left.iter().any(|l| l.0 == f.0) || gone.iter().any(|g| g.0.0 == f.0);
+            let there = |f: &&File| match now(&f.0, f.1) {
+                Now::Here => true,
+                Now::Changed => !went(f),
+                _ => false,
+            };
+            let names = files.iter().filter(there);
             let names = names.map(|f| shown(&f.0));
             return stay("split", names.collect::<Vec<_>>().join("\n"));
         }
