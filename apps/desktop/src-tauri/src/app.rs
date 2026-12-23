@@ -721,11 +721,7 @@ impl App {
                 Arc::new(new.map_err(|e| e.to_string())?)
             }
             Stage::Stopped(j, _) | Stage::Resume(j) => {
-                let t = j.tally();
-                // stopped after everything was converted: there may be only originals or Photos left to do
-                if t.pending == 0 && t.to_move == 0 && t.not_in_photos == 0 {
-                    j.take().map_err(|e| e.to_string())?;
-                }
+                j.go_on().map_err(|e| e.to_string())?;
                 j.clone()
             }
             _ => return Ok(()),

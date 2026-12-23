@@ -605,6 +605,102 @@ fn after_stopping_here_nothing_moves_when_tried_again() {
     assert_eq!((j.tally().moved, j.ended()), (6, false));
 }
 
+/// Tries the only broken one again, and pauses while Photos is taking it: nothing is left to do then.
+fn paused_at_the_very_end(j: &Job, p: &Place, bin: &Bin) {
+    p.put("8.heic", &samsung(8));
+    assert_eq!(j.retry(&all(), &Control::default()).unwrap(), 1);
+    let c = std::sync::Arc::new(Control::default());
+    let stop = c.clone();
+    let shelf = Shelf {
+        during: Some(Box::new(move |_| stop.stop())),
+        ..Shelf::default()
+    };
+    assert_eq!(j.work(&c, &shelf, bin, &mut |_, _| {}), Stop::Paused);
+    assert_eq!((shelf.names().len(), j.tally().pending), (1, 0));
+}
+
+/// Going on after a pause is not a word about the originals: once stopped here, they stay until the user asks for
+/// the rest.
+#[test]
+fn going_on_does_not_undo_that_the_user_stopped_here() {
+    for (again, early) in [(false, false), (true, false), (false, true), (true, true)] {
+        let p = Place::new(&format!("goes-on-{again}-{early}"));
+        for i in 0..3 {
+            p.put(&format!("{i}.heic"), &samsung(i));
+        }
+        let s = samsung(8);
+        p.put("8.heic", &s[..s.len() * 2 / 3]);
+        let mut j = p.job(Plan {
+            trash: true,
+            ..library()
+        });
+        let (c, bin) = (Control::default(), Bin::new(&p));
+        if early {
+            // stopped before anything was converted
+            c.stop();
+            j.work(&c, &Shelf::default(), &bin, &mut |_, _| {});
+        } else {
+            // everything is in Photos, and the first original was about to move
+            j.run(&c, &mut |_| {});
+            j.hand_over(&c, &Shelf::default(), &mut |_| {});
+            assert_eq!(j.tally().to_move, 3);
+        }
+        j.hold(true).unwrap();
+        paused_at_the_very_end(&j, &p, &bin);
+        if again {
+            drop(j);
+            j = Job::open(&p.state()).unwrap().unwrap();
+        }
+        let left = if early { 3 } else { 0 };
+        for _ in 0..2 {
+            j.go_on().unwrap();
+            assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
+            assert_eq!((j.ended(), j.tally().left), (true, left));
+            assert_eq!((bin.names().len(), p.originals().len()), (0, 4));
+        }
+        // only this undoes it
+        j.take().unwrap();
+        assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
+        assert_eq!(
+            (bin.names().len(), j.tally().moved, j.ended()),
+            (4, 4, false)
+        );
+    }
+}
+
+/// Paused, one tried again, and paused once more when that one was done: going on means the others too.
+#[test]
+fn going_on_takes_what_had_to_wait_for_those_tried_again() {
+    let p = Place::new("waited");
+    for i in 0..3 {
+        p.put(&format!("{i}.heic"), &samsung(i));
+    }
+    let s = samsung(8);
+    p.put("8.heic", &s[..s.len() * 2 / 3]);
+    let j = p.job(library());
+    let (c, bin) = (Control::default(), Bin::new(&p));
+    c.stop();
+    j.work(&c, &Shelf::default(), &bin, &mut |_, _| {});
+    paused_at_the_very_end(&j, &p, &bin);
+    assert_eq!((j.ended(), j.tally().left), (false, 3));
+    j.go_on().unwrap();
+    assert_eq!(j.tally().pending, 3);
+    assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
+    assert_eq!((j.tally().done, j.tally().left), (4, 0));
+    // and nothing is taken early while there is still something to do
+    let p = Place::new("waits");
+    for i in 0..3 {
+        p.put(&format!("{i}.heic"), &samsung(i));
+    }
+    p.put("8.heic", &s[..s.len() * 2 / 3]);
+    let j = p.job(trash());
+    j.work(&c, &Shelf::default(), &bin, &mut |_, _| {});
+    p.put("8.heic", &samsung(8));
+    assert_eq!(j.retry(&all(), &Control::default()).unwrap(), 1);
+    j.go_on().unwrap();
+    assert_eq!((j.tally().pending, j.tally().left), (1, 3));
+}
+
 #[test]
 fn stopped_while_converting_nothing_has_moved_yet() {
     let p = Place::new("early");
