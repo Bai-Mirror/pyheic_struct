@@ -102,6 +102,15 @@ pub fn numbered(stem: &OsStr, n: u32) -> OsString {
     format!("{}{end}", t.get(..keep).unwrap_or(t).trim_end()).into()
 }
 
+/// The name again, without ` (2)`.
+pub fn without_number(stem: &str) -> &str {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    match stem.strip_suffix(')').and_then(|s| s.rsplit_once(" (")) {
+        Some((base, n)) if digits(n) => base,
+        _ => stem,
+    }
+}
+
 /// Characters that Windows and memory cards refuse. Only used after the original name was refused.
 pub fn safe(name: &OsStr) -> OsString {
     let t: String = name

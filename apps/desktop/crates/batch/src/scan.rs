@@ -2,6 +2,7 @@
 use crate::disk::{Code, Fault, Stamp, common_parent, core_fault, fault, in_cloud};
 use crate::job::{Entry, Notes, Src, State, Way};
 use crate::pace::{Gate, Pace};
+use crate::plan::{Which, made_beside};
 use crate::{Control, books, dest, lock};
 use motion_core::{Container, Error, FileSource, Kind, QUICK_HEAD, QUICK_TAIL, Source};
 use serde::{Deserialize, Serialize};
@@ -38,6 +39,9 @@ pub struct Counts {
     pub hidden: u64,
     /// Folders with earlier results of this program.
     pub ours: u64,
+    /// Files this program once made beside their originals, known by their names.
+    #[serde(default)]
+    pub made: u64,
 }
 
 impl Counts {
@@ -52,6 +56,7 @@ impl Counts {
         self.links += o.links;
         self.hidden += o.hidden;
         self.ours += o.ours;
+        self.made += o.made;
     }
 }
 
@@ -80,6 +85,8 @@ pub struct Found {
     pub base: Option<PathBuf>,
     pub counts: Counts,
     pub took: Duration,
+    /// See [`Found::choose`].
+    pub(crate) which: Which,
     pub(crate) dirs: Vec<Dir>,
     pub(crate) entries: Vec<Entry>,
 }
@@ -233,13 +240,14 @@ fn closer(path: &Path) -> Look {
         Container::Heic | Container::Jpeg => {}
         _ => return Look::Other,
     }
-    let samsung = i
-        .make
-        .is_some_and(|m| m.trim().eq_ignore_ascii_case("samsung"));
+    let make = i.make.unwrap_or_default();
+    let make = make.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+    let samsung = make.eq_ignore_ascii_case("samsung");
     // Samsung's trailer makes it Samsung's, even if the photo does not say who made it
     let other = matches!(i.kind, Kind::AndroidHeic | Kind::AndroidJpeg) && !samsung;
     match (i.issue, i.kind) {
-        _ if other => Look::Bad(Code::Coming, String::new()),
+        // who made it is all this program can say about it, and only if the photo itself says so
+        _ if other => Look::Bad(Code::Coming, make.chars().take(40).collect()),
         (Some(e), _) => fail(e),
         (None, k) if k.has_clip() => ready(path, jpeg),
         (None, _) => match i.content_id {
@@ -299,6 +307,7 @@ enum Said {
     Link,
     Hidden,
     Ours,
+    Made,
     File(u32, OsString, Look, Stamp),
 }
 
@@ -360,6 +369,7 @@ pub fn scan(roots: &[PathBuf], control: &Control, told: &mut dyn FnMut(&Progress
         base,
         counts,
         took: began.elapsed(),
+        which: Which::Both,
         dirs,
         entries,
     }))
@@ -430,6 +440,8 @@ fn walk(starts: Vec<Start>, control: &Control, say: &dyn Fn(Said), work: &dyn Fn
                         below.push((p, rel.join(&name)));
                     }
                 }
+                // only when met in a folder: a file the user chose by itself is meant
+                Ok(t) if t.is_file() && made_beside(&name) => say(Said::Made),
                 // pipes and devices are never opened; `look` checks again
                 _ => {
                     if !work((n, dir.clone(), name)) {
@@ -548,6 +560,11 @@ impl Collect {
             Said::Link => self.counts.links += 1,
             Said::Hidden => self.counts.hidden += 1,
             Said::Ours => self.counts.ours += 1,
+            Said::Made => {
+                self.counts.files += 1;
+                self.counts.made += 1;
+                p.files += 1;
+            }
             Said::File(dir, name, look, stamp) => {
                 self.counts.files += 1;
                 p.files += 1;
@@ -609,6 +626,8 @@ impl Collect {
             by_id.entry(&m.id).or_default().push(i);
         }
         let mut pairs = Vec::new();
+        // how many photos have the same movie
+        let mut uses: HashMap<Src, u32> = HashMap::new();
         let with_still: HashSet<&str> = self.stills.iter().map(|s| &*s.id).collect();
         for s in &self.stills {
             let Some(m) = by_id
@@ -619,6 +638,7 @@ impl Collect {
                     .push(Entry::bad(s.src.clone(), Code::Half, NO_MOVIE.into()));
                 continue;
             };
+            *uses.entry(m.src.clone()).or_default() += 1;
             if s.samsung {
                 self.counts.live += 1;
                 continue;
@@ -634,7 +654,10 @@ impl Collect {
         });
         for ((s, m, jpeg), notes) in pairs.into_iter().zip(notes) {
             self.entries.push(match notes? {
-                Ok(x) => Entry::ready(s, Some(m), Way::Samsung, jpeg, x),
+                Ok(x) => Entry {
+                    shared: uses.get(&m).is_some_and(|n| *n > 1),
+                    ..Entry::ready(s, Some(m), Way::Samsung, jpeg, x)
+                },
                 Err((code, detail)) => Entry {
                     movie: Some(m),
                     ..Entry::bad(s, code, detail)

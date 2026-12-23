@@ -1,4 +1,5 @@
-//! Where new files go: always into a folder of their own, next to the originals and never among them.
+//! The new folder: one of its own, next to the originals and never among them.
+use crate::books;
 pub use crate::disk::writable;
 use crate::disk::{Fault, fault};
 use serde::{Deserialize, Serialize};
@@ -93,6 +94,23 @@ pub fn propose(
             (!real_roots.iter().any(|r| place.starts_with(r))).then_some(p)
         })
         .next()
+}
+
+/// Take a new folder away again if there is nothing in it but this program's own notes.
+pub(crate) fn remove_if_unused(folder: &Path) {
+    let own = [MARKER, books::RESULTS, books::IMPORTED];
+    let Ok(list) = fs::read_dir(folder) else {
+        return;
+    };
+    let names: Vec<_> = list.map(|e| e.map(|e| e.file_name())).collect();
+    let mine = |n: &std::io::Result<OsString>| matches!(n, Ok(n) if own.iter().any(|o| n == *o));
+    if is_marked(folder) && names.iter().all(mine) {
+        // the marker last: whatever is left is still known as this program's
+        for n in own.iter().rev() {
+            let _ = fs::remove_file(folder.join(n));
+        }
+        let _ = fs::remove_dir(folder);
+    }
 }
 
 /// Make the folder and its marker. The folder above it has to exist, so an unplugged disk is not replaced by

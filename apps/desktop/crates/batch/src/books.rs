@@ -86,13 +86,17 @@ pub(crate) enum Earlier {
 /// The results in one new folder, by the content of their originals.
 #[derive(Default)]
 pub(crate) struct Results {
-    path: PathBuf,
+    /// Beside originals there is no book: nothing of this program's own is put among them.
+    path: Option<PathBuf>,
     state: Mutex<(HashMap<String, Made>, HashSet<String>)>,
     changed: Condvar,
 }
 
 impl Results {
     pub fn load(root: &Path) -> Self {
+        if root.as_os_str().is_empty() {
+            return Self::default();
+        }
         let path = root.join(RESULTS);
         let text = fs::read(&path).unwrap_or_default();
         let lines = text.split(|b| *b == b'\n');
@@ -101,7 +105,7 @@ impl Results {
             .map(|m| (m.k.clone(), m))
             .collect();
         Self {
-            path,
+            path: Some(path),
             state: Mutex::new((map, HashSet::new())),
             changed: Condvar::new(),
         }
@@ -161,8 +165,8 @@ impl Claim<'_> {
         let mut s = lock(&self.all.state);
         if s.0.get(&self.key) != Some(&m) {
             // without this line the result is still recognised by its name
-            if let Ok(t) = serde_json::to_string(&m) {
-                let _ = append(&self.all.path, &t, false);
+            if let (Some(path), Ok(t)) = (&self.all.path, serde_json::to_string(&m)) {
+                let _ = append(path, &t, false);
             }
             s.0.insert(self.key.clone(), m);
         }
@@ -199,6 +203,9 @@ impl Imported {
     /// Also what a new folder remembers itself, in case the program's own book was lost. The other way round, too:
     /// what is learned here goes into the program's book, because the folder may be the next to disappear.
     pub fn learn(&mut self, folder: &Path) {
+        if folder.as_os_str().is_empty() {
+            return;
+        }
         // Read by itself first. A `-` settles a `?` of this folder only: the same photo may have been cut off on
         // its way from another folder, and only the program's own book knows that.
         let mut here = Self::default();
@@ -248,7 +255,9 @@ impl Imported {
         let line = format!("{mark}{id}");
         append(&self.book, &line, mark != '-')?;
         // a folder that cannot be written to any more is no reason to stop
-        let _ = append(&folder.join(IMPORTED), &line, false);
+        if !folder.as_os_str().is_empty() {
+            let _ = append(&folder.join(IMPORTED), &line, false);
+        }
         self.apply(Some(mark), id);
         Ok(())
     }

@@ -32,8 +32,22 @@ pub enum Stop {
     DestDenied,
     /// The originals' folder or its disk is gone.
     SourceGone,
+    /// The user does not let this program into Photos.
+    PhotosDenied,
     /// The program cannot write its own notes; going on without them could mean doing things twice.
     Journal,
+}
+
+/// What is being done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    #[default]
+    Convert,
+    /// Handing new Live Photos to Photos.
+    Import,
+    /// Checking new files again and moving their originals to the trash.
+    Move,
 }
 
 /// Shown while running.
@@ -48,6 +62,10 @@ pub struct Live {
     pub current: String,
     pub width: usize,
     pub ms: u64,
+    pub phase: Phase,
+    /// How far a phase after converting is.
+    pub step: u64,
+    pub steps: u64,
 }
 
 enum Trouble {
@@ -86,13 +104,15 @@ impl Job {
         if !todo.is_empty() {
             self.tidy();
             let resumed = lock(&self.inner).entries.iter().any(|e| {
-                e.state == State::Done && e.dest == d || e.begun.as_ref().is_some_and(|b| b.1 == d)
+                e.state == State::Done && e.dest == d && !e.cleared
+                    || e.begun.as_ref().is_some_and(|b| b.1 == d)
             });
+            let beside = to.as_os_str().is_empty();
             // a folder that was there and is not any more has to be put back by the user
-            if resumed && !dest::is_marked(&to) {
+            if resumed && !beside && !dest::is_marked(&to) {
                 return Stop::DestGone;
             }
-            if let Err(f) = dest::prepare(&to, &source) {
+            if !beside && let Err(f) = dest::prepare(&to, &source) {
                 return match f {
                     Fault::Full => Stop::DiskFull,
                     Fault::Missing => Stop::DestGone,
@@ -132,6 +152,7 @@ impl Job {
                     current: lock(&run.current).to_string_lossy().into_owned(),
                     width: pace.width(),
                     ms: began.elapsed().as_millis() as u64,
+                    ..Live::default()
                 });
             }
         });
@@ -197,6 +218,14 @@ impl Run<'_> {
         }
     }
 
+    /// No new folder: results go to where their originals are, and `Task::rel` is that whole path.
+    fn beside(&self) -> bool {
+        self.to.as_os_str().is_empty()
+    }
+    fn dest_there(&self) -> bool {
+        self.beside() || dest::is_marked(&self.to)
+    }
+
     fn halt(&self, s: Stop) {
         lock(&self.stop).get_or_insert(s);
         self.gate.close();
@@ -209,7 +238,7 @@ impl Run<'_> {
             i,
             file: g.path(&e.file),
             movie: e.movie.as_ref().map(|m| g.path(m)),
-            rel: g.rel(&e),
+            rel: g.home(&e, self.beside()),
             e,
         })
     }
@@ -249,10 +278,13 @@ impl Run<'_> {
     fn dest_trouble(&self, f: Fault, detail: String) -> Result<Trouble, ()> {
         Ok(match f {
             Fault::Full => All(Stop::DiskFull),
-            _ if !dest::is_marked(&self.to) => All(Stop::DestGone),
+            _ if !self.dest_there() => All(Stop::DestGone),
             Fault::TooLong => One(Code::TooLong, detail),
             Fault::BadName => return Err(()),
-            Fault::Denied if !crate::disk::writable(&self.to) => All(Stop::DestDenied),
+            // beside originals every folder has its own rules
+            Fault::Denied if !self.beside() && !crate::disk::writable(&self.to) => {
+                All(Stop::DestDenied)
+            }
             Fault::Denied | Fault::Missing => One(Code::DestRefused, detail),
             Fault::Busy => One(Code::Busy, detail),
             Fault::Other => One(Code::Other, detail),
@@ -261,7 +293,7 @@ impl Run<'_> {
 
     fn convert(&self, t: &Task) -> Result<Finding, Trouble> {
         self.unchanged(t)?;
-        if !dest::is_marked(&self.to) {
+        if !self.dest_there() {
             return Err(All(Stop::DestGone));
         }
         let files = std::iter::once(&t.file).chain(&t.movie);
@@ -315,14 +347,20 @@ impl Run<'_> {
 
     /// `Err(None)`: the new place does not take a name like this.
     fn attempt(&self, t: &Task, tame: bool) -> Result<Finding, Option<Trouble>> {
-        let rel = if tame {
+        let rel = if tame && !self.beside() {
             names::safe_path(&t.rel)
         } else {
             t.rel.clone()
         };
         let folder = self.to.join(&rel);
         let place = |f: Fault, m: String| self.dest_trouble(f, m).ok();
-        if let Err(e) = fs::create_dir_all(&folder) {
+        // the originals' own folder is there, or something is wrong
+        let made = if self.beside() {
+            fs::read_dir(&folder).map(drop)
+        } else {
+            fs::create_dir_all(&folder)
+        };
+        if let Err(e) = made {
             return Err(place(fault(&e), e.to_string()));
         }
         let fit = |s: &OsStr| {
@@ -333,9 +371,9 @@ impl Run<'_> {
             }
         };
         // Results without a line in the book, as after a crash or if it was deleted: compared byte for byte.
-        let plain = Path::new(&t.e.file.name).file_stem().unwrap_or_default();
+        let plain = lock(&self.job.inner).base(&t.e);
         for n in 1.. {
-            let stem = fit(&names::numbered(plain, n));
+            let stem = fit(&names::numbered(&plain, n));
             let files = t.e.results(&folder, &stem);
             if !files.iter().all(|f| f.is_file()) {
                 break;

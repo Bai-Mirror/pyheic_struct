@@ -1,0 +1,423 @@
+//! What happens after converting, and only then: hand new Live Photos to Photos, move originals to the trash,
+//! clear out what was only made on the way to Photos.
+//!
+//! Every step is written down before it is taken and again when it is over, so that a program that was killed in
+//! between finds out what happened instead of doing it twice. Nothing in here deletes an original: the only way
+//! an original leaves its place is [`Trash::put`].
+use crate::books;
+use crate::disk::{Fault, Stamp, fault};
+use crate::job::{Entry, Fate, Job, Line, State};
+use crate::plan::Where;
+use crate::run::{Live, Phase, Stop};
+use crate::{Control, dest, lock};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+/// The Photos library, or something that stands in for it in tests.
+pub trait Photos: Sync {
+    /// May be asked before every batch; the system asks the user only once.
+    fn allowed(&self, album: bool) -> bool;
+    /// Both files as one Live Photo. When this returns `Ok`, the library has it.
+    fn add(&self, photo: &Path, movie: &Path, album: Option<&str>) -> Result<(), String>;
+}
+
+/// The system's trash, or something that stands in for it in tests.
+pub trait Trash: Sync {
+    /// Is there a trash for this file's disk? Without one nothing is moved, let alone deleted.
+    fn has(&self, file: &Path) -> bool;
+    /// Move it there. Never deletes, whatever happens. [`NO_TRASH`] if it turns out that there is none. Returns where it is now, if the system says so.
+    fn put(&self, file: &Path) -> Result<Option<PathBuf>, String>;
+}
+
+/// See [`Trash::put`].
+pub const NO_TRASH: &str = "no trash";
+
+/// How handing over to Photos is going, or went.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Handed {
+    pub running: bool,
+    pub done: u64,
+    pub total: u64,
+    /// Photos did not take these.
+    pub refused: u64,
+    /// Not handed over, because the files are not what was written.
+    pub spoiled: u64,
+    /// `denied`, `notes` (nothing can be written down), or what Photos said.
+    pub error: Option<String>,
+}
+
+/// Why an original stayed although the user wanted it moved. Stable words, used by the windows. The first group
+/// is known beforehand, the second is found out when its turn comes.
+pub const STAYS: [&str; 15] = [
+    "lost",
+    "known",
+    "shared",
+    "unsure",
+    "not_in_photos",
+    "waiting",
+    "stopped",
+    "failed",
+    // ----
+    "changed",
+    "gone",
+    "unread",
+    "no_trash",
+    "refused",
+    "split",
+    "photos_before",
+];
+
+/// One original file.
+enum Now {
+    Here,
+    Gone,
+    Changed,
+    /// Its disk or folder is not there, which says nothing about the file.
+    Away,
+}
+
+fn now(p: &Path, want: Stamp) -> Now {
+    match fs::symlink_metadata(p) {
+        Ok(m) if m.is_file() && Stamp::of(&m) == want => Now::Here,
+        Ok(_) => Now::Changed,
+        Err(e) if fault(&e) == Fault::Missing => {
+            if p.parent().is_some_and(Path::is_dir) {
+                Now::Gone
+            } else {
+                Now::Away
+            }
+        }
+        Err(_) => Now::Changed,
+    }
+}
+
+/// Out of the trash again, to where it was. Never over another file.
+fn put_back(from: &Path, to: &Path, want: Stamp) -> bool {
+    to.symlink_metadata().is_err()
+        && fs::rename(from, to).is_ok()
+        && matches!(now(to, want), Now::Here)
+}
+
+type File = (PathBuf, Stamp);
+
+impl Job {
+    /// Everything the user chose, from converting to the last original. Can be stopped and called again; it goes
+    /// on where it was.
+    pub fn work(
+        &self,
+        control: &Control,
+        photos: &dyn Photos,
+        trash: &dyn Trash,
+        told: &mut dyn FnMut(&Live, &Handed),
+    ) -> Stop {
+        let mut handed = Handed::default();
+        let stop = self.run(control, &mut |l| told(l, &handed));
+        if stop != Stop::Finished {
+            return stop;
+        }
+        let began = Instant::now();
+        let t = self.tally();
+        let mut live = Live {
+            done: t.done,
+            failed: t.failed,
+            total: t.total,
+            ..Live::default()
+        };
+        let mut stop = None;
+        if self.plan().place == Where::Library {
+            handed = self.hand_over(control, photos, &mut |h| {
+                (live.phase, live.step, live.steps) = (Phase::Import, h.done, h.total);
+                live.ms = began.elapsed().as_millis() as u64;
+                told(&live, h);
+            });
+            stop = match handed.error.as_deref() {
+                Some("denied") => Some(Stop::PhotosDenied),
+                Some("notes") => Some(Stop::Journal),
+                _ if control.stopped() => Some(Stop::Paused),
+                _ => None,
+            };
+        }
+        if stop.is_none() && self.plan().trash {
+            stop = self.move_originals(control, trash, &mut |step, steps, name| {
+                (live.phase, live.step, live.steps) = (Phase::Move, step, steps);
+                live.current = name.to_string_lossy().into_owned();
+                live.ms = began.elapsed().as_millis() as u64;
+                told(&live, &handed);
+            });
+        }
+        told(&live, &handed);
+        if stop.is_none() && self.clear_out().is_err() {
+            stop = Some(Stop::Journal);
+        }
+        if self.ran(began.elapsed()).is_err() {
+            stop = stop.or(Some(Stop::Journal));
+        }
+        stop.unwrap_or(Stop::Finished)
+    }
+
+    /// Give Photos what it has not got yet. One at a time, each written down before and after: a crash leaves at
+    /// most one in doubt, and one that Photos refuses does not hold up the others.
+    pub fn hand_over(
+        &self,
+        control: &Control,
+        photos: &dyn Photos,
+        told: &mut dyn FnMut(&Handed),
+    ) -> Handed {
+        let list = self.to_import();
+        let mut h = Handed {
+            total: list.len() as u64,
+            ..Handed::default()
+        };
+        if list.is_empty() {
+            return h;
+        }
+        let plan = self.plan();
+        // an album is something the user chose for this way of saving, not for a click afterwards
+        let album = plan.album.filter(|_| plan.place == Where::Library);
+        if !photos.allowed(album.is_some()) {
+            h.error = Some("denied".into());
+            return h;
+        }
+        h.running = true;
+        let mut in_a_row = 0;
+        for x in &list {
+            if control.stopped() {
+                break;
+            }
+            told(&h);
+            h.done += 1;
+            if !x.intact() {
+                h.spoiled += 1;
+                continue;
+            }
+            // with the first line, a later run knows that it was this batch that asked
+            if self.asking(x.i).is_err() || self.importing(x).is_err() {
+                h.error = Some("notes".into());
+                break;
+            }
+            let r = photos.add(&x.photo, &x.movie, album.as_deref());
+            let noted = self.import_ended(x, r.is_ok());
+            in_a_row = if r.is_ok() { 0 } else { in_a_row + 1 };
+            if let Err(e) = r {
+                h.refused += 1;
+                h.error = Some(e);
+            }
+            if noted.is_err() {
+                h.error = Some("notes".into());
+            }
+            // Photos is not taking anything at all
+            if in_a_row >= 5 || noted.is_err() {
+                break;
+            }
+        }
+        h.running = false;
+        told(&h);
+        h
+    }
+
+    /// Originals whose turn has come go to the trash, one photo after the other. `None`: all were looked at.
+    fn move_originals(
+        &self,
+        control: &Control,
+        trash: &dyn Trash,
+        told: &mut dyn FnMut(u64, u64, &Path),
+    ) -> Option<Stop> {
+        let (list, uses) = {
+            let g = lock(&self.inner);
+            let books = lock(&self.imported);
+            let mut uses: HashMap<PathBuf, u32> = HashMap::new();
+            for e in g.entries.iter().filter(|e| e.state != State::Fine) {
+                for s in std::iter::once(&e.file).chain(&e.movie) {
+                    *uses.entry(g.path(s)).or_default() += 1;
+                }
+            }
+            let due = |e: &Entry| g.stays(e, &books) == Some("waiting");
+            let list = g.entries.iter().enumerate().filter(|(_, e)| due(e));
+            (list.map(|(i, _)| i as u32).collect::<Vec<_>>(), uses)
+        };
+        let all = list.len() as u64;
+        for (n, i) in list.into_iter().enumerate() {
+            if control.stopped() {
+                return Some(Stop::Paused);
+            }
+            let Some((e, files, made)) = self.originals(i) else {
+                continue;
+            };
+            told(n as u64, all, files.first().map_or(Path::new(""), |f| &f.0));
+            let shared = files.iter().any(|f| uses.get(&f.0).is_some_and(|n| *n > 1));
+            let line = match self.move_one(i, &e, &files, &made, shared, trash) {
+                Ok(l) => l,
+                Err(s) => return Some(s),
+            };
+            if self.record(line).is_err() {
+                return Some(Stop::Journal);
+            }
+        }
+        None
+    }
+
+    fn originals(&self, i: u32) -> Option<(Entry, Vec<File>, Vec<PathBuf>)> {
+        let g = lock(&self.inner);
+        let e = g.entries.get(i as usize)?.clone();
+        // The movie first: if anything goes wrong in between, the picture is still where the user knows it.
+        let files = e.movie.iter().chain(std::iter::once(&e.file));
+        let files = files.map(|s| (g.path(s), s.stamp)).collect();
+        let made = match &e.pair {
+            // Photos has said that it has it, and there may be no other files
+            Some(p) if e.asked && lock(&self.imported).done.contains(p) => vec![],
+            _ => e.results(&g.dests.get(e.dest as usize)?.join(&e.made), &e.stem),
+        };
+        Some((e, files, made))
+    }
+
+    /// The line that says how it ended.
+    fn move_one(
+        &self,
+        i: u32,
+        e: &Entry,
+        files: &[File],
+        made: &[PathBuf],
+        shared: bool,
+        trash: &dyn Trash,
+    ) -> Result<Line, Stop> {
+        let stay = |why: &str, detail: String| {
+            Ok(Line::Stay {
+                i,
+                why: why.into(),
+                detail,
+            })
+        };
+        let states: Vec<Now> = files.iter().map(|f| now(&f.0, f.1)).collect();
+        let any = |f: fn(&Now) -> bool| states.iter().any(f);
+        if any(|s| matches!(s, Now::Away)) {
+            return Err(Stop::SourceGone);
+        }
+        let left: Vec<&File> = files
+            .iter()
+            .zip(&states)
+            .filter(|(_, s)| !matches!(s, Now::Gone))
+            .map(|(f, _)| f)
+            .collect();
+        let begun = e.fate == Fate::Moving;
+        // killed after the last file had gone and before that was written down
+        if begun && left.is_empty() {
+            return Ok(Line::Moved { i });
+        }
+        // killed between photo and movie: this program moved one of them, so the other has to follow
+        let half = begun && left.len() < files.len();
+        let still = || {
+            let names = left.iter().map(|f| f.0.to_string_lossy().into_owned());
+            names.collect::<Vec<_>>().join("\n")
+        };
+        let no = |why: &str| {
+            if half {
+                stay("split", still())
+            } else {
+                stay(why, String::new())
+            }
+        };
+        if !half && any(|s| matches!(s, Now::Gone)) {
+            return no("gone");
+        }
+        if any(|s| matches!(s, Now::Changed)) {
+            return no("changed");
+        }
+        if shared {
+            return no("shared");
+        }
+        if !files.iter().all(|f| trash.has(&f.0)) {
+            return no("no_trash");
+        }
+        // Read again from the first to the last byte, at the place where it is going to stay.
+        let made: Vec<&Path> = made.iter().map(PathBuf::as_path).collect();
+        if !made.is_empty() && !books::intact(&made, &e.sums) {
+            return no("unread");
+        }
+        self.moving(i).map_err(|_| Stop::Journal)?;
+        let mut gone: Vec<(&File, Option<PathBuf>)> = Vec::new();
+        for f in &left {
+            // reading the results took a while
+            let failed = match now(&f.0, f.1) {
+                Now::Here => match trash.put(&f.0) {
+                    Ok(to) => {
+                        gone.push((f, to));
+                        let there = f.0.symlink_metadata().is_ok();
+                        there.then(|| ("refused", "still there".into()))
+                    }
+                    Err(why) if why == NO_TRASH => Some(("no_trash", String::new())),
+                    Err(why) => Some(("refused", why)),
+                },
+                _ => Some(("changed", String::new())),
+            };
+            let Some((why, detail)) = failed else {
+                continue;
+            };
+            // both or none: what has gone already comes back
+            let mut back = gone.iter().rev();
+            let back = back.all(|(f, to)| to.as_ref().is_some_and(|t| put_back(t, &f.0, f.1)));
+            if back && !half {
+                return stay(why, detail);
+            }
+            let names = files.iter().filter(|f| f.0.symlink_metadata().is_ok());
+            let names = names.map(|f| f.0.to_string_lossy().into_owned());
+            return stay("split", names.collect::<Vec<_>>().join("\n"));
+        }
+        Ok(Line::Moved { i })
+    }
+
+    /// Files that were only made for Photos, and that Photos has. Files from earlier batches stay, and so does
+    /// anything that is not exactly what the converter wrote.
+    pub fn clear_out(&self) -> std::io::Result<()> {
+        if self.plan().place != Where::Library {
+            return Ok(());
+        }
+        let list: Vec<(u32, Entry, PathBuf)> = {
+            let g = lock(&self.inner);
+            let books = lock(&self.imported);
+            let has = |e: &Entry| e.pair.as_ref().is_some_and(|p| books.done.contains(p));
+            let all = g.entries.iter().enumerate();
+            all.filter(|(_, e)| e.state == State::Done && !e.known && !e.cleared && has(e))
+                .filter_map(|(i, e)| {
+                    Some((i as u32, e.clone(), g.dests.get(e.dest as usize)?.clone()))
+                })
+                .collect()
+        };
+        let mut roots: Vec<PathBuf> = Vec::new();
+        for (i, e, root) in list {
+            if !dest::is_marked(&root) {
+                continue;
+            }
+            let folder = root.join(&e.made);
+            let files = e.results(&folder, &e.stem);
+            // from last to first, so that a movie without its photo is the worst that is left
+            for (f, s) in files.iter().zip(&e.sums).rev() {
+                if books::intact(&[f], std::slice::from_ref(s)) {
+                    let _ = fs::remove_file(f);
+                }
+            }
+            if files.iter().any(|f| f.symlink_metadata().is_ok()) {
+                continue;
+            }
+            self.record(Line::Cleared { i })?;
+            // only empty ones can be removed this way
+            for p in folder
+                .ancestors()
+                .take_while(|p| *p != root && p.starts_with(&root))
+            {
+                if fs::remove_dir(p).is_err() {
+                    break;
+                }
+            }
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        for r in roots {
+            dest::remove_if_unused(&r);
+        }
+        Ok(())
+    }
+}

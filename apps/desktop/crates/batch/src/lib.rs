@@ -1,27 +1,34 @@
 //! Everything the desktop program does with files: look through folders, pair Live Photos, convert, remember.
 //!
 //! Rules that hold everywhere in this crate:
-//! - Originals are opened for reading only. The only files ever deleted are ones this program has just made
-//!   itself, inside a folder that carries its own marker ([`dest::MARKER`]).
+//! - Originals are opened for reading only. They stay where they are, unless the user chose for this one batch
+//!   that they go to the system's trash ([`Trash`]); then only those go whose new files were read again and found
+//!   complete. No original is ever deleted or replaced.
+//! - The only files ever deleted are ones this program has just made itself.
 //! - Nothing is ever replaced; a taken name means another name.
 //! - Whatever happens to a file has a [`Code`], and every file is accounted for in the totals.
 #![forbid(unsafe_code)]
 
+mod after;
 pub mod books;
 pub mod dest;
 mod disk;
 mod job;
 mod names;
 mod pace;
+mod plan;
 mod run;
 mod scan;
 
+pub use after::{Handed, NO_TRASH, Photos, STAYS, Trash};
 pub use disk::{Code, free_space};
 pub use job::{
-    Entry, Filter, HintRow, Import, Job, LossRow, Note, Page, Row, Src, State, Tally, Way,
+    Entry, Fate, Filter, HintRow, Import, Job, LossRow, Note, Page, Row, SkipRow, Src, State,
+    StayRow, Tally, Way,
 };
 pub use pace::Pace;
-pub use run::{Live, Stop};
+pub use plan::{Plan, SUFFIXES, Where, Which};
+pub use run::{Live, Phase, Stop};
 pub use scan::{Counts, Found, Progress, ScanEnd, scan};
 
 use std::sync::atomic::{AtomicBool, Ordering};

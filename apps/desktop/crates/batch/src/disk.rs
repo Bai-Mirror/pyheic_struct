@@ -147,7 +147,7 @@ pub fn core_fault(e: &Error) -> Option<Fault> {
 }
 
 /// Size and modification time: enough to notice that an original changed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct Stamp(pub u64, pub i64, pub u32);
 
 impl Stamp {
