@@ -29,10 +29,18 @@ mod mac {
         let name = t("照样", "Still Moves");
         let start = item("start", t("开始转", "Start"), "Cmd+Enter")?;
         let pause = item("pause", t("暂停", "Pause"), "Cmd+.")?;
-        let new = item("reveal", t("在访达中显示新文件", "Show New Files in Finder"), "Cmd+Shift+R")?;
+        let new = item(
+            "reveal",
+            t("在访达中显示新文件", "Show New Files in Finder"),
+            "Cmd+Shift+R",
+        )?;
         let list = item("problems", t("问题清单", "Problems"), "Cmd+L")?;
         let find = item("find", t("查找…", "Find…"), "Cmd+F")?;
-        let add = item("pick", t("添加照片或文件夹…", "Add Photos or Folders…"), "Cmd+O")?;
+        let add = item(
+            "pick",
+            t("添加照片或文件夹…", "Add Photos or Folders…"),
+            "Cmd+O",
+        )?;
         let window = Submenu::with_items(
             h,
             t("窗口", "Window"),
@@ -121,7 +129,9 @@ mod mac {
         h.set_menu(menu)?;
         let _ = window.set_as_windows_menu_for_nsapp();
         let _ = help.set_as_help_menu_for_nsapp();
-        *lock(&ITEMS) = [start, pause, new, list, find, add].map(|i| (i, true)).into();
+        *lock(&ITEMS) = [start, pause, new, list, find, add]
+            .map(|i| (i, true))
+            .into();
         *lock(&LAST) = None;
         Ok(())
     }

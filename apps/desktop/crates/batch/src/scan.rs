@@ -1,6 +1,6 @@
 //! Look through folders. Reads only the two ends of ordinary files, and never writes anything.
 use crate::disk::{Code, Fault, Stamp, common_parent, core_fault, fault, in_cloud};
-use crate::job::{Entry, Note, Src, State, Way};
+use crate::job::{Entry, Notes, Src, State, Way};
 use crate::pace::{Gate, Pace};
 use crate::{Control, books, dest, lock};
 use motion_core::{Container, Error, FileSource, Kind, QUICK_HEAD, QUICK_TAIL, Source};
@@ -96,9 +96,18 @@ pub(crate) enum Look {
     Other,
     Plain,
     Video,
-    Clip { jpeg: bool, lost: Vec<Note> },
-    Still { jpeg: bool, id: String, samsung: bool },
-    Movie { id: String },
+    Clip {
+        jpeg: bool,
+        notes: Notes,
+    },
+    Still {
+        jpeg: bool,
+        id: String,
+        samsung: bool,
+    },
+    Movie {
+        id: String,
+    },
     Bad(Code, String),
 }
 
@@ -172,7 +181,12 @@ pub(crate) fn look(path: &Path, b: &mut Buffers) -> (Look, Stamp, u64) {
             };
             return Ok((look, 4096));
         }
-        fill(&mut f, &mut b.head, 0, total.min(QUICK_HEAD as u64) as usize)?;
+        fill(
+            &mut f,
+            &mut b.head,
+            0,
+            total.min(QUICK_HEAD as u64) as usize,
+        )?;
         let n = total.min(QUICK_TAIL as u64);
         fill(&mut f, &mut b.tail, total - n, n as usize)?;
         let used = (QUICK_HEAD + QUICK_TAIL) as u64;
@@ -219,7 +233,9 @@ fn closer(path: &Path) -> Look {
         Container::Heic | Container::Jpeg => {}
         _ => return Look::Other,
     }
-    let samsung = i.make.is_some_and(|m| m.trim().eq_ignore_ascii_case("samsung"));
+    let samsung = i
+        .make
+        .is_some_and(|m| m.trim().eq_ignore_ascii_case("samsung"));
     // Samsung's trailer makes it Samsung's, even if the photo does not say who made it
     let other = matches!(i.kind, Kind::AndroidHeic | Kind::AndroidJpeg) && !samsung;
     match (i.issue, i.kind) {
@@ -239,20 +255,20 @@ fn closer(path: &Path) -> Look {
 
 fn ready(path: &Path, jpeg: bool) -> Look {
     match forecast(path, None) {
-        Ok(lost) => Look::Clip { jpeg, lost },
+        Ok(notes) => Look::Clip { jpeg, notes },
         Err((code, detail)) => Look::Bad(code, detail),
     }
 }
 
-/// What the converter would leave out, from the converter itself.
-pub(crate) fn forecast(photo: &Path, movie: Option<&Path>) -> Result<Vec<Note>, (Code, String)> {
+/// What the converter would leave out or point out, from the converter itself.
+pub(crate) fn forecast(photo: &Path, movie: Option<&Path>) -> Result<Notes, (Code, String)> {
     let r = || {
         let photo = FileSource::open(photo)?;
         let movie = movie.map(FileSource::open).transpose()?;
         motion_core::forecast(&photo, movie.as_ref().map(|m| m as &dyn Source))
     };
     match r() {
-        Ok(r) => Ok(r.dropped.into_iter().map(Note::from).collect()),
+        Ok(r) => Ok(r.into()),
         Err(e) => Err((error_code(&e), e.to_string())),
     }
 }
@@ -550,9 +566,10 @@ impl Collect {
                         p.plain += 1;
                         self.counts.plain += 1;
                     }
-                    Look::Clip { jpeg, lost } => {
+                    Look::Clip { jpeg, notes } => {
                         p.to_iphone += 1;
-                        self.entries.push(Entry::ready(src, None, Way::Iphone, jpeg, lost));
+                        self.entries
+                            .push(Entry::ready(src, None, Way::Iphone, jpeg, notes));
                     }
                     Look::Still { jpeg, id, samsung } => {
                         half(&id, 1);
@@ -612,10 +629,12 @@ impl Collect {
             let d = self.dirs.get(s.dir as usize);
             d.map_or_else(PathBuf::new, |d| d.path.join(&s.name))
         };
-        let notes = each(&pairs, control, |(s, m, _)| forecast(&path(s), Some(&path(m))));
+        let notes = each(&pairs, control, |(s, m, _)| {
+            forecast(&path(s), Some(&path(m)))
+        });
         for ((s, m, jpeg), notes) in pairs.into_iter().zip(notes) {
             self.entries.push(match notes? {
-                Ok(lost) => Entry::ready(s, Some(m), Way::Samsung, jpeg, lost),
+                Ok(x) => Entry::ready(s, Some(m), Way::Samsung, jpeg, x),
                 Err((code, detail)) => Entry {
                     movie: Some(m),
                     ..Entry::bad(s, code, detail)
@@ -647,7 +666,11 @@ impl Collect {
                 same.entry(size(e)).or_default().push(i);
             }
         }
-        let mut list: Vec<usize> = same.into_values().filter(|v| v.len() > 1).flatten().collect();
+        let mut list: Vec<usize> = same
+            .into_values()
+            .filter(|v| v.len() > 1)
+            .flatten()
+            .collect();
         list.sort();
         let path = |s: &Src| Some(self.dirs.get(s.dir as usize)?.path.join(&s.name));
         let keys = each(&list, control, |i| {
@@ -761,18 +784,13 @@ impl Entry {
             ..Self::new(file)
         }
     }
-    pub(crate) fn ready(
-        file: Src,
-        movie: Option<Src>,
-        way: Way,
-        jpeg: bool,
-        lost: Vec<Note>,
-    ) -> Self {
+    pub(crate) fn ready(file: Src, movie: Option<Src>, way: Way, jpeg: bool, notes: Notes) -> Self {
         Self {
             movie,
             way: Some(way),
             jpeg,
-            lost,
+            lost: notes.lost,
+            hints: notes.hints,
             ..Self::new(file)
         }
     }

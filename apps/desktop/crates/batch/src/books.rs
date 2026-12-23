@@ -1,6 +1,6 @@
 //! Two small lists that outlive a batch: which originals have results in a new folder, and which Live Photos
 //! Photos already has. Lines are only ever added; one that a crash cut off is skipped.
-use crate::job::Note;
+use crate::job::{Finished, Note};
 use crate::{lock, names};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -71,6 +71,8 @@ pub(crate) struct Made {
     pub sums: Vec<String>,
     pub pair: Option<String>,
     pub lost: Vec<Note>,
+    #[serde(default)]
+    pub hints: Vec<Note>,
 }
 
 /// What became of an earlier result.
@@ -146,21 +148,15 @@ impl Claim<'_> {
             Earlier::None
         }
     }
-    pub fn note(
-        &self,
-        folder: &Path,
-        stem: &std::ffi::OsStr,
-        sums: &[String],
-        pair: Option<String>,
-        lost: &[Note],
-    ) {
+    pub fn note(&self, stem: &std::ffi::OsStr, made: &Finished) {
         let m = Made {
             k: self.key.clone(),
-            folder: folder.into(),
+            folder: made.folder.clone(),
             stem: stem.into(),
-            sums: sums.to_vec(),
-            pair,
-            lost: lost.to_vec(),
+            sums: made.sums.clone(),
+            pair: made.pair.clone(),
+            lost: made.lost.clone(),
+            hints: made.hints.clone(),
         };
         let mut s = lock(&self.all.state);
         if s.0.get(&self.key) != Some(&m) {

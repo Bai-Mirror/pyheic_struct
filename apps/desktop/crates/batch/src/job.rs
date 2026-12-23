@@ -6,11 +6,11 @@
 use crate::books::Imported;
 use crate::disk::{Code, Stamp, fault};
 use crate::names::{self, key, numbered};
-use crate::scan::{
-    Buffers, Counts, Dir, Found, Folders, Look, NO_MOVIE, NO_PHOTO, Progress, Start, forecast,
-    go, look,
-};
 use crate::run::SPOILED;
+use crate::scan::{
+    Buffers, Counts, Dir, Folders, Found, Look, NO_MOVIE, NO_PHOTO, Progress, Start, forecast, go,
+    look,
+};
 use crate::{Control, books, dest, lock};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -44,6 +44,23 @@ impl From<motion_core::Notice> for Note {
             code: n.code.into(),
             detail: n.detail,
             important: n.important,
+        }
+    }
+}
+
+/// What the converter says about one photo. Only `lost` can be a reason to keep the original.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Notes {
+    pub lost: Vec<Note>,
+    pub hints: Vec<Note>,
+}
+
+impl From<motion_core::Report> for Notes {
+    fn from(r: motion_core::Report) -> Self {
+        let list = |l: Vec<motion_core::Notice>| l.into_iter().map(Note::from).collect();
+        Self {
+            lost: list(r.dropped),
+            hints: list(r.hints),
         }
     }
 }
@@ -87,6 +104,10 @@ pub struct Entry {
     pub dest: u16,
     /// Before converting: a forecast. Afterwards: the converter's report.
     pub lost: Vec<Note>,
+    /// Nothing is lost, but the result may surprise. From the same two sources. Batches begun with an older
+    /// version have none.
+    #[serde(default)]
+    pub hints: Vec<Note>,
     /// Trouble noticed while looking, so it was never part of the work.
     pub at_scan: bool,
     /// Folder of the result below the new folder, if there is one.
@@ -116,6 +137,7 @@ impl Entry {
             stem: OsString::new(),
             dest: 0,
             lost: Vec::new(),
+            hints: Vec::new(),
             at_scan: false,
             made: PathBuf::new(),
             pair: None,
@@ -221,6 +243,8 @@ pub(crate) struct Finished {
     #[serde(default)]
     pub sums: Vec<String>,
     pub lost: Vec<Note>,
+    #[serde(default)]
+    pub hints: Vec<Note>,
 }
 
 const VERSION: u32 = 2;
@@ -310,6 +334,9 @@ pub struct Tally {
     pub keep_by: BTreeMap<String, u64>,
     /// Converted, and only small notes of the phone are missing.
     pub minor: u64,
+    /// Photos with a hint, by hint. They are not counted as lacking anything.
+    pub hinted: u64,
+    pub hint_by: BTreeMap<String, u64>,
     /// Results that Photos already has, from this batch or an earlier one.
     pub imported: u64,
     /// The program died while Photos was taking these, so it may have them or not.
@@ -346,9 +373,18 @@ pub struct LossRow {
     pub notes: Vec<Note>,
 }
 
+/// One line in the list of hints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HintRow {
+    pub i: u32,
+    pub name: String,
+    pub folder: String,
+    pub notes: Vec<Note>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Filter {
-    /// Problems: codes. Losses: `keep`, `minor` or codes of notes. Empty: all.
+    /// Problems and hints: codes. Losses: `keep`, `minor` or codes of notes. Empty: all.
     pub kinds: Vec<String>,
     pub text: String,
 }
@@ -467,13 +503,15 @@ impl Job {
             .filter(|e| !e.stem.is_empty())
             .map(|e| inner.key_of(e, &e.stem))
             .collect();
-        Ok(Some(Self {
-            inner: Mutex::new(inner),
-            journal: Mutex::new(Journal { file: f, len: good }),
-            path,
-            imported: Mutex::new(Imported::load(state.join(BOOK))),
-        }
-        .remember()))
+        Ok(Some(
+            Self {
+                inner: Mutex::new(inner),
+                journal: Mutex::new(Journal { file: f, len: good }),
+                path,
+                imported: Mutex::new(Imported::load(state.join(BOOK))),
+            }
+            .remember(),
+        ))
     }
 
     /// Every new folder also remembers what Photos got from it.
@@ -508,7 +546,13 @@ impl Job {
     pub(crate) fn begin(&self, i: u32, n: OsString, d: u16, fresh: bool) -> std::io::Result<()> {
         self.record(Line::Begin { i, n, d, fresh })
     }
-    pub(crate) fn finished(&self, i: u32, n: OsString, d: u16, made: Finished) -> std::io::Result<()> {
+    pub(crate) fn finished(
+        &self,
+        i: u32,
+        n: OsString,
+        d: u16,
+        made: Finished,
+    ) -> std::io::Result<()> {
         self.record(Line::Done { i, n, d, made })
     }
     pub(crate) fn failed(&self, i: u32, c: Code, m: String) -> std::io::Result<()> {
@@ -595,7 +639,11 @@ impl Job {
     pub fn tidy(&self) {
         let g = lock(&self.inner);
         let mut seen = BTreeSet::new();
-        for e in g.entries.iter().filter(|e| matches!(e.state, State::Pending | State::Left)) {
+        for e in g
+            .entries
+            .iter()
+            .filter(|e| matches!(e.state, State::Pending | State::Left))
+        {
             let Some((stem, d, fresh)) = &e.begun else {
                 continue;
             };
@@ -622,6 +670,9 @@ impl Job {
     }
     pub fn losses(&self, f: &Filter, from: usize, most: usize) -> Page<LossRow> {
         lock(&self.inner).rows().losses(f, from, most)
+    }
+    pub fn hints(&self, f: &Filter, from: usize, most: usize) -> Page<HintRow> {
+        lock(&self.inner).rows().hints(f, from, most)
     }
     /// The original's full path.
     pub fn path_of(&self, i: u32) -> Option<PathBuf> {
@@ -676,7 +727,10 @@ impl Job {
             })
             .collect()
         };
-        let waiting = lock(&self.inner).entries.iter().any(|e| e.state == State::Pending);
+        let waiting = lock(&self.inner)
+            .entries
+            .iter()
+            .any(|e| e.state == State::Pending);
         if waiting {
             self.hold(false)?;
         }
@@ -707,17 +761,28 @@ impl Job {
     fn reopen(&self, i: u32, e: &Entry, path: PathBuf, control: &Control) -> std::io::Result<u64> {
         if let Err(x) = fs::read_dir(&path) {
             let code = crate::scan::fault_code(fault(&x));
-            self.record(Line::Fail { i, c: code, m: x.to_string() })?;
+            self.record(Line::Fail {
+                i,
+                c: code,
+                m: x.to_string(),
+            })?;
             return Ok(0);
         }
         let rel = lock(&self.inner).rel(e).join(&e.file.name);
-        let start = Start { path, rel, file: None };
+        let start = Start {
+            path,
+            rel,
+            file: None,
+        };
         let Some((dirs, entries, counts)) = go(vec![start], control, &mut |_: &Progress| {}) else {
             return Ok(0);
         };
         let shift = lock(&self.inner).dirs.len() as u32;
         for d in dirs {
-            self.record(Line::Dir { p: d.path, r: d.rel })?;
+            self.record(Line::Dir {
+                p: d.path,
+                r: d.rel,
+            })?;
         }
         let mut n = 0;
         for mut x in entries {
@@ -732,7 +797,10 @@ impl Job {
         let mut c = self.counts();
         c.add(&counts);
         self.record(Line::Counts { counts: c })?;
-        let fine = Entry { state: State::Fine, ..e.clone() };
+        let fine = Entry {
+            state: State::Fine,
+            ..e.clone()
+        };
         self.record(Line::Set { i, e: fine })?;
         Ok(n)
     }
@@ -742,19 +810,30 @@ impl Job {
 /// put under this name is never touched.
 fn made_here(movie: &Path) -> bool {
     movie.symlink_metadata().is_ok_and(|m| m.is_file())
-        && motion_core::inspect_video_file(movie)
-            .is_ok_and(|v| v.content_id.is_some_and(|id| id.as_bytes().get(14) == Some(&b'8')))
+        && motion_core::inspect_video_file(movie).is_ok_and(|v| {
+            v.content_id
+                .is_some_and(|id| id.as_bytes().get(14) == Some(&b'8'))
+        })
 }
 
 /// What an entry has become since it failed.
-fn again(e: &Entry, path: &Path, b: &mut Buffers, near: &mut Folders, movie: Option<PathBuf>) -> Entry {
+fn again(
+    e: &Entry,
+    path: &Path,
+    b: &mut Buffers,
+    near: &mut Folders,
+    movie: Option<PathBuf>,
+) -> Entry {
     let folder = path.parent().unwrap_or(path);
     let (l, stamp, _) = look(path, b);
     let mut n = e.clone();
     n.file.stamp = stamp;
     n.begun = None;
     let half = |mut n: Entry, why: &str| {
-        n.state = State::Failed { code: Code::Half, detail: why.into() };
+        n.state = State::Failed {
+            code: Code::Half,
+            detail: why.into(),
+        };
         n
     };
     let ok = |mut n: Entry| {
@@ -762,9 +841,9 @@ fn again(e: &Entry, path: &Path, b: &mut Buffers, near: &mut Folders, movie: Opt
         n.at_scan = false;
         n
     };
-    let pair = |mut n: Entry, notes: Result<Vec<Note>, (Code, String)>| match notes {
-        Ok(lost) => {
-            n.lost = lost;
+    let pair = |mut n: Entry, notes: Result<Notes, (Code, String)>| match notes {
+        Ok(x) => {
+            (n.lost, n.hints) = (x.lost, x.hints);
             ok(n)
         }
         Err((code, detail)) => {
@@ -777,8 +856,9 @@ fn again(e: &Entry, path: &Path, b: &mut Buffers, near: &mut Folders, movie: Opt
             n.state = State::Failed { code, detail };
             n
         }
-        Look::Clip { jpeg, lost } => {
-            (n.way, n.movie, n.jpeg, n.lost) = (Some(Way::Iphone), None, jpeg, lost);
+        Look::Clip { jpeg, notes } => {
+            (n.way, n.movie, n.jpeg) = (Some(Way::Iphone), None, jpeg);
+            (n.lost, n.hints) = (notes.lost, notes.hints);
             ok(n)
         }
         Look::Still { jpeg, id, .. } => match near.partner(folder, &id, true, &n.file.name) {
@@ -880,7 +960,13 @@ impl Inner {
             }
         };
         match l {
-            Line::Job { roots, source, counts, scan_ms, .. } => {
+            Line::Job {
+                roots,
+                source,
+                counts,
+                scan_ms,
+                ..
+            } => {
                 (self.roots, self.source, self.counts, self.scan_ms) =
                     (roots, source, counts, scan_ms);
             }
@@ -890,19 +976,26 @@ impl Inner {
             Line::Dest { p } => self.dests.push(p),
             Line::Begin { i, n, d, fresh } => set(&mut self.entries, i, &mut |e| {
                 // seen free once is enough: from then on what is there is ours
-                let was = e.begun.as_ref().is_some_and(|b| b.0 == n && b.1 == d && b.2);
+                let was = e
+                    .begun
+                    .as_ref()
+                    .is_some_and(|b| b.0 == n && b.1 == d && b.2);
                 e.stem = n.clone();
                 e.begun = Some((n.clone(), d, fresh || was));
             }),
             Line::Done { i, n, d, made } => set(&mut self.entries, i, &mut |e| {
                 e.state = State::Done;
-                (e.stem, e.dest, e.lost) = (n.clone(), d, made.lost.clone());
+                (e.stem, e.dest) = (n.clone(), d);
+                (e.lost, e.hints) = (made.lost.clone(), made.hints.clone());
                 (e.made, e.pair, e.known) = (made.folder.clone(), made.pair.clone(), made.known);
                 e.sums = made.sums.clone();
                 e.begun = None;
             }),
             Line::Fail { i, c, m } => set(&mut self.entries, i, &mut |e| {
-                e.state = State::Failed { code: c, detail: m.clone() };
+                e.state = State::Failed {
+                    code: c,
+                    detail: m.clone(),
+                };
                 e.begun = None;
             }),
             Line::Set { i, e: new } => set(&mut self.entries, i, &mut |e| *e = new.clone()),
@@ -930,7 +1023,10 @@ impl Inner {
     }
 
     fn rows(&self) -> Rows<'_> {
-        Rows { dirs: &self.dirs, entries: &self.entries }
+        Rows {
+            dirs: &self.dirs,
+            entries: &self.entries,
+        }
     }
 }
 
@@ -960,13 +1056,39 @@ impl Rows<'_> {
         d.map_or_else(String::new, |d| d.path.to_string_lossy().into_owned())
     }
     fn problems(&self, f: &Filter, from: usize, most: usize) -> Page<Row> {
-        page(self.entries, from, most, |i, e| self.row(i, e), |r| {
-            (f.has(&[r.code.name()]) && f.finds(&r.name, &r.folder), r.retry)
+        page(
+            self.entries,
+            from,
+            most,
+            |i, e| self.row(i, e),
+            |r| {
+                (
+                    f.has(&[r.code.name()]) && f.finds(&r.name, &r.folder),
+                    r.retry,
+                )
+            },
+        )
+    }
+    fn hints(&self, f: &Filter, from: usize, most: usize) -> Page<HintRow> {
+        let row = |i: usize, e: &Entry| {
+            // the same ones as in the bill
+            let shown = matches!(e.state, State::Done | State::Pending) && !e.hints.is_empty();
+            shown.then(|| HintRow {
+                i: i as u32,
+                name: e.file.name.to_string_lossy().into_owned(),
+                folder: self.folder(e),
+                notes: e.hints.clone(),
+            })
+        };
+        page(self.entries, from, most, row, |r| {
+            let words: Vec<&str> = r.notes.iter().map(|n| &*n.code).collect();
+            (f.has(&words) && f.finds(&r.name, &r.folder), false)
         })
     }
     fn losses(&self, f: &Filter, from: usize, most: usize) -> Page<LossRow> {
         let row = |i: usize, e: &Entry| {
-            let shown = matches!(e.state, State::Done | State::Pending | State::Left) && !e.lost.is_empty();
+            let shown =
+                matches!(e.state, State::Done | State::Pending | State::Left) && !e.lost.is_empty();
             shown.then(|| LossRow {
                 i: i as u32,
                 name: e.file.name.to_string_lossy().into_owned(),
@@ -1009,7 +1131,12 @@ fn page<T>(
     row: impl Fn(usize, &Entry) -> Option<T>,
     fits: impl Fn(&T) -> (bool, bool),
 ) -> Page<T> {
-    let mut p = Page { rows: Vec::new(), shown: 0, all: 0, retry: 0 };
+    let mut p = Page {
+        rows: Vec::new(),
+        shown: 0,
+        all: 0,
+        retry: 0,
+    };
     for (i, e) in list.iter().enumerate() {
         let Some(r) = row(i, e) else { continue };
         p.all += 1;
@@ -1065,10 +1192,19 @@ pub(crate) fn tally(list: &[Entry]) -> Tally {
             }
             State::Fine => {}
         }
+        let hints: BTreeSet<&str> = e.hints.iter().map(|n| &*n.code).collect();
+        t.hinted += u64::from(!hints.is_empty());
+        for k in hints {
+            *t.hint_by.entry(k.to_string()).or_default() += 1;
+        }
         if e.keep_original() {
             t.keep += 1;
-            let kinds: HashMap<&str, ()> =
-                e.lost.iter().filter(|n| n.important).map(|n| (&*n.code, ())).collect();
+            let kinds: HashMap<&str, ()> = e
+                .lost
+                .iter()
+                .filter(|n| n.important)
+                .map(|n| (&*n.code, ()))
+                .collect();
             for k in kinds.keys() {
                 *t.keep_by.entry(k.to_string()).or_default() += 1;
             }
@@ -1084,13 +1220,19 @@ impl Found {
         tally(&self.entries)
     }
     fn rows(&self) -> Rows<'_> {
-        Rows { dirs: &self.dirs, entries: &self.entries }
+        Rows {
+            dirs: &self.dirs,
+            entries: &self.entries,
+        }
     }
     pub fn problems(&self, f: &Filter, from: usize, most: usize) -> Page<Row> {
         self.rows().problems(f, from, most)
     }
     pub fn losses(&self, f: &Filter, from: usize, most: usize) -> Page<LossRow> {
         self.rows().losses(f, from, most)
+    }
+    pub fn hints(&self, f: &Filter, from: usize, most: usize) -> Page<HintRow> {
+        self.rows().hints(f, from, most)
     }
     pub fn path_of(&self, i: u32) -> Option<PathBuf> {
         let e = self.entries.get(i as usize)?;
@@ -1114,4 +1256,3 @@ impl Found {
         self.base.clone().unwrap_or_else(first)
     }
 }
-

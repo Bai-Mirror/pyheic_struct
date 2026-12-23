@@ -20,14 +20,27 @@ fn make(root: &Path, count: u32) {
             0..60 => write(p("jpg"), &plain(i)),
             60..70 => write(p("heic"), &plain_heic(i)),
             70..80 => write(p("heic"), &samsung(i)),
-            80..85 => write(p("jpg"), &samsung_jpeg(i, &[(0x0a01, "Image_UTC_Data", b"1735689600000")])),
-            85 => write(p("jpg"), &samsung_jpeg(i, &[(0x0b00, "SoundShot_Meta_Info", b"sound")])),
+            80..85 => write(
+                p("jpg"),
+                &samsung_jpeg(i, &[(0x0a01, "Image_UTC_Data", b"1735689600000")]),
+            ),
+            85 => write(
+                p("jpg"),
+                &samsung_jpeg(i, &[(0x0b00, "SoundShot_Meta_Info", b"sound")]),
+            ),
             // the same name twice, with different endings
-            86 => write(d.join(format!("IMG_{:06}.jpg", i - 10)), &samsung_jpeg(i, &[])),
+            86 => write(
+                d.join(format!("IMG_{:06}.jpg", i - 10)),
+                &samsung_jpeg(i, &[]),
+            ),
             87 | 89 | 91 => {
                 write(p("HEIC"), &still(i));
                 // sometimes in another folder, under another name
-                let m = if i % 1000 == 91 { root.join(format!("movies/{i}.MOV")) } else { p("MOV") };
+                let m = if i % 1000 == 91 {
+                    root.join(format!("movies/{i}.MOV"))
+                } else {
+                    p("MOV")
+                };
                 write(m, &movie(i));
                 i += 1;
             }
@@ -58,7 +71,9 @@ fn main() {
             let j = match Job::open(&a[2]).unwrap() {
                 Some(j) => j,
                 None => {
-                    let ScanEnd::Done(f) = scan(&a[1..2], &Control::default(), &mut |_| {}) else { panic!() };
+                    let ScanEnd::Done(f) = scan(&a[1..2], &Control::default(), &mut |_| {}) else {
+                        panic!()
+                    };
                     let s = f.source();
                     eprintln!("looked at {} files in {:?}", f.counts.files, f.took);
                     Job::create(&a[2], *f, &s, &a[3]).unwrap()
@@ -67,9 +82,13 @@ fn main() {
             let mut width = 0;
             let r = j.run(&Control::default(), &mut |l| width = width.max(l.width));
             let c = j.counts();
-            println!("{{\"stop\":{},\"seconds\":{:.1},\"width\":{width},\"counts\":{},\"tally\":{}}}",
-                serde_json::to_string(&r).unwrap(), t.elapsed().as_secs_f64(),
-                serde_json::to_string(&c).unwrap(), serde_json::to_string(&j.tally()).unwrap());
+            println!(
+                "{{\"stop\":{},\"seconds\":{:.1},\"width\":{width},\"counts\":{},\"tally\":{}}}",
+                serde_json::to_string(&r).unwrap(),
+                t.elapsed().as_secs_f64(),
+                serde_json::to_string(&c).unwrap(),
+                serde_json::to_string(&j.tally()).unwrap()
+            );
         }
         _ => panic!("make or run"),
     }

@@ -17,7 +17,9 @@ mod run;
 mod scan;
 
 pub use disk::{Code, free_space};
-pub use job::{Entry, Filter, Import, Job, LossRow, Note, Page, Row, Src, State, Tally, Way};
+pub use job::{
+    Entry, Filter, HintRow, Import, Job, LossRow, Note, Page, Row, Src, State, Tally, Way,
+};
 pub use pace::Pace;
 pub use run::{Live, Stop};
 pub use scan::{Counts, Found, Progress, ScanEnd, scan};

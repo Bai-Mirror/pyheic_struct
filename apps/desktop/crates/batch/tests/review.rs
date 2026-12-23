@@ -1,5 +1,10 @@
 //! One test for each thing the independent review found (2026-12-22).
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 mod util;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -67,7 +72,13 @@ fn kinds(k: &[&str]) -> Filter {
     }
 }
 fn clip() -> Vec<u8> {
-    Clip { id: None, still: None, qt: false, ..Clip::default() }.build()
+    Clip {
+        id: None,
+        still: None,
+        qt: false,
+        ..Clip::default()
+    }
+    .build()
 }
 /// A motion photo in Google's format, without Samsung's trailer.
 fn google(exif: Option<&[u8]>) -> Vec<u8> {
@@ -127,7 +138,10 @@ fn an_import_that_was_cut_off_is_not_repeated_silently() {
     drop(j);
     let j = Job::open(&p.top.join("state")).unwrap().unwrap();
     let t = j.tally();
-    assert_eq!((t.imported, t.unsure, t.unsure_name.as_deref()), (0, 1, Some("0")));
+    assert_eq!(
+        (t.imported, t.unsure, t.unsure_name.as_deref()),
+        (0, 1, Some("0"))
+    );
     let left: Vec<_> = j.to_import().into_iter().map(|x| x.photo).collect();
     assert_eq!(left, [p.out().join("1.HEIC"), p.out().join("2.HEIC")]);
 }
@@ -143,23 +157,43 @@ fn the_overview_says_what_the_result_says() {
         "com.apple.quicktime.camera.lens_model",
     ];
     p.put("i.HEIC", &still(1));
-    p.put("i.MOV", &Clip { id: Some(uuid(1)), keys, ..Clip::default() }.build());
+    p.put(
+        "i.MOV",
+        &Clip {
+            id: Some(uuid(1)),
+            keys,
+            ..Clip::default()
+        }
+        .build(),
+    );
     // a Samsung photo without a time, whose own time stamp makes no sense
     let mut d = jpeg(None, None, false);
-    d.extend(trailer(&[(1, "Image_UTC_Data", b"garbage"), (0x0a30, "MotionPhoto_Data", &clip())]));
+    d.extend(trailer(&[
+        (1, "Image_UTC_Data", b"garbage"),
+        (0x0a30, "MotionPhoto_Data", &clip()),
+    ]));
     p.put("notime.jpg", &d);
     let mut d = jpeg(Some(&exif("samsung", None)), None, false);
     d.extend(b"UNLISTED DATA");
     d.extend(trailer(&[(0x0a30, "MotionPhoto_Data", &clip())]));
     p.put("gap.jpg", &d);
-    p.put("sound.jpg", &samsung_jpeg(3, &[(1, "SoundShot_Meta_Info", b"zz")]));
+    p.put(
+        "sound.jpg",
+        &samsung_jpeg(3, &[(1, "SoundShot_Meta_Info", b"zz")]),
+    );
     let before = look(&p.src).tally();
     let j = p.job();
     assert_eq!(run(&j), Stop::Finished);
     let after = j.tally();
     assert_eq!(after.done, 4);
-    assert!(before.keep >= 3 && before.keep_by.contains_key("movie_location"), "{before:?}");
-    assert_eq!((before.keep, &before.keep_by, before.minor), (after.keep, &after.keep_by, after.minor));
+    assert!(
+        before.keep >= 3 && before.keep_by.contains_key("movie_location"),
+        "{before:?}"
+    );
+    assert_eq!(
+        (before.keep, &before.keep_by, before.minor),
+        (after.keep, &after.keep_by, after.minor)
+    );
 }
 
 #[test]
@@ -174,14 +208,33 @@ fn other_makers_wait_and_samsung_does_not() {
     d.extend(trailer(&[(0x0a30, "MotionPhoto_Data", &clip())]));
     p.put("s2.jpg", &d);
     p.put("s3.heic", &samsung(1));
-    p.put("s4.heic", &samsung_heic(&Photo { exif: None, ..Photo::default() }, &Clip { id: None, still: None, qt: false, ..Clip::default() }));
+    p.put(
+        "s4.heic",
+        &samsung_heic(
+            &Photo {
+                exif: None,
+                ..Photo::default()
+            },
+            &Clip {
+                id: None,
+                still: None,
+                qt: false,
+                ..Clip::default()
+            },
+        ),
+    );
     let j = p.job();
     let t = j.tally();
     assert_eq!((t.to_iphone, t.before_by.get("coming")), (4, Some(&3)));
     let row = &j.problems(&kinds(&["coming"]), 0, 9).rows[0];
     assert!(!row.retry);
     assert_eq!(run(&j), Stop::Finished);
-    assert_eq!(p.results(), ["s1.JPG", "s1.MOV", "s2.JPG", "s2.MOV", "s3.HEIC", "s3.MOV", "s4.HEIC", "s4.MOV"]);
+    assert_eq!(
+        p.results(),
+        [
+            "s1.JPG", "s1.MOV", "s2.JPG", "s2.MOV", "s3.HEIC", "s3.MOV", "s4.HEIC", "s4.MOV"
+        ]
+    );
 }
 
 #[test]
@@ -236,7 +289,10 @@ fn a_result_the_user_deleted_is_made_again() {
     fs::remove_file(p.out().join("a.HEIC")).unwrap();
     let j = p.job();
     run(&j);
-    assert_eq!((j.tally().known, p.results()), (0, vec!["a.HEIC".to_string(), "a.MOV".into()]));
+    assert_eq!(
+        (j.tally().known, p.results()),
+        (0, vec!["a.HEIC".to_string(), "a.MOV".into()])
+    );
 }
 
 #[test]
@@ -273,16 +329,25 @@ fn trying_these_again_tries_only_these() {
         let waiting = a.left + a.pending;
         assert!(waiting > 0);
         // nothing solved: everything as it was
-        assert_eq!(j.retry(&kinds(&["missing"]), &Control::default()).unwrap(), 0);
+        assert_eq!(
+            j.retry(&kinds(&["missing"]), &Control::default()).unwrap(),
+            0
+        );
         assert_eq!((j.tally().left, j.tally().pending), (a.left, a.pending));
         write(&first, &good);
-        assert_eq!(j.retry(&kinds(&["missing"]), &Control::default()).unwrap(), 1);
+        assert_eq!(
+            j.retry(&kinds(&["missing"]), &Control::default()).unwrap(),
+            1
+        );
         drop(j);
         // also if the program was closed in between
         let j = Job::open(&p.top.join("state")).unwrap().unwrap();
         assert_eq!(run(&j), Stop::Finished);
         let b = j.tally();
-        assert_eq!((b.done, b.failed, b.left, b.pending), (a.done + 1, 0, waiting, 0));
+        assert_eq!(
+            (b.done, b.failed, b.left, b.pending),
+            (a.done + 1, 0, waiting, 0)
+        );
         // only a batch the user has ended is over with some left
         assert_eq!(j.closed(), ended);
         // "go on with the rest"
@@ -307,7 +372,10 @@ fn pictures_may_be_a_link_to_the_originals() {
     fs::remove_file(&pictures).unwrap();
     fs::create_dir(top.join("other")).unwrap();
     std::os::unix::fs::symlink(top.join("other"), &pictures).unwrap();
-    assert_eq!(dest::propose(None, &f.roots, Some(&pictures), " x"), Some(pictures.join("disk x")));
+    assert_eq!(
+        dest::propose(None, &f.roots, Some(&pictures), " x"),
+        Some(pictures.join("disk x"))
+    );
     fs::remove_dir_all(top).unwrap();
 }
 
@@ -337,8 +405,16 @@ fn a_spoiled_result_does_not_count_as_done() {
     assert_eq!(
         p.results(),
         [
-            "a (2).HEIC", "a (2).MOV", "a.HEIC", "a.MOV", "b (2).HEIC", "b (2).MOV", "b.HEIC",
-            "b.MOV", "i (2).heic", "i.heic"
+            "a (2).HEIC",
+            "a (2).MOV",
+            "a.HEIC",
+            "a.MOV",
+            "b (2).HEIC",
+            "b (2).MOV",
+            "b.HEIC",
+            "b.MOV",
+            "i (2).heic",
+            "i.heic"
         ]
     );
     // the spoiled ones are as they were
@@ -347,7 +423,10 @@ fn a_spoiled_result_does_not_count_as_done() {
     }
     // and named to the user, without counting as something the new files lack
     let rows = j.losses(&kinds(&["earlier_spoiled"]), 0, 9).rows;
-    let named: Vec<_> = rows.iter().map(|r| r.notes.last().unwrap().detail.clone()).collect();
+    let named: Vec<_> = rows
+        .iter()
+        .map(|r| r.notes.last().unwrap().detail.clone())
+        .collect();
     let path = |n: &str| p.out().join(n).to_string_lossy().into_owned();
     assert_eq!(named, [path("a.MOV"), path("b.HEIC"), path("i.heic")]);
     assert_eq!(t.keep, 0);
@@ -395,7 +474,13 @@ fn a_garbage_byte_costs_one_line_of_the_import_book() {
     // in the very first line, a `?`: its `+` comes later
     d[10] = 0xff;
     fs::write(&book, &d).unwrap();
-    let left = || Job::open(&p.top.join("state")).unwrap().unwrap().to_import().len();
+    let left = || {
+        Job::open(&p.top.join("state"))
+            .unwrap()
+            .unwrap()
+            .to_import()
+            .len()
+    };
     assert_eq!(left(), 0);
     // in the last `+`: that one is in doubt, the others are not affected
     fs::remove_file(p.out().join(books::IMPORTED)).ok();
@@ -403,7 +488,10 @@ fn a_garbage_byte_costs_one_line_of_the_import_book() {
     d[at + 5] = 0xfe;
     fs::write(&book, &d).unwrap();
     let j = Job::open(&p.top.join("state")).unwrap().unwrap();
-    assert_eq!((j.tally().imported, j.tally().unsure, j.to_import().len()), (2, 1, 0));
+    assert_eq!(
+        (j.tally().imported, j.tally().unsure, j.to_import().len()),
+        (2, 1, 0)
+    );
 }
 
 #[test]

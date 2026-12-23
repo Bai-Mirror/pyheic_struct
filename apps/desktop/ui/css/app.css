@@ -127,6 +127,7 @@ body { margin: 0; overflow: hidden; background: var(--surface); -webkit-user-sel
 
 .zy-cmdbar__sub { flex: 1 1 0; min-width: 0; padding: 0 var(--space-3); text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: 400 13px/20px var(--font-sans); }
 .zy-more { display: flex; justify-content: center; }
+.zy-more[hidden] { display: none; }
 .zy-notes { margin: 0; padding: 0; list-style: none; }
 .zy-dest .rn-banner { margin-top: var(--space-1); }
 .zy-license { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; }
@@ -139,3 +140,4 @@ button:disabled { cursor: default; }
 .zy-license > div + div { margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--line-strong); }
 /* Mac 的红黄绿三个钮是系统画在网页上面的，对话框不要伸到它们底下 */
 [data-os="mac"] .rn-scrim { padding-top: 56px; }
+.zy-mark { display: inline-block; width: 36px; height: 36px; margin-right: var(--space-2); vertical-align: middle; color: var(--accent-text); }

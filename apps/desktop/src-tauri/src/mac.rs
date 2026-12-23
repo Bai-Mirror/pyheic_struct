@@ -32,7 +32,11 @@ pub fn open(a: &Ask) -> Option<Vec<PathBuf>> {
         return None;
     }
     let list = p.URLs();
-    Some(list.iter().filter_map(|u| Some(u.path()?.to_string().into())).collect())
+    Some(
+        list.iter()
+            .filter_map(|u| Some(u.path()?.to_string().into()))
+            .collect(),
+    )
 }
 
 pub fn reveal(list: &[PathBuf]) -> bool {
@@ -46,6 +50,12 @@ pub fn reveal(list: &[PathBuf]) -> bool {
     NSWorkspace::sharedWorkspace()
         .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&urls));
     true
+}
+
+/// In the program the user has chosen for such addresses.
+pub fn browse(address: &str) -> bool {
+    NSURL::URLWithString(&NSString::from_str(address))
+        .is_some_and(|u| NSWorkspace::sharedWorkspace().openURL(&u))
 }
 
 /// Asks for permission the first time. Does nothing outside a bundle, where the system would end the program.

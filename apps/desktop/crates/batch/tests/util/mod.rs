@@ -69,7 +69,11 @@ pub fn samsung_jpeg(n: u32, blocks: &[(u16, &str, &[u8])]) -> Vec<u8> {
     d
 }
 pub fn plain(n: u32) -> Vec<u8> {
-    jpeg(Some(&exif("samsung", None)), Some(&tag(n)), n.is_multiple_of(2))
+    jpeg(
+        Some(&exif("samsung", None)),
+        Some(&tag(n)),
+        n.is_multiple_of(2),
+    )
 }
 pub fn plain_heic(n: u32) -> Vec<u8> {
     Photo {

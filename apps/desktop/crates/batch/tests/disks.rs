@@ -1,7 +1,12 @@
 //! Real small disks: full, pulled out, and with other file systems. macOS only, needs `hdiutil`.
 //! Run with `cargo test -p stillmoves-batch --test disks -- --ignored --test-threads 1`.
 #![cfg(target_os = "macos")]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 mod util;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,22 +31,45 @@ impl Disk {
         let at = top.join(name);
         fs::create_dir(&at).unwrap();
         let i = image.to_str().unwrap();
-        assert!(sh("hdiutil", &["create", "-quiet", "-size", size, "-fs", fs_, "-volname", "SMTEST", i]));
+        assert!(sh(
+            "hdiutil",
+            &[
+                "create", "-quiet", "-size", size, "-fs", fs_, "-volname", "SMTEST", i
+            ]
+        ));
         let d = Self { at, image };
         d.plug();
         d
     }
     fn plug(&self) {
         let (i, m) = (self.image.to_str().unwrap(), self.at.to_str().unwrap());
-        assert!(sh("hdiutil", &["attach", "-quiet", "-nobrowse", "-owners", "off", "-mountpoint", m, i]));
+        assert!(sh(
+            "hdiutil",
+            &[
+                "attach",
+                "-quiet",
+                "-nobrowse",
+                "-owners",
+                "off",
+                "-mountpoint",
+                m,
+                i
+            ]
+        ));
     }
     fn pull(&self) {
-        assert!(sh("hdiutil", &["detach", "-quiet", "-force", self.at.to_str().unwrap()]));
+        assert!(sh(
+            "hdiutil",
+            &["detach", "-quiet", "-force", self.at.to_str().unwrap()]
+        ));
     }
 }
 impl Drop for Disk {
     fn drop(&mut self) {
-        let _ = Command::new("hdiutil").args(["detach", "-quiet", "-force"]).arg(&self.at).output();
+        let _ = Command::new("hdiutil")
+            .args(["detach", "-quiet", "-force"])
+            .arg(&self.at)
+            .output();
     }
 }
 
@@ -87,10 +115,19 @@ fn full_disk_then_somewhere_else() {
             ..Photo::default()
         }
         .build();
-        let c = Clip { id: None, still: None, qt: false, ..Clip::default() }.build();
+        let c = Clip {
+            id: None,
+            still: None,
+            qt: false,
+            ..Clip::default()
+        }
+        .build();
         let at = d.len() as u32 + 8;
         let v = [&b"mpv2"[..], &be(&[at, c.len() as u32])].concat();
-        d.extend(bx(b"mpvd", &[c, bx(b"sefd", &samsung_trailer(&v))].concat()));
+        d.extend(bx(
+            b"mpvd",
+            &[c, bx(b"sefd", &samsung_trailer(&v))].concat(),
+        ));
         write(src.join(format!("{i}.heic")), &d);
     }
     let before = tree(&src);
@@ -124,7 +161,10 @@ fn no_space_for_the_journal() {
         write(src.join(format!("{i}.heic")), &samsung(i));
     }
     let disk = Disk::new(&top, "small", "MS-DOS", "2m");
-    let ScanEnd::Done(f) = scan(std::slice::from_ref(&src), &Control::default(), &mut |_| {}) else { panic!() };
+    let ScanEnd::Done(f) = scan(std::slice::from_ref(&src), &Control::default(), &mut |_| {})
+    else {
+        panic!()
+    };
     let (s, state) = (f.source(), disk.at.join("state"));
     let j = Job::create(&state, *f, &s, &top.join("new")).unwrap();
     // fill the disk to the last block
@@ -174,9 +214,18 @@ fn pulled_out_while_working() {
             }
         });
         assert!(pulled);
-        let want = if from_source { Stop::SourceGone } else { Stop::DestGone };
+        let want = if from_source {
+            Stop::SourceGone
+        } else {
+            Stop::DestGone
+        };
         let t = j.tally();
-        assert_eq!((r, t.failed), (want, 0), "{t:?} {:?}", j.problems(&Filter::default(), 0, 5));
+        assert_eq!(
+            (r, t.failed),
+            (want, 0),
+            "{t:?} {:?}",
+            j.problems(&Filter::default(), 0, 5)
+        );
         // nothing was written to where the disk used to be
         assert_eq!(fs::read_dir(&disk.at).unwrap().count(), 0);
         assert_eq!(run(&j), want);
@@ -196,19 +245,43 @@ fn memory_cards_and_names_they_refuse() {
     for kind in ["ExFAT", "MS-DOS"] {
         let top = temp("card");
         let src = top.join("in");
-        for (i, n) in ["12:30 \"x\"?.heic", "a|b/c<d>.heic", "ok.heic", "OK.jpg", "dots...heic"].iter().enumerate() {
+        for (i, n) in [
+            "12:30 \"x\"?.heic",
+            "a|b/c<d>.heic",
+            "ok.heic",
+            "OK.jpg",
+            "dots...heic",
+        ]
+        .iter()
+        .enumerate()
+        {
             write(src.join(n), &samsung(i as u32));
         }
         let disk = Disk::new(&top, "card", kind, "40m");
         let out = disk.at.join("new");
         let j = job(&top, &src, &out);
         assert_eq!(run(&j), Stop::Finished);
-        assert_eq!(j.tally().done, 5, "{kind} {:?}", j.problems(&Filter::default(), 0, 9));
+        assert_eq!(
+            j.tally().done,
+            5,
+            "{kind} {:?}",
+            j.problems(&Filter::default(), 0, 9)
+        );
         let first = tree(&out);
         assert_eq!(run(&job(&top, &src, &out)), Stop::Finished);
-        assert_eq!(first.len(), tree(&out).len(), "{kind}: a second run made more files");
+        assert_eq!(
+            first.len(),
+            tree(&out).len(),
+            "{kind}: a second run made more files"
+        );
         // a whole card as the source: no folder next to it, so not on it at all
-        let ScanEnd::Done(f) = scan(std::slice::from_ref(&disk.at), &Control::default(), &mut |_| {}) else { panic!() };
+        let ScanEnd::Done(f) = scan(
+            std::slice::from_ref(&disk.at),
+            &Control::default(),
+            &mut |_| {},
+        ) else {
+            panic!()
+        };
         assert_eq!(f.counts.ours, 1);
         drop(disk);
         fs::remove_dir_all(top).unwrap();

@@ -23,11 +23,13 @@
     "allow-retry",
     "allow-problems",
     "allow-losses",
+    "allow-hints",
     "allow-copy-path",
     "allow-copy-paths",
     "allow-reveal",
     "allow-reveal-new",
     "allow-import",
+    "allow-open-link",
     "allow-set-settings",
     "allow-ready"
   ]

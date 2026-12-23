@@ -16,11 +16,13 @@ fn main() {
         "retry",
         "problems",
         "losses",
+        "hints",
         "copy_path",
         "copy_paths",
         "reveal",
         "reveal_new",
         "import",
+        "open_link",
         "set_settings",
         "ready",
     ]);

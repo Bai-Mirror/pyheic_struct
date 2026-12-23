@@ -58,6 +58,15 @@ function problem(code) {
     other: [t('没转成', 'Not converted'), 'danger', t('可以再重试一次。', 'You can try again.')]
   })[code] || [t('没转成', 'Not converted'), 'danger', t('可以再重试一次。', 'You can try again.')];
 }
+/* 提示：什么都没丢，但结果可能和想的不一样。意思和安卓版一致。不认识的叫“其他”，说明用核心的原文 */
+function hint(code) {
+  return ({
+    android_mark_unusual: [t('安卓相册可能认不出', 'Android may miss it'), t('这张照片自带的说明信息写法少见，安卓的相册可能把转好的当成普通照片。照片和视频都在。', 'The photo’s own description has an unusual form, so Android’s media library may list the result as an ordinary photo. The picture and the video are both there.')],
+    no_capture_time: [t('没有拍摄时间', 'No capture time'), t('这张照片里没有拍摄时间。', 'The photo has no capture time.')],
+    time_from_samsung_data: [t('时间取自三星记录', 'Time from Samsung'), t('拍摄时间取自三星自己的记录。', 'The capture time comes from Samsung’s own record.')],
+    hdr_index_corrected: [t('改正了 HDR 尺寸', 'HDR size corrected'), t('HDR 索引里一个错的尺寸已经改正。', 'A wrong size in the HDR index was corrected.')]
+  })[code] || [t('其他', 'Other'), ''];
+}
 /* 新文件里没有的东西：叫什么、说明 */
 function loss(code) {
   return ({

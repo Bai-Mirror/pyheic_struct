@@ -1,4 +1,9 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 mod util;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -210,8 +215,19 @@ fn trouble_is_named() {
     lost.clone_from(&motion_xmp("image/jpeg", 999, 5));
     p.put("sent.jpg", &jpeg(None, Some(&lost), false));
     p.put("strange.heic", &{
-        let c = Clip { video_kind: *b"zzzz", id: None, still: None, ..Clip::default() };
-        samsung_heic(&Photo { exif: None, ..Photo::default() }, &c)
+        let c = Clip {
+            video_kind: *b"zzzz",
+            id: None,
+            still: None,
+            ..Clip::default()
+        };
+        samsung_heic(
+            &Photo {
+                exif: None,
+                ..Photo::default()
+            },
+            &c,
+        )
     });
     fs::create_dir(p.src.join("My Photos.photoslibrary")).unwrap();
     p.put("My Photos.photoslibrary/originals/x.heic", &samsung(9));
@@ -226,7 +242,14 @@ fn trouble_is_named() {
     assert_eq!(c["strange.heic"], Code::Unsupported);
     assert_eq!(c["My Photos.photoslibrary"], Code::Library);
     assert_eq!(c.len(), 7);
-    let r = j.problems(&Filter { kinds: vec!["half".into()], text: "ALONE2".into() }, 0, 10);
+    let r = j.problems(
+        &Filter {
+            kinds: vec!["half".into()],
+            text: "ALONE2".into(),
+        },
+        0,
+        10,
+    );
     assert_eq!((r.shown, r.all, r.retry), (1, 7, 1));
 }
 
@@ -251,7 +274,11 @@ fn retry_after_the_user_helped() {
     let t = j.tally();
     assert_eq!((t.total, t.done, t.before), (3, 3, 1));
     // the pair is named after its photo
-    assert!(p.results().contains(&"d/IMG_9.heic".into()), "{:?}", p.results());
+    assert!(
+        p.results().contains(&"d/IMG_9.heic".into()),
+        "{:?}",
+        p.results()
+    );
     // the same after opening the journal again
     drop(j);
     let j = Job::open(&p.top.join("state")).unwrap().unwrap();
@@ -272,7 +299,10 @@ fn originals_that_change_or_vanish() {
     fs::write(&m, movie(3)).unwrap(); // same content, new date
     assert_eq!(run(&j), Stop::Finished);
     let c = codes(&j);
-    assert_eq!((c["a.heic"], c["b.heic"], c["IMG.HEIC"]), (Code::Changed, Code::Missing, Code::Changed));
+    assert_eq!(
+        (c["a.heic"], c["b.heic"], c["IMG.HEIC"]),
+        (Code::Changed, Code::Missing, Code::Changed)
+    );
     assert_eq!(p.results(), ["c.HEIC", "c.MOV"]);
     // looked at again, they are fine
     assert_eq!(j.retry(&all(), &Control::default()).unwrap(), 2);
@@ -303,14 +333,20 @@ fn originals_that_change_during_the_work() {
     });
     let t = j.tally();
     assert_eq!(t.done + t.failed, 60);
-    assert!(codes(&j).values().all(|c| *c == Code::Changed), "{:?}", codes(&j));
+    assert!(
+        codes(&j).values().all(|c| *c == Code::Changed),
+        "{:?}",
+        codes(&j)
+    );
     // every pair is there completely or not at all, and matches
     let made = p.results();
     assert_eq!(made.len() as u64, 2 * t.done, "{made:?}");
     for n in made.iter().filter(|n| n.ends_with("HEIC")) {
         let h = p.out().join(n);
         let a = motion_core::inspect_file(&h).unwrap().content_id;
-        let b = motion_core::inspect_video_file(&h.with_extension("MOV")).unwrap().content_id;
+        let b = motion_core::inspect_video_file(&h.with_extension("MOV"))
+            .unwrap()
+            .content_id;
         assert!(a.is_some() && a == b);
     }
 }
@@ -339,9 +375,17 @@ fn pause_close_open_go_on() {
         stops += 1;
     }
     assert!(stops > 0);
-    let names = |t: BTreeMap<PathBuf, (Vec<u8>, std::time::Duration)>| -> BTreeMap<PathBuf, Vec<u8>> {
-        t.into_iter().filter(|e| ![dest::MARKER, books::RESULTS].iter().any(|n| e.0 == Path::new(n))).map(|(k, v)| (k, v.0)).collect()
-    };
+    let names =
+        |t: BTreeMap<PathBuf, (Vec<u8>, std::time::Duration)>| -> BTreeMap<PathBuf, Vec<u8>> {
+            t.into_iter()
+                .filter(|e| {
+                    ![dest::MARKER, books::RESULTS]
+                        .iter()
+                        .any(|n| e.0 == Path::new(n))
+                })
+                .map(|(k, v)| (k, v.0))
+                .collect()
+        };
     assert!(names(tree(&p.out())) == names(tree(&whole.out())));
 }
 
@@ -370,10 +414,20 @@ fn a_journal_cut_anywhere_still_works() {
         assert_eq!(run(&j), Stop::Finished);
         // what this batch had finished before it was killed is not "converted before"; only an original whose
         // beginning is not on record either cannot be told apart
-        let text = String::from_utf8_lossy(&full[..full[..cut].iter().rposition(|b| *b == b'\n').unwrap() + 1]).into_owned();
+        let text = String::from_utf8_lossy(
+            &full[..full[..cut].iter().rposition(|b| *b == b'\n').unwrap() + 1],
+        )
+        .into_owned();
         let noted = |i: usize| text.contains(&format!("\"begin\",\"i\":{i},"));
         let known = (0..5).filter(|i| !noted(*i)).count() as u64;
-        assert_eq!(j.tally(), Tally { known, ..bill.clone() }, "cut at {cut}");
+        assert_eq!(
+            j.tally(),
+            Tally {
+                known,
+                ..bill.clone()
+            },
+            "cut at {cut}"
+        );
         assert!(want == tree(&p.out()), "cut at {cut}");
     }
     // the plan itself was never complete: nothing to go on with
@@ -392,7 +446,11 @@ fn leftovers_of_a_killed_run_are_cleared_and_only_those() {
     let full = String::from_utf8(fs::read(&file).unwrap()).unwrap();
     let keep: Vec<&str> = full
         .lines()
-        .filter(|l| !["\"done\"", "\"ran\""].iter().any(|w| l.contains(&format!("\"t\":{w}"))))
+        .filter(|l| {
+            !["\"done\"", "\"ran\""]
+                .iter()
+                .any(|w| l.contains(&format!("\"t\":{w}")))
+        })
         .collect();
     let journal = keep.join("\n") + "\n";
     fs::write(&file, &journal).unwrap();
@@ -408,7 +466,17 @@ fn leftovers_of_a_killed_run_are_cleared_and_only_those() {
     j.tidy();
     assert_eq!(p.results(), ["b.MOV", "mine.part"]);
     assert_eq!(run(&j), Stop::Finished);
-    assert_eq!(p.results(), ["a.HEIC", "a.MOV", "b (2).HEIC", "b (2).MOV", "b.MOV", "mine.part"]);
+    assert_eq!(
+        p.results(),
+        [
+            "a.HEIC",
+            "a.MOV",
+            "b (2).HEIC",
+            "b (2).MOV",
+            "b.MOV",
+            "mine.part"
+        ]
+    );
 }
 
 #[test]
@@ -498,17 +566,41 @@ fn what_gets_lost_is_forecast_and_reported() {
         ("SoundShot_Meta_Info", b"zz", true),
         ("DualShot_Depth_Map_1", b"zz", true),
         ("SingleShot_Meta_Data", b"zz", true),
-        ("PhotoEditor_Re_Edit_Data", b"{\"originalPath\":\"/a\",\"isNotReEdit\":true}", false),
-        ("PhotoEditor_Re_Edit_Data", b"{\"originalPath\":\"/a\"}", true),
-        ("PhotoEditor_Re_Edit_Data", b"{\"isNotReEdit\":true,\"x\":1}", true),
+        (
+            "PhotoEditor_Re_Edit_Data",
+            b"{\"originalPath\":\"/a\",\"isNotReEdit\":true}",
+            false,
+        ),
+        (
+            "PhotoEditor_Re_Edit_Data",
+            b"{\"originalPath\":\"/a\"}",
+            true,
+        ),
+        (
+            "PhotoEditor_Re_Edit_Data",
+            b"{\"isNotReEdit\":true,\"x\":1}",
+            true,
+        ),
         ("Original_Path_Hash_Key", b"abc", true),
         ("Something_New", b"abc", true),
     ];
     let p = Place::new("lost");
     for (i, (name, value, _)) in blocks.iter().enumerate() {
-        p.put(&format!("{i:02}.jpg"), &samsung_jpeg(i as u32, &[(0x0b40, name, value)]));
+        p.put(
+            &format!("{i:02}.jpg"),
+            &samsung_jpeg(i as u32, &[(0x0b40, name, value)]),
+        );
     }
-    p.put("both.jpg", &samsung_jpeg(99, &[(0x0b40, blocks[8].0, blocks[8].1), (0x0b41, "Original_Path_Hash_Key", b"a")]));
+    p.put(
+        "both.jpg",
+        &samsung_jpeg(
+            99,
+            &[
+                (0x0b40, blocks[8].0, blocks[8].1),
+                (0x0b41, "Original_Path_Hash_Key", b"a"),
+            ],
+        ),
+    );
     let want = blocks.iter().filter(|b| b.2).count() as u64;
     let f = look(&[&p.src]);
     assert_eq!(f.tally().keep, want, "forecast");
@@ -517,22 +609,192 @@ fn what_gets_lost_is_forecast_and_reported() {
     assert_eq!(run(&j), Stop::Finished);
     let t = j.tally();
     assert_eq!((t.done, t.keep), (14, want), "report");
-    assert_eq!(t.keep_by, kinds, "the forecast says the same as the converter");
-    let keep = j.losses(&Filter { kinds: vec!["keep".into()], text: String::new() }, 0, 100);
+    assert_eq!(
+        t.keep_by, kinds,
+        "the forecast says the same as the converter"
+    );
+    let keep = j.losses(
+        &Filter {
+            kinds: vec!["keep".into()],
+            text: String::new(),
+        },
+        0,
+        100,
+    );
     assert_eq!(keep.shown, want);
     for r in keep.rows {
         assert!(blocks[r.name[..2].parse::<usize>().unwrap()].2, "{r:?}");
     }
-    let sound = j.losses(&Filter { kinds: vec!["samsung_sound".into()], text: String::new() }, 0, 100);
+    let sound = j.losses(
+        &Filter {
+            kinds: vec!["samsung_sound".into()],
+            text: String::new(),
+        },
+        0,
+        100,
+    );
     assert_eq!(sound.shown, 1);
+}
+
+/// An XMP packet with a container directory of a shape that Android's media library does not read.
+fn odd_xmp() -> Vec<u8> {
+    br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:Container="http://ns.google.com/photos/1.0/container/" xmlns:Item="http://ns.google.com/photos/1.0/container/item/"><Container:Directory><rdf:Seq><!-- odd --><rdf:li rdf:parseType="Resource"><Container:Item Item:Mime="image/heic" Item:Semantic="Primary" Item:Length="0"/></rdf:li></rdf:Seq></Container:Directory></rdf:Description></rdf:RDF></x:xmpmeta>"#.to_vec()
+}
+
+#[test]
+fn hints_are_shown_and_are_no_reason_to_keep_the_original() {
+    let p = Place::new("hints");
+    // an unusual description and no time: two hints
+    let photo = Photo {
+        exif: Some(exif("Apple", Some(&uuid(1)))),
+        xmp: vec![(true, odd_xmp())],
+        ..Photo::default()
+    };
+    p.put("odd.HEIC", &photo.build());
+    p.put("odd.MOV", &movie(1));
+    p.put("usual.HEIC", &still(2));
+    p.put("usual.MOV", &movie(2));
+    // the time comes from Samsung's own data
+    let clip = Clip {
+        id: None,
+        still: None,
+        qt: false,
+        ..Clip::default()
+    }
+    .build();
+    let mut d = jpeg(None, None, false);
+    d.extend(trailer(&[
+        (1, "Image_UTC_Data", b"1693475235123"),
+        (0x0a30, "MotionPhoto_Data", &clip),
+    ]));
+    p.put("time.jpg", &d);
+    // something is lost here, and there is a hint
+    p.put(
+        "sound.jpg",
+        &samsung_jpeg(3, &[(1, "SoundShot_Meta_Info", b"zz")]),
+    );
+    let only = |k: &str| Filter {
+        kinds: vec![k.into()],
+        text: String::new(),
+    };
+    let codes = |rows: Vec<stillmoves_batch::HintRow>| -> Vec<(String, Vec<String>)> {
+        assert!(
+            rows.iter()
+                .flat_map(|r| &r.notes)
+                .all(|n| !n.important && !n.detail.is_empty())
+        );
+        rows.into_iter()
+            .map(|r| (r.name, r.notes.into_iter().map(|n| n.code).collect()))
+            .collect()
+    };
+
+    let f = look(&[&p.src]);
+    let (before, listed) = (f.tally(), codes(f.hints(&all(), 0, 99).rows));
+    let j = p.job();
+    assert_eq!(run(&j), Stop::Finished);
+    let t = j.tally();
+    assert_eq!((t.done, t.failed, t.before), (4, 0, 0));
+    assert_eq!(
+        (&before.hint_by, before.hinted),
+        (&t.hint_by, t.hinted),
+        "the forecast says the same"
+    );
+    assert_eq!(listed, codes(j.hints(&all(), 0, 99).rows));
+    assert_eq!(
+        t.hint_by.get("android_mark_unusual"),
+        Some(&1),
+        "{listed:?}"
+    );
+    assert_eq!(
+        t.hint_by.get("time_from_samsung_data"),
+        Some(&1),
+        "{listed:?}"
+    );
+    assert_eq!(
+        codes(j.hints(&only("android_mark_unusual"), 0, 99).rows)[0].0,
+        "odd.HEIC"
+    );
+
+    // only the lost sound counts
+    assert_eq!((before.keep, t.keep), (1, 1));
+    assert_eq!(t.keep_by.keys().collect::<Vec<_>>(), ["samsung_sound"]);
+    let keep: Vec<String> = j
+        .losses(&only("keep"), 0, 99)
+        .rows
+        .into_iter()
+        .map(|r| r.name)
+        .collect();
+    assert_eq!(keep, ["sound.jpg"]);
+    for r in j.losses(&all(), 0, 99).rows {
+        assert!(
+            r.notes.iter().all(|n| !t.hint_by.contains_key(&n.code)),
+            "{r:?}"
+        );
+    }
+
+    // hints survive the journal, and are known again for results that are there already
+    drop(j);
+    assert_eq!(
+        Job::open(&p.top.join("state"))
+            .unwrap()
+            .unwrap()
+            .tally()
+            .hint_by,
+        t.hint_by
+    );
+    let j = p.job();
+    assert_eq!(run(&j), Stop::Finished);
+    assert_eq!(
+        (j.tally().known, &j.tally().hint_by, j.tally().keep),
+        (4, &t.hint_by, 1)
+    );
+
+    // notes from before there were hints: still read, and the scan supplies them
+    drop(j);
+    let without = |file: &Path| {
+        let text = fs::read_to_string(file).unwrap();
+        let mut n = 0;
+        let lines = text.lines().filter(|l| !l.is_empty()).map(|l| {
+            let mut v: serde_json::Value = serde_json::from_str(l).unwrap();
+            n += usize::from(v.as_object_mut().unwrap().remove("hints").is_some());
+            if let Some(e) = v.get_mut("e").and_then(|e| e.as_object_mut()) {
+                n += usize::from(e.remove("hints").is_some());
+            }
+            v.to_string() + "\n"
+        });
+        let new: String = lines.collect();
+        assert!(n >= 4, "{file:?}");
+        fs::write(file, new).unwrap();
+    };
+    without(&p.top.join("state/batch.jsonl"));
+    without(&p.out().join(books::RESULTS));
+    let old = Job::open(&p.top.join("state")).unwrap().unwrap().tally();
+    assert_eq!((old.done, old.keep, old.hinted), (4, 1, 0));
+    let j = p.job();
+    assert_eq!(run(&j), Stop::Finished);
+    assert_eq!((j.tally().known, j.tally().hint_by), (4, t.hint_by));
 }
 
 #[test]
 fn copies_are_paired_with_their_own_movie() {
     let p = Place::new("copies");
     // the same number with other content: edited copies
-    let other = |n: u32| Photo { exif: Some(exif("Apple", Some(&uuid(1)))), xmp: vec![(true, tag(n))], ..Photo::default() }.build();
-    let other_movie = |k: &'static str| Clip { id: Some(uuid(1)), keys: vec![k], ..Clip::default() }.build();
+    let other = |n: u32| {
+        Photo {
+            exif: Some(exif("Apple", Some(&uuid(1)))),
+            xmp: vec![(true, tag(n))],
+            ..Photo::default()
+        }
+        .build()
+    };
+    let other_movie = |k: &'static str| {
+        Clip {
+            id: Some(uuid(1)),
+            keys: vec![k],
+            ..Clip::default()
+        }
+        .build()
+    };
     p.put("x/IMG_1.HEIC", &other(1));
     p.put("x/IMG_1.MOV", &other_movie("a"));
     p.put("y/IMG_1.HEIC", &other(2));
@@ -540,17 +802,51 @@ fn copies_are_paired_with_their_own_movie() {
     p.put("x/IMG_E1.HEIC", &other(3));
     p.put("x/IMG_E1.MOV", &other_movie("c"));
     // numbers in another case still match
-    p.put("z/a.HEIC", &Photo { exif: Some(exif("Apple", Some("ABCDEFAB-2222-4333-8444-555555555555"))), ..Photo::default() }.build());
-    p.put("z/a.MOV", &Clip { id: Some("abcdefab-2222-4333-8444-555555555555".into()), ..Clip::default() }.build());
+    p.put(
+        "z/a.HEIC",
+        &Photo {
+            exif: Some(exif("Apple", Some("ABCDEFAB-2222-4333-8444-555555555555"))),
+            ..Photo::default()
+        }
+        .build(),
+    );
+    p.put(
+        "z/a.MOV",
+        &Clip {
+            id: Some("abcdefab-2222-4333-8444-555555555555".into()),
+            ..Clip::default()
+        }
+        .build(),
+    );
     // already came from a Samsung phone
-    p.put("done/s.HEIC", &Photo { exif: Some(exif("samsung", Some(&uuid(9)))), ..Photo::default() }.build());
+    p.put(
+        "done/s.HEIC",
+        &Photo {
+            exif: Some(exif("samsung", Some(&uuid(9)))),
+            ..Photo::default()
+        }
+        .build(),
+    );
     p.put("done/s.MOV", &movie(9));
     // an ordinary movie
-    p.put("trip.mov", &Clip { id: None, ..Clip::default() }.build());
+    p.put(
+        "trip.mov",
+        &Clip {
+            id: None,
+            ..Clip::default()
+        }
+        .build(),
+    );
     let j = p.job();
-    assert_eq!((j.tally().to_samsung, j.counts().live, j.counts().videos), (4, 1, 1));
+    assert_eq!(
+        (j.tally().to_samsung, j.counts().live, j.counts().videos),
+        (4, 1, 1)
+    );
     assert_eq!(run(&j), Stop::Finished);
-    assert_eq!(p.results().iter().filter(|n| n.ends_with(".heic")).count(), 4);
+    assert_eq!(
+        p.results().iter().filter(|n| n.ends_with(".heic")).count(),
+        4
+    );
 }
 
 #[test]
@@ -601,7 +897,9 @@ mod unix {
     fn pipes_do_not_block() {
         let p = Place::new("pipe");
         p.put("a.heic", &samsung(1));
-        let ok = std::process::Command::new("mkfifo").arg(p.src.join("x.heic")).status();
+        let ok = std::process::Command::new("mkfifo")
+            .arg(p.src.join("x.heic"))
+            .status();
         assert!(ok.unwrap().success());
         assert_eq!(look(&[&p.src]).counts.others, 1);
     }
@@ -619,7 +917,10 @@ mod unix {
         mode(&p.src.join("late.heic"), 0);
         assert_eq!(run(&j), Stop::Finished);
         let c = codes(&j);
-        assert_eq!((c["a.heic"], c["closed"], c["late.heic"]), (Code::Denied, Code::Denied, Code::Denied));
+        assert_eq!(
+            (c["a.heic"], c["closed"], c["late.heic"]),
+            (Code::Denied, Code::Denied, Code::Denied)
+        );
         assert_eq!(p.results(), ["ok.HEIC", "ok.MOV"]);
         assert_eq!(j.retry(&all(), &Control::default()).unwrap(), 0);
         mode(&a, 0o600);
@@ -647,7 +948,10 @@ mod unix {
         // never among the originals
         let inside = dest::propose(f.base.as_deref(), &f.roots, Some(&p.src), "x");
         mode(&p.top, 0o700);
-        assert_eq!((ask, there, inside), (None, Some(pictures.join("inx")), None));
+        assert_eq!(
+            (ask, there, inside),
+            (None, Some(pictures.join("inx")), None)
+        );
         fs::remove_dir_all(pictures).unwrap();
         let j = p.job();
         mode(&p.top, 0o500);

@@ -6,13 +6,13 @@ mod mac;
 mod menu;
 mod settings;
 
-use app::{App, Change, Place, Snapshot, lock};
+use app::{App, Change, List, Place, Snapshot, lock};
 use settings::Settings;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::channel;
-use stillmoves_batch::{Filter, LossRow, Page, Row};
+use stillmoves_batch::{Filter, HintRow, LossRow, Page, Row};
 use tauri::{
     AppHandle, DragDropEvent, Emitter, Manager, RunEvent, State, Theme, WebviewUrl,
     WebviewWindowBuilder, WindowEvent,
@@ -82,7 +82,12 @@ fn dialog(h: &AppHandle, ask: Ask) -> Option<Vec<PathBuf>> {
 #[tauri::command(async)]
 fn pick(a: S, kind: String) {
     let button = a.say("就查这些", "Look");
-    let ask = Ask { kind, many: true, button, near: None };
+    let ask = Ask {
+        kind,
+        many: true,
+        button,
+        near: None,
+    };
     if let Some(list) = dialog(&a.handle, ask) {
         a.begin(list);
     }
@@ -108,7 +113,12 @@ fn try_dest(a: S, parent: Option<PathBuf>) -> Place {
 #[tauri::command(async)]
 fn pick_dest(a: S, near: Option<PathBuf>) -> Option<Place> {
     let button = a.say("放这里", "Put Them Here");
-    let ask = Ask { kind: "folder".into(), many: false, button, near };
+    let ask = Ask {
+        kind: "folder".into(),
+        many: false,
+        button,
+        near,
+    };
     let list = dialog(&a.handle, ask)?;
     Some(a.place(Some(list.first()?)))
 }
@@ -145,17 +155,24 @@ fn problems(a: S, filter: Filter, from: usize) -> Option<Page<Row>> {
 fn losses(a: S, filter: Filter, from: usize) -> Option<Page<LossRow>> {
     a.losses(&filter, from)
 }
+#[tauri::command(async)]
+fn hints(a: S, filter: Filter, from: usize) -> Option<Page<HintRow>> {
+    a.hints(&filter, from)
+}
 
 fn copy(text: String) -> bool {
-    arboard::Clipboard::new().and_then(|mut c| c.set_text(text)).is_ok()
+    arboard::Clipboard::new()
+        .and_then(|mut c| c.set_text(text))
+        .is_ok()
 }
 #[tauri::command(async)]
 fn copy_path(a: S, i: u32) -> bool {
-    a.path_of(i).is_some_and(|p| copy(p.to_string_lossy().into_owned()))
+    a.path_of(i)
+        .is_some_and(|p| copy(p.to_string_lossy().into_owned()))
 }
 #[tauri::command(async)]
-fn copy_paths(a: S, losses: bool, filter: Filter) -> u64 {
-    let (n, text) = a.paths(losses, &filter);
+fn copy_paths(a: S, list: List, filter: Filter) -> u64 {
+    let (n, text) = a.paths(list, &filter);
     if n > 0 && copy(text) { n } else { 0 }
 }
 
@@ -185,6 +202,31 @@ fn reveal(a: S, i: u32) -> bool {
 fn reveal_new(a: S) -> bool {
     a.new_folder().is_some_and(|p| show(&a.handle, p))
 }
+/// The only addresses this program can open. The page says which one, never where it leads.
+fn link(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "mail" => "mailto:stillmoves@nymiro.moe",
+        "issues" => "https://github.com/Bai-Mirror/pyheic_struct/issues",
+        "privacy" => "https://pyheic.dmwf994.com/privacy.html",
+        _ => return None,
+    })
+}
+/// Hands it to the system's browser or mail program; nothing is loaded here.
+#[tauri::command(async)]
+fn open_link(name: String) -> bool {
+    let Some(address) = link(&name) else {
+        return false;
+    };
+    #[cfg(target_os = "macos")]
+    {
+        mac::browse(address)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        tauri_plugin_opener::open_url(address, None::<&str>).is_ok()
+    }
+}
+
 #[tauri::command(async)]
 fn import(a: S) {
     a.import();
@@ -204,7 +246,10 @@ fn set_settings(a: S, change: Change) {
         if let Some(v) = change.import {
             s.import = v;
         }
-        if let Some(v) = change.theme.filter(|v| ["auto", "day", "night"].contains(&&**v)) {
+        if let Some(v) = change
+            .theme
+            .filter(|v| ["auto", "day", "night"].contains(&&**v))
+        {
             s.theme = v;
         }
         if let Some(v) = change.lang.filter(|v| ["auto", "zh", "en"].contains(&&**v)) {
@@ -260,7 +305,9 @@ fn window(h: &AppHandle, s: &Settings) -> tauri::Result<()> {
         .initialization_script(script)
         // nothing in this program leads anywhere else
         .on_navigation(|u| {
-            u.scheme() == "tauri" || u.host_str() == Some("tauri.localhost") || u.as_str() == "about:blank"
+            u.scheme() == "tauri"
+                || u.host_str() == Some("tauri.localhost")
+                || u.as_str() == "about:blank"
         });
     #[cfg(target_os = "macos")]
     let b = b
@@ -318,9 +365,30 @@ fn main() {
         .plugin(tauri_plugin_notification::init());
     let app = b
         .invoke_handler(tauri::generate_handler![
-            state, pick, cancel_scan, reset, rescan, try_dest, pick_dest, set_dest, start, pause,
-            stop_here, rest, retry, problems, losses, copy_path, copy_paths, reveal, reveal_new, import,
-            set_settings, ready
+            state,
+            pick,
+            cancel_scan,
+            reset,
+            rescan,
+            try_dest,
+            pick_dest,
+            set_dest,
+            start,
+            pause,
+            stop_here,
+            rest,
+            retry,
+            problems,
+            losses,
+            hints,
+            copy_path,
+            copy_paths,
+            reveal,
+            reveal_new,
+            import,
+            open_link,
+            set_settings,
+            ready
         ])
         .on_menu_event(|h, e| match e.id().as_ref() {
             "quit" => {
@@ -357,7 +425,9 @@ fn main() {
         .build(tauri::generate_context!());
     match app {
         Ok(a) => a.run(|h, e| {
-            if let RunEvent::ExitRequested { api, code: None, .. } = e
+            if let RunEvent::ExitRequested {
+                api, code: None, ..
+            } = e
                 && !h.state::<Arc<App>>().leave()
             {
                 api.prevent_exit();
@@ -366,6 +436,28 @@ fn main() {
         Err(e) => {
             eprintln!("{e}");
             std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::link;
+
+    #[test]
+    fn only_three_addresses() {
+        assert_eq!(link("mail"), Some("mailto:stillmoves@nymiro.moe"));
+        for n in ["issues", "privacy"] {
+            assert!(link(n).is_some_and(|l| l.starts_with("https://")));
+        }
+        for n in [
+            "",
+            "Mail",
+            "https://example.com",
+            "file:///etc/passwd",
+            "javascript:1",
+        ] {
+            assert_eq!(link(n), None);
         }
     }
 }

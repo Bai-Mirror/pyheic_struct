@@ -2,7 +2,7 @@
 use crate::books::{self, Earlier, Results};
 use crate::dest;
 use crate::disk::{Code, Fault, Stamp, core_fault, fault};
-use crate::job::{Entry, Finished, Job, Note, State, Way};
+use crate::job::{Entry, Finished, Job, Note, Notes, State, Way};
 use crate::names;
 use crate::pace::{Gate, Pace};
 use crate::scan::{error_code, fault_code};
@@ -222,7 +222,9 @@ impl Run<'_> {
             return Err(One(Code::Changed, String::new()));
         }
         let mut one = [0];
-        File::open(path).and_then(|mut f| f.read(&mut one)).map_err(bad)?;
+        File::open(path)
+            .and_then(|mut f| f.read(&mut one))
+            .map_err(bad)?;
         Ok(())
     }
 
@@ -276,6 +278,12 @@ impl Run<'_> {
                     known: !self.ours(t),
                     sums: m.sums,
                     lost: m.lost,
+                    // notes of an older version have no hints; those depend on the original alone
+                    hints: if m.hints.is_empty() {
+                        t.e.hints.clone()
+                    } else {
+                        m.hints
+                    },
                 };
                 return Ok((m.stem, made));
             }
@@ -295,7 +303,7 @@ impl Run<'_> {
             let r = self.dest_trouble(fault(&e), e.to_string());
             r.unwrap_or_else(|()| One(Code::Other, e.to_string()))
         })?;
-        claim.note(&made.folder, &stem, &made.sums, made.pair.clone(), &made.lost);
+        claim.note(&stem, &made);
         // The spoiled ones stay where they are; this one has another name. Said once, for this batch.
         made.lost.extend(spoiled.iter().map(|f| Note {
             code: SPOILED.into(),
@@ -317,7 +325,13 @@ impl Run<'_> {
         if let Err(e) = fs::create_dir_all(&folder) {
             return Err(place(fault(&e), e.to_string()));
         }
-        let fit = |s: &OsStr| if tame { names::safe(s) } else { s.to_os_string() };
+        let fit = |s: &OsStr| {
+            if tame {
+                names::safe(s)
+            } else {
+                s.to_os_string()
+            }
+        };
         // Results without a line in the book, as after a crash or if it was deleted: compared byte for byte.
         let plain = Path::new(&t.e.file.name).file_stem().unwrap_or_default();
         for n in 1.. {
@@ -374,11 +388,9 @@ impl Run<'_> {
             return Err(Some(x));
         }
         // some network disks refuse; the files are complete all the same
-        let dated: std::io::Result<Vec<()>> = files
-            .iter()
-            .map(|f| same_time(f, t.e.file.stamp))
-            .collect();
-        let mut lost: Vec<Note> = saved.report.dropped.into_iter().map(Note::from).collect();
+        let dated: std::io::Result<Vec<()>> =
+            files.iter().map(|f| same_time(f, t.e.file.stamp)).collect();
+        let Notes { mut lost, hints } = saved.report.into();
         if let Err(e) = dated {
             lost.push(Note {
                 code: FILE_DATE.into(),
@@ -392,6 +404,7 @@ impl Run<'_> {
             known: saved.outcome == Outcome::AlreadyDone && !self.ours(t),
             sums: vec![],
             lost,
+            hints,
         };
         Ok((stem, made))
     }

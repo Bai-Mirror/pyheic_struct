@@ -61,7 +61,8 @@ impl Settings {
 fn system_chinese() -> bool {
     // what the system picked from the languages in the bundle, also if set for this program alone
     let list = objc2_foundation::NSLocale::preferredLanguages();
-    list.firstObject().is_some_and(|l| l.to_string().starts_with("zh"))
+    list.firstObject()
+        .is_some_and(|l| l.to_string().starts_with("zh"))
 }
 
 #[cfg(not(target_os = "macos"))]

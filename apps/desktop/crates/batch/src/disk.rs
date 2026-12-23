@@ -77,7 +77,10 @@ impl Code {
     }
     /// Can trying again help, once the user has done something about it?
     pub fn retry(self) -> bool {
-        !matches!(self, Code::Unsupported | Code::Coming | Code::NoClip | Code::Library)
+        !matches!(
+            self,
+            Code::Unsupported | Code::Coming | Code::NoClip | Code::Library
+        )
     }
 }
 
@@ -111,7 +114,7 @@ fn fault_of(n: i32) -> Fault {
 #[cfg(any(windows, test))]
 fn windows_fault(n: i32) -> Fault {
     match n {
-        112 | 39 | 1295 => Fault::Full,        // DISK_FULL, HANDLE_DISK_FULL, DISK_QUOTA_EXCEEDED
+        112 | 39 | 1295 => Fault::Full, // DISK_FULL, HANDLE_DISK_FULL, DISK_QUOTA_EXCEEDED
         5 | 19 | 1314 | 65 => Fault::Denied, // ACCESS_DENIED, WRITE_PROTECT, PRIVILEGE_NOT_HELD
         2 | 3 | 15 | 21 | 53 | 55 | 64 | 67 | 433 | 1006 | 1167 => Fault::Missing,
         206 | 111 => Fault::TooLong, // FILENAME_EXCED_RANGE, BUFFER_OVERFLOW
@@ -267,7 +270,10 @@ mod tests {
     #[test]
     fn times_before_1970() {
         let t = Stamp(0, -2, 250_000_000).time().unwrap();
-        assert_eq!(UNIX_EPOCH.duration_since(t).unwrap(), Duration::from_millis(1750));
+        assert_eq!(
+            UNIX_EPOCH.duration_since(t).unwrap(),
+            Duration::from_millis(1750)
+        );
     }
 
     #[test]

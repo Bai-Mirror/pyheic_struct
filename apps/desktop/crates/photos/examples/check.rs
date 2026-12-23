@@ -7,7 +7,10 @@ fn main() {
     for e in std::fs::read_dir(dir).unwrap().flatten() {
         let m = e.path();
         if m.extension().is_some_and(|x| x == "MOV") {
-            let p = ["HEIC", "JPG"].map(|x| m.with_extension(x)).into_iter().find(|p| p.is_file());
+            let p = ["HEIC", "JPG"]
+                .map(|x| m.with_extension(x))
+                .into_iter()
+                .find(|p| p.is_file());
             pairs.push((p.unwrap(), m));
         }
     }

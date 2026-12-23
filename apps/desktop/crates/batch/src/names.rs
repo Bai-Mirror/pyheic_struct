@@ -154,7 +154,10 @@ mod tests {
         let long = "照".repeat(83); // 249 bytes
         let got = n(&long, 12);
         assert!(got.len() + 5 <= 255 && got.ends_with(" (12)"), "{got}");
-        assert_eq!(with_ext(Path::new("x"), "a.b".as_ref(), "HEIC"), Path::new("x/a.b.HEIC"));
+        assert_eq!(
+            with_ext(Path::new("x"), "a.b".as_ref(), "HEIC"),
+            Path::new("x/a.b.HEIC")
+        );
     }
 
     #[test]

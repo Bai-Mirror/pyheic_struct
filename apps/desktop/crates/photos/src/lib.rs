@@ -28,7 +28,10 @@ pub fn allowed() -> bool {
 
 /// Add these pairs (photo, movie), all of them or none. The files stay where they are.
 pub fn add(pairs: &[(&Path, &Path)]) -> Result<(), String> {
-    let url = |p: &Path| p.to_str().map(|p| NSURL::fileURLWithPath(&NSString::from_str(p)));
+    let url = |p: &Path| {
+        p.to_str()
+            .map(|p| NSURL::fileURLWithPath(&NSString::from_str(p)))
+    };
     let mut list = Vec::new();
     for (a, b) in pairs {
         list.push((

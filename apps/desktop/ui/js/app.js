@@ -37,6 +37,8 @@
     merge: '<path d="M20 12h-6l-4-5H4M14 12l-4 5H4"/>',
     swap: '<path d="M5 9h14m-4-4 4 4M19 15H5m4 4-4-4"/>'
   };
+  /* 小标志，和网站页头同一个（design/icon/final/网站/mark.svg），颜色跟着文字 */
+  var MARK = '<svg class="zy-mark" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g transform="rotate(-10 14 14)"><rect x="7.75" y="7.75" width="12.5" height="12.5" rx="2.6"/><path d="M7.75 15.95C9.83 13.71 12.05 14.29 14 16.68C15.67 18.69 18.17 16.24 20.25 15.46"/><circle fill="currentColor" stroke="none" cx="11.32" cy="11.45" r="1.6"/></g><path d="M15.14 3.35A9.5 9.5 0 0 1 23.62 9.28M11.54 24.51A9.5 9.5 0 0 1 4.96 19.91"/></svg>';
   function ic(n, cls) { return '<svg class="rn-icon' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" aria-hidden="true">' + I[n] + '</svg>'; }
 
   /* ---------- 小零件 ---------- */
@@ -99,6 +101,15 @@
     return done
       ? { icon: 'warn', tone: 'warning', title: t(photos(T.keep) + '丢了一点东西', photos(T.keep) + ' lost something'), meta: what + t('。原片里都还在，建议留着原片。', '. It is all still in the originals, so keep them.'), act: 'losses' }
       : { icon: 'warn', tone: 'warning', title: t('其中 ' + photos(T.keep) + '会丢一点东西', photos(T.keep) + ' will lose something'), meta: what + t('，新文件里放不下。画面不受影响，建议留着原片。', ': the new files have no place for it. The picture is not affected. Keep the originals.'), count: num(T.keep), unit: t('张', ''), act: 'losses' };
+  }
+  /* 提示不是丢失，和上面分开说。安卓相册可能认不出的单独一行，其余的合在一起 */
+  var ODD = 'android_mark_unusual';
+  function hintRows(done) {
+    var by = S.tally.hint_by, n = by[ODD], rest = Object.keys(by).filter(function (k) { return k !== ODD; });
+    return [
+      n && { icon: 'info', tone: 'accent', title: t((done ? '' : '其中 ') + photos(n) + '可能被安卓相册当成普通照片', photos(n) + ' may be listed as ordinary on Android'), meta: t('照片自带的说明信息写法少见，转好以后可能认不出是会动的。照片和视频都在，不算丢失。', 'Their own description has an unusual form, so Android’s media library may not see that they move. Picture and video are both there; this is not a loss.'), count: num(n), unit: t('张', ''), act: 'hints:' + ODD },
+      rest.length && { icon: 'info', title: t('另外说一声', 'Good to know'), meta: join(rest.map(function (k) { return hint(k)[0] + ' ' + photos(by[k]); })) + t('。这些不算丢失。', '. These are not losses.'), act: 'hints' }
+    ];
   }
   function skippedRow() {
     var c = S.counts, n = c.plain + 2 * c.live + c.videos + c.others;
@@ -186,7 +197,7 @@
       T.to_iphone && { icon: 'split', tone: 'accent', title: t('三星动态照片，转成实况照片', 'Samsung motion photos become Live Photos'), extra: flowTo(true), count: num(T.to_iphone), unit: t('张', '') },
       T.to_samsung && { icon: 'merge', tone: 'accent', title: t('实况照片，转成三星动态照片', 'Live Photos become Samsung motion photos'), meta: t('照片和 MOV 按编号配对，不看文件名。', 'Photo and MOV are paired by their number, not by name.'), extra: flowTo(false), count: num(T.to_samsung), unit: t('对', '') }
     ];
-    return stage(hero, h2(S.first.length ? t('这 ' + photos(T.total), 'These ' + photos(T.total)) : t('里面有什么', 'What is in there')) + list(rows.concat([lossRow(false), twinRow(), skippedRow()], beforeRows())));
+    return stage(hero, h2(S.first.length ? t('这 ' + photos(T.total), 'These ' + photos(T.total)) : t('里面有什么', 'What is in there')) + list(rows.concat([lossRow(false)], hintRows(false), [twinRow(), skippedRow()], beforeRows())));
   }
   function workingView() {
     var l = S.live, left = l.total - l.done - l.failed, note = pct() + '%';
@@ -247,7 +258,7 @@
       T.done_samsung && { icon: 'phone', tone: 'accent', title: t('给三星手机的 ' + photos(T.done_samsung), photos(T.done_samsung) + ' for Samsung'), meta: t('用数据线或网盘这类不压缩的办法发过去。', 'Send them by cable or a cloud drive, so that nothing compresses them.') },
       lossRow(true),
       T.minor && { icon: 'info', title: t(photos(T.minor) + '只少了手机的小记录', photos(T.minor) + ' lack only small notes'), meta: t('手机或相机自己用的记录，不影响画面、声音和拍摄时间。', 'Notes for the phone or camera itself. Picture, sound and date are all there.'), act: 'losses:minor' }
-    ];
+    ].concat(hintRows(true));
   }
   function finishedView() {
     var T = S.tally, dst = S.dests, used = span(S.ran_ms), open = T.left, places = '<div class="zy-paths">' + dst.map(path).join('') + '</div>';
@@ -286,6 +297,9 @@
       x = problem(r.code); kind = tag(x[1], x[0]);
       var more = r.code === 'half' ? (r.detail === 'no movie' ? t('缺 MOV。', 'The MOV is missing. ') : t('缺照片。', 'The photo is missing. ')) : '';
       todo = more + x[2] + (/^(unsupported|other)$/.test(r.code) && r.detail ? ' <span class="rn-caption">' + esc(r.detail) + '</span>' : '');
+    } else if (view === 'hints') {
+      kind = r.notes.map(function (n) { return tag('', hint(n.code)[0]); }).join('');
+      todo = r.notes.map(function (n) { return hint(n.code)[1] || '<span class="rn-caption">' + esc(n.detail || n.code) + '</span>'; }).join(' ');
     } else {
       var big = r.notes.filter(function (n) { return n.important || !r.keep || n.code === 'earlier_spoiled'; }), seen = {};
       var kinds = big.map(function (n) { return n.code; }).filter(function (c) { return seen[c] ? false : (seen[c] = true); });
@@ -298,18 +312,19 @@
     var T = S.tally, n = {}, order = [];
     var put = function (k, v) { if (!n[k]) { n[k] = 0; order.push(k); } n[k] += v; };
     if (view === 'problems') { [T.failed_by, T.before_by].forEach(function (o) { Object.keys(o).forEach(function (k) { put(k, o[k]); }); }); }
+    else if (view === 'hints') { Object.keys(T.hint_by).forEach(function (k) { put(k, T.hint_by[k]); }); }
     else { if (T.keep) { put('keep', T.keep); } if (T.minor) { put('minor', T.minor); } if (T.spoiled) { put('earlier_spoiled', T.spoiled); } Object.keys(T.keep_by).forEach(function (k) { put(k, T.keep_by[k]); }); }
-    var name = function (k) { return view === 'problems' ? problem(k)[0] : k === 'keep' ? t('建议留原片', 'Keep the original') : k === 'minor' ? t('只少了小记录', 'Only small notes') : loss(k)[0]; };
-    return order.map(function (k) { return '<li><button type="button" class="rn-chip" data-act="chip:' + k + '" aria-pressed="' + (P.kinds.indexOf(k) >= 0) + '">' + ic('ok') + name(k) + ' ' + num(n[k]) + '</button></li>'; }).join('');
+    var name = function (k) { return view === 'problems' ? problem(k)[0] : view === 'hints' ? hint(k)[0] : k === 'keep' ? t('建议留原片', 'Keep the original') : k === 'minor' ? t('只少了小记录', 'Only small notes') : loss(k)[0]; };
+    return order.map(function (k) { return '<li><button type="button" class="rn-chip" data-act="chip:' + esc(k) + '" aria-pressed="' + (P.kinds.indexOf(k) >= 0) + '">' + ic('ok') + name(k) + ' ' + num(n[k]) + '</button></li>'; }).join('');
   }
   function listView() {
-    var bad = view === 'problems', done = S.stage !== 'review', busy = S.stage === 'working';
-    var worn = !bad && P.kinds[0] === 'earlier_spoiled', title = worn ? t('以前那份坏了的', 'Damaged earlier files') : bad ? t('问题清单', 'Problems') : S.tally.keep ? (done ? t(photos(S.tally.keep) + '丢了一点东西', photos(S.tally.keep) + ' lost something') : t(photos(S.tally.keep) + '会丢一点东西', photos(S.tally.keep) + ' will lose something')) : t('少了什么', 'What is missing');
-    var head = bad ? [t('文件', 'File'), t('在哪个文件夹', 'Folder'), t('怎么回事', 'What happened'), t('怎么办', 'What to do')] : [t('原片', 'Original'), t('在哪个文件夹', 'Folder'), t('丢了什么', 'What is lost'), t('说明', 'Explanation')];
+    var bad = view === 'problems', tips = view === 'hints', done = S.stage !== 'review', busy = S.stage === 'working';
+    var worn = !bad && P.kinds[0] === 'earlier_spoiled', title = tips ? t('提示', 'Good to know') : worn ? t('以前那份坏了的', 'Damaged earlier files') : bad ? t('问题清单', 'Problems') : S.tally.keep ? (done ? t(photos(S.tally.keep) + '丢了一点东西', photos(S.tally.keep) + ' lost something') : t(photos(S.tally.keep) + '会丢一点东西', photos(S.tally.keep) + ' will lose something')) : t('少了什么', 'What is missing');
+    var head = bad ? [t('文件', 'File'), t('在哪个文件夹', 'Folder'), t('怎么回事', 'What happened'), t('怎么办', 'What to do')] : [t('原片', 'Original'), t('在哪个文件夹', 'Folder'), tips ? t('提示', 'Hint') : t('丢了什么', 'What is lost'), t('说明', 'Explanation')];
     var review = S.stage === 'review';
     return '<div class="zy-stage zy-stage--wide"><div class="zy-tools"><div class="zy-tools__head">' + btn('outline', review || busy ? t('回去', 'Back') : t('回到结果', 'Back to the Result'), act('back'), 'left') + '<h1 class="rn-title-compact" tabindex="-1">' + title + '</h1><span class="rn-caption" id="count" role="status"></span></div>' +
       '<div class="zy-tools__bulk">' + btn('outline', W.copy + t('这些路径', ' These Paths'), act('copyall'), 'copy') + (bad && movable() ? btn('outline', t('换个地方再试…', 'Try Another Place…'), act('dest'), 'folder') : '') + (bad ? review ? btn('primary', t('再查一遍', 'Look Again'), act('rescan'), 'retry') : btn('primary', '<span id="retry">' + t('只重试这些', 'Try These Again') + '</span>', act('retry') + ' id="retry-button"', 'retry') : '') + '</div></div>' +
-      (bad || worn ? '' : banner('warning', t('画面和那段视频都原样', 'Picture and clip are unchanged'), t('新文件里放不下下面这几样东西。原片里都还在，写着“建议留原片”的，别删原片。', 'The new files have no place for the things below. They are all still in the originals, so keep those.'))) +
+      (bad || worn ? '' : tips ? banner('secondary', t('这些不算丢了东西', 'These are not losses'), t('只是说一声。有没有丢东西、要不要留原片，看“丢了什么”那张清单。', 'They are for your information. Whether something is lost and the original should be kept is in the list of what is lost.')) : banner('warning', t('画面和那段视频都原样', 'Picture and clip are unchanged'), t('新文件里放不下下面这几样东西。原片里都还在，写着“建议留原片”的，别删原片。', 'The new files have no place for the things below. They are all still in the originals, so keep those.'))) +
       '<div class="zy-tools"><span class="rn-input-wrap rn-input-wrap--lead zy-tools__search">' + ic('search') + '<input class="rn-input" type="search" id="q" spellcheck="false" autocomplete="off" aria-label="' + t('查文件名或文件夹', 'Find by name or folder') + '" placeholder="' + t('查文件名或文件夹', 'Find by name or folder') + '"></span><ul class="rn-chips" aria-label="' + t('只看这几种', 'Show only') + '" id="chips">' + chips() + '</ul></div>' +
       (bad ? '<p class="rn-caption" id="why"></p>' : '') +
       '<ul class="zy-issues" id="list" aria-label="' + title + '"><li class="zy-issues__head" aria-hidden="true">' + head.map(function (x) { return '<span>' + x + '</span>'; }).join('') + '<span></span></li></ul>' +
@@ -372,8 +387,10 @@
   function pieces() { return licences.split(/\n-{40}\n/).map(function (x) { return '<div>' + esc(x) + '</div>'; }).join(''); }
   function aboutDialog() {
     var r = function (a, b) { return '<li><span>' + a + '</span><span>' + b + '</span></li>'; };
-    return dialog(W.app, t('三星动态照片和 iPhone 实况照片互相转。原片不动。', 'Samsung motion photos and iPhone Live Photos, both ways. Originals stay as they are.'),
+    return dialog(MARK + W.app, t('三星动态照片和 iPhone 实况照片互相转。原片不动。', 'Samsung motion photos and iPhone Live Photos, both ways. Originals stay as they are.'),
       '<ul class="zy-keys">' + r(t('版本', 'Version'), '<span class="rn-numeric">' + esc(S.version) + '</span>') + r(t('现在能转', 'Converts'), t('三星和 iPhone 互转', 'Samsung and iPhone, both ways')) + r(t('即将支持', 'Coming'), t('小米、华为', 'Xiaomi, Huawei')) + r(t('隐私', 'Privacy'), t('不联网，不上传，不收集数据', 'Offline, no uploads, no data collected')) + '</ul>' +
+      '<div class="zy-group"><span class="zy-group__name">' + t('找我们', 'Contact') + '</span><p class="rn-caption zy-path">' + t('邮箱 ', 'Email ') + '<span class="rn-numeric">stillmoves@nymiro.moe</span></p><div class="zy-actions">' +
+      btn('outline', t('写邮件', 'Write an Email'), act('link:mail')) + btn('outline', t('在 GitHub 上提问题', 'Report on GitHub'), act('link:issues')) + btn('outline', t('隐私说明', 'Privacy Policy'), act('link:privacy')) + '</div><p class="rn-caption">' + t('会用你的浏览器或邮件程序打开，照样自己不联网。', 'These open in your browser or mail program. Still Moves itself stays offline.') + '</p></div>' +
       '<div class="zy-group"><span class="zy-group__name" id="lic">' + t('开源许可', 'Open source licences') + '</span><div class="rn-well zy-license rn-caption" id="licences" tabindex="0" role="region" aria-labelledby="lic">' + pieces() + '</div></div>', closeButton());
   }
   function keyList() {
@@ -414,7 +431,7 @@
   var frame = '', place = '';
   function draw() {
     if (!S) { return; }
-    if (view !== 'main') { var T = S.tally, any = view === 'problems' ? T.failed + T.before : T.keep + T.minor + T.spoiled; if (!any || /^(empty|scanning|resume)$/.test(S.stage)) { view = 'main'; } }
+    if (view !== 'main') { var T = S.tally, any = view === 'problems' ? T.failed + T.before : view === 'hints' ? T.hinted : T.keep + T.minor + T.spoiled; if (!any || /^(empty|scanning|resume)$/.test(S.stage)) { view = 'main'; } }
     var x = html(), bones = x.replace(/(<span data-live="[^"]*">)[^<]*/g, '$1'), here = [!!drag, view, S.stage, S.stop].join();
     if (here === place && bones === frame) {
       var fresh = document.createElement('template'); fresh.innerHTML = x;
@@ -519,15 +536,17 @@
       case 'rest': call('rest'); break;
       case 'problems': show('problems', x ? [x] : []); break;
       case 'losses': show('losses', [x || 'keep']); break;
+      case 'hints': show('hints', x ? [x] : []); break;
       case 'back': back(); break;
       case 'chip': var i = P.kinds.indexOf(x); if (i < 0) { P.kinds.push(x); } else { P.kinds.splice(i, 1); } refilter(); refocus(name, main); break;
       case 'clear': P.kinds = []; P.text = ''; $('#q').value = ''; refilter(); $('#q').focus(); break;
       case 'more': load(true); break;
       case 'copy': call('copy_path', { i: +x }).then(function (ok) { toast(ok ? t('路径已' + W.copy, 'Path copied') : t('没能' + W.copy, 'Could not copy'), ok ? '' : 'danger'); }); break;
-      case 'copyall': call('copy_paths', { losses: view === 'losses', filter: filter() }).then(function (n) { toast(n ? t(num(n) + ' 条路径已' + W.copy + '，一行一条', num(n) + ' paths copied, one per line') : t('没能' + W.copy, 'Could not copy'), n ? '' : 'danger'); }); break;
+      case 'copyall': call('copy_paths', { list: view, filter: filter() }).then(function (n) { toast(n ? t(num(n) + ' 条路径已' + W.copy + '，一行一条', num(n) + ' paths copied, one per line') : t('没能' + W.copy, 'Could not copy'), n ? '' : 'danger'); }); break;
       case 'reveal': call('reveal', { i: +x }).then(function (ok) { if (!ok) { toast(t('那个地方已经不在了', 'That place no longer exists'), 'danger'); } }); break;
       case 'new': call('reveal_new').then(function (ok) { if (!ok) { toast(t('新文件夹不在了，可能是盘拔掉了', 'The new folder is gone. The disk may be unplugged.'), 'danger'); } }); break;
       case 'import': call('import'); break;
+      case 'link': call('open_link', { name: x }).then(function (ok) { if (!ok) { toast(x === 'mail' ? t('没找到邮件程序，地址写在上面，可以自己拷贝', 'No mail program was found. The address above can be copied.') : t('没能打开浏览器', 'Could not open the browser'), 'danger'); } }); break;
       case 'retry': var f = filter(); view = 'main'; call('retry', { filter: f }).then(function (n) { if (n === 0) { show('problems', f.kinds); toast(t('重新看过了，还是老样子', 'Looked again, but nothing has changed'), 'warning'); } }); break;
       case 'dest': askDest(); break;
       case 'usual': dest.mine = false; drawDialog(); break;

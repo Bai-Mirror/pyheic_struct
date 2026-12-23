@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use stillmoves_batch::{
-    Control, Counts, Filter, Found, Job, Live, LossRow, Page, Progress, Row, ScanEnd, Stop, Tally,
-    dest, free_space, scan,
+    Control, Counts, Filter, Found, HintRow, Job, Live, LossRow, Page, Progress, Row, ScanEnd,
+    Stop, Tally, dest, free_space, scan,
 };
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -43,6 +43,15 @@ impl Stage {
             _ => None,
         }
     }
+}
+
+/// The three lists the page can show.
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum List {
+    Problems,
+    Losses,
+    Hints,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -188,7 +197,11 @@ impl App {
             closing: self.closing.load(Ordering::SeqCst),
             zh: settings.chinese(),
             settings,
-            os: if cfg!(target_os = "macos") { "mac" } else { "win" },
+            os: if cfg!(target_os = "macos") {
+                "mac"
+            } else {
+                "win"
+            },
             version: env!("CARGO_PKG_VERSION"),
         };
         if let Some(j) = &job {
@@ -338,9 +351,19 @@ impl App {
     /// What the new folder would be if made inside `parent`, or in the default place.
     pub fn place(&self, parent: Option<&Path>) -> Place {
         let (source, base, roots, need) = match &*lock(&self.stage) {
-            Stage::Review(f) => (f.source(), f.base.clone(), f.roots.clone(), f.tally().bytes_left),
+            Stage::Review(f) => (
+                f.source(),
+                f.base.clone(),
+                f.roots.clone(),
+                f.tally().bytes_left,
+            ),
             s => match s.job() {
-                Some(j) => (j.source(), Some(j.source()), j.roots(), j.tally().bytes_left),
+                Some(j) => (
+                    j.source(),
+                    Some(j.source()),
+                    j.roots(),
+                    j.tally().bytes_left,
+                ),
                 None => (PathBuf::new(), None, vec![], 0),
             },
         };
@@ -348,7 +371,10 @@ impl App {
         let (path, problem) = match parent {
             Some(p) => {
                 let ok = p.is_dir() && writable(p);
-                (dest::inside(p, &source, self.suffix()), (!ok).then_some("denied"))
+                (
+                    dest::inside(p, &source, self.suffix()),
+                    (!ok).then_some("denied"),
+                )
             }
             None => {
                 let base = base.as_deref();
@@ -539,7 +565,10 @@ impl App {
                 self.say("转完了", "Finished"),
                 self.say(
                     &format!("转好 {} 张，{n} 张没转成。原片都还在。", t.done),
-                    &format!("{} converted, {n} not. The originals are all there.", t.done),
+                    &format!(
+                        "{} converted, {n} not. The originals are all there.",
+                        t.done
+                    ),
                 ),
             ),
             _ => (
@@ -576,6 +605,13 @@ impl App {
             s => Some(s.job()?.losses(f, from, PAGE)),
         }
     }
+    pub fn hints(&self, f: &Filter, from: usize) -> Option<Page<HintRow>> {
+        let g = lock(&self.stage);
+        match &*g {
+            Stage::Review(x) => Some(x.hints(f, from, PAGE)),
+            s => Some(s.job()?.hints(f, from, PAGE)),
+        }
+    }
     pub fn path_of(&self, i: u32) -> Option<PathBuf> {
         let g = lock(&self.stage);
         match &*g {
@@ -584,17 +620,20 @@ impl App {
         }
     }
     /// The paths of everything that matches, one per line.
-    pub fn paths(&self, losses: bool, f: &Filter) -> (u64, String) {
+    pub fn paths(&self, list: List, f: &Filter) -> (u64, String) {
+        fn ids<T>(p: Page<T>, i: impl Fn(&T) -> u32) -> Vec<u32> {
+            p.rows.iter().map(i).collect()
+        }
         let g = lock(&self.stage);
         let all = usize::MAX;
-        let ids: Vec<u32> = match (&*g, losses) {
-            (Stage::Review(x), false) => x.problems(f, 0, all).rows.iter().map(|r| r.i).collect(),
-            (Stage::Review(x), true) => x.losses(f, 0, all).rows.iter().map(|r| r.i).collect(),
-            (s, _) => match (s.job(), losses) {
-                (Some(j), false) => j.problems(f, 0, all).rows.iter().map(|r| r.i).collect(),
-                (Some(j), true) => j.losses(f, 0, all).rows.iter().map(|r| r.i).collect(),
-                _ => vec![],
-            },
+        let ids = match (&*g, g.job(), list) {
+            (Stage::Review(x), _, List::Problems) => ids(x.problems(f, 0, all), |r| r.i),
+            (Stage::Review(x), _, List::Losses) => ids(x.losses(f, 0, all), |r| r.i),
+            (Stage::Review(x), _, List::Hints) => ids(x.hints(f, 0, all), |r| r.i),
+            (_, Some(j), List::Problems) => ids(j.problems(f, 0, all), |r| r.i),
+            (_, Some(j), List::Losses) => ids(j.losses(f, 0, all), |r| r.i),
+            (_, Some(j), List::Hints) => ids(j.hints(f, 0, all), |r| r.i),
+            _ => vec![],
         };
         let path = |i: &u32| match &*g {
             Stage::Review(x) => x.path_of(*i),
