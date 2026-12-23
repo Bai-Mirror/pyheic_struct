@@ -1553,6 +1553,7 @@ fn another_file_in_its_place_is_not_the_original() {
     // the movie went, and then the photo is another file: it is said where the movie is
     let p = Place::new("other-photo");
     live(&p, "b", 2);
+    fs::hard_link(p.src.join("b.MOV"), p.top.join("kept")).unwrap();
     let j = p.job(trash());
     work(&j, &Shelf::default(), &tear(&p, "b.HEIC", Some(p.freeze())));
     drop(j);
@@ -1562,6 +1563,10 @@ fn another_file_in_its_place_is_not_the_original() {
     let r = &j.stays(&all(), 0, 9).rows[0];
     assert!(r.why == "altered" && r.detail.ends_with("b.HEIC"), "{r:?}");
     assert!(r.went.len() == 1 && r.went[0].ends_with("b.MOV"), "{r:?}");
+    // once the user has put it back, it is not said any more that it is in the trash
+    fs::rename(p.top.join("kept"), p.src.join("b.MOV")).unwrap();
+    let r = &j.stays(&all(), 0, 9).rows[0];
+    assert!(r.why == "altered" && r.went.is_empty(), "{r:?}");
 
     // the system does not say where it put it, and there is another file in its place by then
     let p = Place::new("other-silent");

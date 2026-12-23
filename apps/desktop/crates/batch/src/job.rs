@@ -520,7 +520,7 @@ pub struct StayRow {
     pub folder: String,
     pub why: String,
     pub detail: String,
-    /// If nobody can say where all of the original is: which of its files are known to be in the trash.
+    /// If nobody can say where all of the original is: which of its files went to the trash and are not back.
     pub went: Vec<String>,
     /// Where its new files are, if the original is nowhere to be seen.
     pub made: Vec<String>,
@@ -960,7 +960,10 @@ impl Job {
             let lost = crate::after::is_lost(why);
             let went = e.movie.iter().chain(std::iter::once(&e.file));
             let went = went.take(if lost { e.went.len() } else { 0 });
-            let went = went.map(|s| crate::shown(&g.path(s))).collect();
+            // the user may have put it back already
+            let went = went.map(|s| (g.path(s), s.stamp));
+            let went = went.filter(|f| !crate::after::is_here(f));
+            let went = went.map(|(p, _)| crate::shown(&p)).collect();
             let made = match folder.filter(|_| lost) {
                 Some(d) => e.results(&d.join(&e.made), &e.stem),
                 None => vec![],

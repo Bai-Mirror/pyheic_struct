@@ -135,6 +135,11 @@ fn now(p: &Path, want: Stamp) -> Now {
     }
 }
 
+/// Is the original where it was, just as it was?
+pub(crate) fn is_here(f: &File) -> bool {
+    matches!(now(&f.0, f.1), Now::Here)
+}
+
 /// Is the file really where the system says that it put it? macOS may not let this program look into the trash;
 /// then the place that it named has to do.
 fn landed(to: &Path, size: u64) -> bool {
@@ -151,7 +156,7 @@ fn put_back(from: &Path, to: &Path, want: Stamp) -> bool {
         && matches!(now(to, want), Now::Here)
 }
 
-type File = (PathBuf, Stamp);
+pub(crate) type File = (PathBuf, Stamp);
 
 /// A folder that was renamed or deleted concerns only what was in it; without what the user chose, the whole disk
 /// may be unplugged, and that says nothing.
