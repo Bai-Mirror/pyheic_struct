@@ -27,6 +27,16 @@ pub fn on_drive(name: &[u16]) -> bool {
     next().is_some_and(|c| c.is_ascii_alphabetic()) && next() == Some(':') && next() == Some('\\')
 }
 
+/// The shell takes no more than this, with the zero at the end, whatever Windows itself is set to.
+const MAX_PATH: usize = 260;
+
+/// Longer than the shell can move? About the ordinary name, see [`plain`]. Of names on a drive only, since the
+/// others stay for another reason.
+pub fn too_long(name: &[u16]) -> bool {
+    let name = plain(name);
+    on_drive(&name) && name.iter().take_while(|c| **c != 0).count() >= MAX_PATH
+}
+
 /// Exactly `X:\`, perhaps with zeros behind it. A disk that is shown as a folder of another one begins elsewhere.
 pub fn is_drive(root: &[u16]) -> bool {
     on_drive(root) && root.get(3).is_none_or(|c| *c == 0)
@@ -70,6 +80,32 @@ mod tests {
             "",
         ] {
             assert!(!on_drive(&plain(&w(no))), "{no}");
+        }
+    }
+
+    #[test]
+    fn from_260_on_the_shell_gives_up() {
+        // counted as Windows does: this sign needs two numbers
+        let long = |start: &str, n: usize| {
+            let mut v = w(&format!("{start}😀"));
+            v.resize(n - 5, 'x' as u16);
+            v.extend(w(".heic"));
+            v
+        };
+        assert!(!too_long(&long(r"C:\", 259)) && too_long(&long(r"C:\", 260)));
+        // what is in front of it does not count, nor does the zero at the end
+        assert!(!too_long(&long(r"\\?\C:\", 263)) && too_long(&long(r"\\?\C:\", 264)));
+        let zero = |mut v: Vec<u16>| {
+            v.push(0);
+            v
+        };
+        assert!(!too_long(&zero(long(r"C:\", 259))) && too_long(&zero(long(r"C:\", 260))));
+        for no in [
+            r"\\server\share\",
+            r"\\?\UNC\server\share\",
+            r"\\?\Volume{1}\",
+        ] {
+            assert!(!too_long(&long(no, 400)), "{no}");
         }
     }
 

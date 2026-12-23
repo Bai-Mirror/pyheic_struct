@@ -45,6 +45,8 @@ pub enum Room {
     Off,
     /// It would not fit, or push something else out.
     Full,
+    /// The path of one of them is too long for it.
+    Long,
 }
 
 /// See [`Trash::put`].
@@ -66,7 +68,7 @@ pub struct Handed {
 
 /// Why an original stayed although the user wanted it moved. Stable words, used by the windows. The first group
 /// is known beforehand, the second is found out when its turn comes.
-pub const STAYS: [&str; 18] = [
+pub const STAYS: [&str; 19] = [
     "lost",
     "known",
     "shared",
@@ -85,6 +87,7 @@ pub const STAYS: [&str; 18] = [
     "photos_before",
     "bin_off",
     "bin_full",
+    "path_long",
     // not where it was, and nobody can say that it is in the trash: this one must never be counted as kept
     "vanished",
 ];
@@ -482,6 +485,7 @@ impl Job {
             Room::None => return no("no_trash"),
             Room::Off => return no("bin_off"),
             Room::Full => return no("bin_full"),
+            Room::Long => return no("path_long"),
         }
         // Read again from the first to the last byte, at the place where it is going to stay.
         let made: Vec<&Path> = made.iter().map(PathBuf::as_path).collect();

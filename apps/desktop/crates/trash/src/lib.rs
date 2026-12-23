@@ -18,6 +18,8 @@ pub enum Room {
     Off,
     /// They would not fit, or push something else out.
     Full,
+    /// The path of one of them is longer than the system's trash can take.
+    Long,
 }
 
 /// What [`put`] says if there is no trash for the file. It has not moved.
@@ -50,6 +52,7 @@ pub fn put(file: &Path) -> Result<Option<PathBuf>, String> {
         Room::None => Err(NO_TRASH.into()),
         Room::Off => Err("trash is off".into()),
         Room::Full => Err("trash is full".into()),
+        Room::Long => Err("path is too long".into()),
     }
 }
 
@@ -341,6 +344,14 @@ mod system {
     }
 
     pub fn room(files: &[&Path]) -> Room {
+        // `root` could not tell either, so this comes first; about the disk, its own name is enough
+        if let Some(name) = files.iter().map(|f| wide(f)).find(|n| names::too_long(n)) {
+            let disk = String::from_utf16_lossy(name.get(..3).unwrap_or(&[]));
+            return match root(Path::new(&disk)) {
+                Some(_) => Room::Long,
+                None => Room::None,
+            };
+        }
         let mut roots = files.iter().map(|f| root(f));
         let Some(Some(root)) = roots.next() else {
             return Room::None;

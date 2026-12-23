@@ -225,6 +225,7 @@ fn runs() -> Vec<(String, Make)> {
         ("no trash", |b| b.none = true),
         ("bin off", |b| b.off = true),
         ("bin full", |b| b.limit = 0),
+        ("path too long", |b| b.long = "b.MOV"),
         ("one refused", |b| b.refuses = "a.heic"),
         ("photo refused, movie comes back", |b| b.refuses = "b.HEIC"),
         ("lost, first", |b| b.eats = "a.heic"),

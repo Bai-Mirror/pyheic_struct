@@ -14,6 +14,7 @@ impl Trash for SystemTrash {
             stillmoves_trash::Room::None => Room::None,
             stillmoves_trash::Room::Off => Room::Off,
             stillmoves_trash::Room::Full => Room::Full,
+            stillmoves_trash::Room::Long => Room::Long,
         }
     }
     fn put(&self, file: &Path) -> Result<Option<PathBuf>, String> {

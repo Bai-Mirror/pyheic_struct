@@ -13,6 +13,8 @@ pub struct Bin {
     /// So many bytes fit; more is not taken.
     pub limit: u64,
     pub off: bool,
+    /// The paths of files with this ending are too long.
+    pub long: &'static str,
     /// The file is gone for good, whatever the answer is.
     pub eats: &'static str,
     /// Says where files went, as macOS does.
@@ -37,6 +39,7 @@ impl Bin {
             none: false,
             limit: u64::MAX,
             off: false,
+            long: "-",
             eats: "-",
             tells: true,
             refuses: "-",
@@ -74,6 +77,9 @@ impl Trash for Bin {
         );
         if !files.iter().all(|f| self.has(f)) {
             return Room::None;
+        }
+        if files.iter().any(|f| name(f).ends_with(self.long)) {
+            return Room::Long;
         }
         if self.off {
             return Room::Off;

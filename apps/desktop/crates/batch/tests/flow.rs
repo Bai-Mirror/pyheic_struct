@@ -1064,6 +1064,22 @@ fn a_full_bin_pushes_nothing_out() {
     assert_eq!(j.tally().stay_by.get("bin_off"), Some(&1));
 }
 
+#[test]
+fn if_one_path_is_too_long_neither_is_moved() {
+    for long in ["b.HEIC", "b.MOV"] {
+        let p = Place::new("long");
+        live(&p, "b", 2);
+        p.put("a.heic", &samsung(1));
+        let j = p.job(trash());
+        let mut bin = Bin::new(&p);
+        bin.long = long;
+        assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
+        assert_eq!(bin.names(), ["a.heic"]);
+        assert_eq!(p.originals(), ["b.HEIC", "b.MOV"]);
+        assert_eq!(why(&j).get("b.HEIC").map(String::as_str), Some("path_long"));
+    }
+}
+
 /// The trash may remember how full it is, but not from one run to the next: a lot can happen in between.
 #[test]
 fn the_trash_is_told_when_moving_begins() {
