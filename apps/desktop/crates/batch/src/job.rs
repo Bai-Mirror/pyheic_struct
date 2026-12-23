@@ -915,7 +915,7 @@ impl Job {
                 Some(d) => e.results(&d.join(&e.made), &e.stem),
                 None => vec![],
             };
-            let made = made.iter().map(|p| p.to_string_lossy().into_owned());
+            let made = made.iter().map(|p| crate::shown(p));
             let made = made.collect();
             Some(StayRow {
                 i: i as u32,
@@ -1478,7 +1478,7 @@ impl Rows<'_> {
     }
     fn folder(&self, e: &Entry) -> String {
         let d = self.dirs.get(e.file.dir as usize);
-        d.map_or_else(String::new, |d| d.path.to_string_lossy().into_owned())
+        d.map_or_else(String::new, |d| crate::shown(&d.path))
     }
     fn problems(&self, f: &Filter, from: usize, most: usize) -> Page<Row> {
         page(

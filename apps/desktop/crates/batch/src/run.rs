@@ -151,7 +151,7 @@ impl Job {
                     total: start.total,
                     bytes,
                     bytes_left: start.bytes_left.saturating_sub(bytes),
-                    current: lock(&run.current).to_string_lossy().into_owned(),
+                    current: crate::shown(&lock(&run.current)),
                     width: pace.width(),
                     ms: began.elapsed().as_millis() as u64,
                     ..Live::default()
@@ -341,7 +341,7 @@ impl Run<'_> {
         // The spoiled ones stay where they are; this one has another name. Said once, for this batch.
         made.lost.extend(spoiled.iter().map(|f| Note {
             code: SPOILED.into(),
-            detail: f.to_string_lossy().into_owned(),
+            detail: crate::shown(f),
             important: false,
         }));
         Ok((stem, made))

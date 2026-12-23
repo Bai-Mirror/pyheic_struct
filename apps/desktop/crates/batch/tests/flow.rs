@@ -1242,3 +1242,42 @@ fn a_dot_at_the_end_is_an_ordinary_name_here() {
     assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
     assert_eq!((j.tally().done, bin.names().len()), (3, 3));
 }
+
+/// A folder in the network, as Windows writes it for itself: `\\?\UNC\server\…`. Files are opened that way, but
+/// the user sees `\\server\…`, which other programs take as well.
+#[test]
+#[cfg(windows)]
+fn network_names_are_shown_as_people_write_them() {
+    let p = Place::new("network");
+    p.put("a.heic", &samsung(1));
+    live(&p, "b", 2);
+    p.put("c.jpg", &lossy(3));
+    p.put("d.heic", &samsung(4)[..3000]);
+    // this computer as if it were another one; not every account may do that
+    let local = p.src.to_string_lossy().replacen(':', "$", 1);
+    let Ok(root) = fs::canonicalize(format!(r"\\localhost\{local}")) else {
+        return println!("this account cannot reach its own disk through the network");
+    };
+    assert!(root.starts_with(r"\\?\UNC\localhost\"), "{root:?}");
+    let f = look(&[root]);
+    let source = f.source();
+    let j = Job::begin_with(&p.state(), f, &source, &p.out(), trash()).unwrap();
+    let mut bin = Bin::new(&p);
+    bin.none = true;
+    let mut seen = Vec::new();
+    let c = Control::default();
+    let stop = j.work(&c, &Shelf::default(), &bin, &mut |l, _| {
+        seen.push(l.current.clone());
+    });
+    assert_eq!((stop, j.tally().done), (Stop::Finished, 3));
+    seen.extend(j.stays(&all(), 0, 9).rows.into_iter().map(|r| r.folder));
+    seen.extend(j.problems(&all(), 0, 9).rows.into_iter().map(|r| r.folder));
+    seen.extend(j.losses(&all(), 0, 9).rows.into_iter().map(|r| r.folder));
+    seen.push(shown(&j.path_of(0).unwrap()));
+    seen.retain(|s| !s.is_empty());
+    assert!(seen.len() > 5, "{seen:?}");
+    for s in &seen {
+        assert!(s.starts_with(r"\\localhost\"), "{s}");
+        assert!(Path::new(s).exists(), "{s}");
+    }
+}

@@ -9,7 +9,7 @@ use crate::disk::{Fault, Stamp, fault};
 use crate::job::{Entry, Fate, Job, Line, State};
 use crate::plan::Where;
 use crate::run::{Live, Phase, Stop};
-use crate::{Control, dest, lock};
+use crate::{Control, dest, lock, shown};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
@@ -153,9 +153,7 @@ fn ended(i: u32, e: &Entry, files: &[File], states: &[Now]) -> Option<Line> {
     let all = files.iter().zip(states).enumerate();
     let gone: Vec<_> = all.filter(|(_, (_, s))| matches!(s, Now::Gone)).collect();
     let unseen = gone.iter().filter(|(k, _)| e.went.get(*k).is_none());
-    let unseen: Vec<_> = unseen
-        .map(|(_, (f, _))| f.0.to_string_lossy().into_owned())
-        .collect();
+    let unseen: Vec<_> = unseen.map(|(_, (f, _))| shown(&f.0)).collect();
     if !unseen.is_empty() {
         return Some(Line::Stay {
             i,
@@ -206,7 +204,7 @@ impl Job {
         if stop.is_none() && self.plan().trash {
             stop = self.move_originals(control, trash, &mut |step, steps, name| {
                 (live.phase, live.step, live.steps) = (Phase::Move, step, steps);
-                live.current = name.to_string_lossy().into_owned();
+                live.current = shown(name);
                 live.ms = began.elapsed().as_millis() as u64;
                 told(&live, &handed);
             });
@@ -383,7 +381,7 @@ impl Job {
                 Ok(l) => l,
                 // nobody will come back to it when the disk is there again, so it must not count as kept
                 Err(Stop::SourceGone) if only_torn => {
-                    let names = files.iter().map(|f| f.0.to_string_lossy().into_owned());
+                    let names = files.iter().map(|f| shown(&f.0));
                     Line::Stay {
                         i,
                         why: VANISHED.into(),
@@ -460,7 +458,7 @@ impl Job {
         // killed between photo and movie: this program moved one of them, so the other has to follow
         let half = begun && left.len() < files.len();
         let still = || {
-            let names = left.iter().map(|f| f.0.to_string_lossy().into_owned());
+            let names = left.iter().map(|f| shown(&f.0));
             names.collect::<Vec<_>>().join("\n")
         };
         let no = |why: &str| {
@@ -518,7 +516,7 @@ impl Job {
                         // the disk was pulled out; when it is back, it will show
                         Err(_) if matches!(after, Now::Away) => return Err(Stop::SourceGone),
                         // whatever it said: the file is not here, and nobody knows that it is there
-                        _ => return stay(VANISHED, f.0.to_string_lossy().into_owned()),
+                        _ => return stay(VANISHED, shown(&f.0)),
                     }
                 }
                 _ => Some(("changed", String::new())),
@@ -533,7 +531,7 @@ impl Job {
                 return stay(why, detail);
             }
             let names = files.iter().filter(|f| f.0.symlink_metadata().is_ok());
-            let names = names.map(|f| f.0.to_string_lossy().into_owned());
+            let names = names.map(|f| shown(&f.0));
             return stay("split", names.collect::<Vec<_>>().join("\n"));
         }
         Ok(Line::Moved { i })

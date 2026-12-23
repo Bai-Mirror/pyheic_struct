@@ -8,6 +8,19 @@ mod names;
 #[cfg(any(windows, test))]
 mod rules;
 
+/// The name as people know it and other programs take it. This program itself uses the long way of writing it on
+/// Windows, `\\?\UNC\server\…`, because network and very long names need it; the shell does not open such names.
+pub fn plain(file: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let name: Vec<u16> = file.as_os_str().encode_wide().collect();
+        std::ffi::OsString::from_wide(&names::plain(&name)).into()
+    }
+    #[cfg(not(windows))]
+    file.into()
+}
+
 /// Would Windows take this for the name of another file? See [`names::ends_badly`]. Other systems have no trouble
 /// with such names; asked about them only in tests.
 pub fn ends_badly(file: &Path) -> bool {

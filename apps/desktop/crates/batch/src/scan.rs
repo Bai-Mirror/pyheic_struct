@@ -585,7 +585,7 @@ impl Collect {
         let p = &mut self.progress;
         match m {
             Said::Dir(path, rel) => {
-                p.folder = path.to_string_lossy().into_owned();
+                p.folder = crate::shown(&path);
                 self.dirs.push(Dir { path, rel });
             }
             Said::Shut(dir, name, code, detail) => {

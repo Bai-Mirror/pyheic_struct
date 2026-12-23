@@ -748,8 +748,8 @@
       case 'more': load(true); break;
       case 'copy': call('copy_path', { i: +x }).then(function (ok) { toast(ok ? t('路径已' + W.copy, 'Path copied') : t('没能' + W.copy, 'Could not copy'), ok ? '' : 'danger'); }); break;
       case 'copyall': call('copy_paths', { list: view, filter: filter() }).then(function (n) { toast(n ? t(num(n) + ' 条路径已' + W.copy + '，一行一条', num(n) + ' paths copied, one per line') : t('没能' + W.copy, 'Could not copy'), n ? '' : 'danger'); }); break;
-      case 'reveal': call('reveal', { i: +x }).then(function (ok) { if (!ok) { toast(t('那个地方已经不在了', 'That place no longer exists'), 'danger'); } }); break;
-      case 'new': call('reveal_new').then(function (ok) { if (!ok) { toast(t('新文件夹不在了，可能是盘拔掉了', 'The new folder is gone. The disk may be unplugged.'), 'danger'); } }); break;
+      case 'reveal': call('reveal', { i: +x }).then(function (r) { if (r !== 'yes') { toast(r === 'gone' ? t('那个地方已经不在了，可能是盘拔掉了', 'That place is gone. The disk may be unplugged.') : t('那个地方还在，只是' + W.finder + '没能打开它。可以' + W.copy + '路径，自己去看', 'That place is still there, but ' + W.finder + ' could not open it. You can copy the path and look for yourself.'), 'danger'); } }); break;
+      case 'new': call('reveal_new').then(function (r) { if (r !== 'yes') { toast(r === 'gone' ? t('新文件夹不在了，可能是盘拔掉了', 'The new folder is gone. The disk may be unplugged.') : t('新文件夹还在，只是' + W.finder + '没能打开它。可以自己去那里看', 'The new folder is still there, but ' + W.finder + ' could not open it. You can go there yourself.'), 'danger'); } }); break;
       case 'import': call('import'); break;
       case 'link': call('open_link', { name: x }).then(function (ok) { if (!ok) { toast(x === 'mail' ? t('没找到邮件程序，地址写在上面，可以自己拷贝', 'No mail program was found. The address above can be copied.') : t('没能打开浏览器', 'Could not open the browser'), 'danger'); } }); break;
       case 'retry': var f = filter(); view = 'main'; call('retry', { filter: f }).then(function (n) { if (n === 0) { show('problems', f.kinds); toast(t('重新看过了，还是老样子', 'Looked again, but nothing has changed'), 'warning'); } }); break;

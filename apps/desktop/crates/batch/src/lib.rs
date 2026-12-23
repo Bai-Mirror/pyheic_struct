@@ -49,6 +49,12 @@ impl Control {
     }
 }
 
+/// A path for the eyes of the user or for another program, never to be opened by this one: see
+/// [`stillmoves_trash::plain`].
+pub fn shown(p: &std::path::Path) -> String {
+    stillmoves_trash::plain(p).to_string_lossy().into_owned()
+}
+
 /// A lock that keeps working after a thread died while holding it.
 pub(crate) fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())

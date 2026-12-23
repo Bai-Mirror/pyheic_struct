@@ -54,6 +54,7 @@ function program({ state, lists, os, zh, me }) {
       invoke: async (n, a) => {
         if (n === 'state') return structuredClone(state);
         if (n === 'ready') window.__ready = me;
+        if (n === 'reveal' || n === 'reveal_new') return window.__shown;
         if (!lists[n]) return null;
         const all = lists[n].rows, k = a.filter.kinds, rows = all.filter(r => !k.length || codes(r).some(c => k.includes(c)));
         return { rows, shown: rows.length, all: all.length, retry: lists[n].retry ?? 0 };
@@ -65,12 +66,22 @@ function program({ state, lists, os, zh, me }) {
 async function open() {
   const main = document.querySelector('#main'), nap = () => new Promise(r => setTimeout(r, 0));
   const offered = () => [...main.querySelectorAll('[data-act]')].map(b => b.dataset.act).filter(a => /^(stays|problems|losses|skips|hints)\b/.test(a));
-  const out = { text: main.innerText, acts: [...main.querySelectorAll('[data-act]')].map(b => b.dataset.act), lists: {} };
+  // what it says when the system has shown a place, when that is gone, and when it could not be opened
+  const show = async b => {
+    const said = {};
+    for (const r of ['yes', 'gone', 'failed']) { window.__shown = r; b.click(); await nap(); said[r] = document.querySelector('#toast').innerText; document.querySelector('#toast').innerHTML = ''; }
+    return said;
+  };
+  const out = { text: main.innerText, acts: [...main.querySelectorAll('[data-act]')].map(b => b.dataset.act), lists: {}, shows: {} };
+  const folder = main.querySelector('[data-act="new"]');
+  if (folder) out.shows.new = await show(folder);
   for (const act of new Set(offered())) {
     main.querySelector(`[data-act="${act}"]`).click();
     for (let i = 0; i < 4; i++) await nap();
     const chips = [...main.querySelectorAll('.rn-chip')].map(c => [c.dataset.act.slice(5), +c.textContent.match(/([\d,]+)\s*$/)[1].replace(',', '')]);
     out.lists[act] = { open: !!main.querySelector('#list'), rows: main.querySelectorAll('[data-row]').length, chips, retry: !!main.querySelector('#retry'), why: main.querySelector('#why')?.textContent ?? '' };
+    const row = main.querySelector('[data-act^="reveal:"]');
+    if (row) out.shows.reveal = await show(row);
     main.querySelector('[data-act="back"]')?.click();
     await nap();
   }
@@ -145,6 +156,11 @@ async function look(sessionId, { name, state, lists, truth }, zh, win) {
       if (moved + kept + lost + gone !== T.done + T.failed) wrong('the originals do not add up');
     }
   }
+  for (const [act, said] of Object.entries(p.shows)) {
+    seen[`${state.stage} ${act}`] = (seen[`${state.stage} ${act}`] ?? 0) + 1;
+    const gone = zh ? /不在了/ : /is gone/, there = zh ? /还在，.*没能打开/ : /still there.*could not open/;
+    if (said.yes || !gone.test(said.gone) || there.test(said.gone) || !there.test(said.failed) || gone.test(said.failed) || /undefined/.test(said.failed)) wrong(`${act} says ${JSON.stringify(said)}`);
+  }
   // every list
   for (const [act, l] of Object.entries(p.lists)) {
     const [list, kind] = act.split(':');
@@ -174,6 +190,6 @@ try {
 }
 
 // what has to have been tried, or the checks above mean nothing
-for (const need of ['stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems']) if (!seen[need]) bad.push(`never tried: ${need}`);
+for (const need of ['stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal']) if (!seen[need]) bad.push(`never tried: ${need}`);
 console.log(`${pages.length} endings, ${count} pages, lists opened: ${Object.entries(seen).map(x => x.join(' ')).join(', ')}`);
 if (bad.length) { console.error(bad.join('\n')); process.exit(1); }

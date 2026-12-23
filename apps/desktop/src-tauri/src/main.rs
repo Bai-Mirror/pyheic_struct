@@ -186,7 +186,7 @@ fn copy(text: String) -> bool {
 #[tauri::command(async)]
 fn copy_path(a: S, i: u32) -> bool {
     a.path_of(i)
-        .is_some_and(|p| copy(p.to_string_lossy().into_owned()))
+        .is_some_and(|p| copy(stillmoves_batch::shown(&p)))
 }
 #[tauri::command(async)]
 fn copy_paths(a: S, list: List, filter: Filter) -> u64 {
@@ -194,31 +194,47 @@ fn copy_paths(a: S, list: List, filter: Filter) -> u64 {
     if n > 0 && copy(text) { n } else { 0 }
 }
 
+/// What became of showing something.
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Shown {
+    Yes,
+    /// It is not there, nor any folder that it was in.
+    Gone,
+    /// It is there, but the system did not open it.
+    Failed,
+}
+
 /// Show a file where it is. If it is gone, the folder it was in.
-fn show(h: &AppHandle, p: PathBuf) -> bool {
-    let Some(p) = p.ancestors().find(|p| p.exists()).map(PathBuf::from) else {
-        return false;
+fn show(h: &AppHandle, p: Option<PathBuf>) -> Shown {
+    let there = p.iter().flat_map(|p| p.ancestors()).find(|p| p.exists());
+    let Some(p) = there.map(PathBuf::from) else {
+        return Shown::Gone;
     };
     #[cfg(target_os = "macos")]
-    {
-        h.run_on_main_thread(move || {
-            mac::reveal(&[p]);
-        })
-        .is_ok()
-    }
+    let done = {
+        let (tell, answer) = channel();
+        let run = move || {
+            let _ = tell.send(mac::reveal(&[p]));
+        };
+        h.run_on_main_thread(run).is_ok() && answer.recv() == Ok(true)
+    };
+    // Explorer knows only the ordinary name, and must not be asked for one that it takes for another file
     #[cfg(not(target_os = "macos"))]
-    {
+    let done = {
         let _ = h;
-        tauri_plugin_opener::reveal_item_in_dir(p).is_ok()
-    }
+        !stillmoves_trash::ends_badly(&p)
+            && tauri_plugin_opener::reveal_item_in_dir(stillmoves_trash::plain(&p)).is_ok()
+    };
+    if done { Shown::Yes } else { Shown::Failed }
 }
 #[tauri::command(async)]
-fn reveal(a: S, i: u32) -> bool {
-    a.path_of(i).is_some_and(|p| show(&a.handle, p))
+fn reveal(a: S, i: u32) -> Shown {
+    show(&a.handle, a.path_of(i))
 }
 #[tauri::command(async)]
-fn reveal_new(a: S) -> bool {
-    a.new_folder().is_some_and(|p| show(&a.handle, p))
+fn reveal_new(a: S) -> Shown {
+    show(&a.handle, a.new_folder())
 }
 /// The system's own window for it. Nothing in there is looked at.
 #[tauri::command(async)]

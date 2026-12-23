@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use stillmoves_batch::{
     Control, Counts, Filter, Found, Handed, HintRow, Job, Live, LossRow, Page, Phase, Photos, Plan,
     Progress, Row, SUFFIXES, ScanEnd, SkipRow, StayRow, Stop, Tally, Trash, Where, Which, dest,
-    free_space, scan,
+    free_space, scan, shown,
 };
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -72,7 +72,10 @@ pub enum Bins {
 
 #[derive(Clone, Serialize)]
 pub struct Place {
+    /// For the page. Not to be opened: `to` is the same place.
     pub path: String,
+    #[serde(skip)]
+    to: PathBuf,
     pub parent: Option<String>,
     pub need: u64,
     pub free: Option<u64>,
@@ -156,8 +159,8 @@ impl Snapshot {
         self.place = self.plan.place;
         // the folder on the way to Photos is gone when it is empty
         let there = |p: &&PathBuf| self.place != Where::Library || p.is_dir();
-        self.dests = j.dests().iter().filter(there).map(|p| show(p)).collect();
-        self.source = show(&j.source());
+        self.dests = j.dests().iter().filter(there).map(|p| shown(p)).collect();
+        self.source = shown(&j.source());
     }
 }
 
@@ -242,10 +245,6 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 type Shared = Arc<App>;
 
-fn show(p: &Path) -> String {
-    p.to_string_lossy().into_owned()
-}
-
 impl App {
     pub fn new(handle: AppHandle, dir: PathBuf, settings: Settings) -> Shared {
         let stage = opened(&dir);
@@ -312,7 +311,7 @@ impl App {
             s.counts = f.counts.clone();
             s.tally = f.tally();
             s.scan_ms = f.took.as_millis() as u64;
-            s.source = show(&f.source());
+            s.source = shown(&f.source());
             if s.tally.total <= 8 {
                 s.first = f.first(8);
             }
@@ -592,6 +591,7 @@ impl App {
             let ok = cfg!(windows) || roots.iter().all(|r| writable(folder_of(r)));
             return Place {
                 path: String::new(),
+                to: PathBuf::new(),
                 parent: None,
                 need,
                 free: free_space(&source),
@@ -617,8 +617,9 @@ impl App {
         };
         Place {
             free: free_space(&path),
-            path: show(&path),
-            parent: parent.map(show),
+            path: shown(&path),
+            to: path,
+            parent: parent.map(shown),
             need,
             problem,
         }
@@ -631,7 +632,7 @@ impl App {
             return None;
         }
         let job = lock(&self.stage).job().cloned();
-        if job.is_some_and(|j| j.set_dest(Path::new(&p.path)).is_err()) {
+        if job.is_some_and(|j| j.set_dest(&p.to).is_err()) {
             return None;
         }
         let round = {
@@ -685,8 +686,8 @@ impl App {
                 };
                 let mut plan = lock(&self.plan).clone();
                 plan.place = effective(&plan, &f.tally());
-                let (source, to) = (f.source(), Path::new(&place.path));
-                let new = Job::begin_with(&self.dir, (**f).clone(), &source, to, plan);
+                let source = f.source();
+                let new = Job::begin_with(&self.dir, (**f).clone(), &source, &place.to, plan);
                 Arc::new(new.map_err(|e| e.to_string())?)
             }
             Stage::Stopped(j, _) | Stage::Resume(j) => {
@@ -961,7 +962,7 @@ impl App {
             Stage::Review(x) => x.path_of(*i),
             s => s.job()?.path_of(*i),
         };
-        let list: Vec<String> = ids.iter().filter_map(path).map(|p| show(&p)).collect();
+        let list: Vec<String> = ids.iter().filter_map(path).map(|p| shown(&p)).collect();
         (list.len() as u64, list.join("\n"))
     }
     pub fn new_folder(&self) -> Option<PathBuf> {
