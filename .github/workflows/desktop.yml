@@ -89,6 +89,18 @@ jobs:
         run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
       - run: npm ci
       - run: npx tauri build --target ${{ matrix.target }} --bundles nsis -- --locked
+      - name: The window knows that it is on Windows
+        # this machine cannot run the arm64 program; both are built from the same code
+        if: matrix.arch == 'x64'
+        timeout-minutes: 10
+        shell: pwsh
+        # GitHub runs everything as an administrator, and WebView2 then opens a debugging port only for a policy:
+        # https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/security
+        run: |
+          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item $key -Force | Out-Null
+          New-ItemProperty $key -Name 'still-moves.exe' -Value '--remote-debugging-port=9333' -Force | Out-Null
+          node scripts/check-window.mjs target/${{ matrix.target }}/release/still-moves.exe 9333
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: still-moves-windows-${{ matrix.arch }}-unsigned
