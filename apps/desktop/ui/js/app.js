@@ -591,6 +591,19 @@
       : [['选文件夹', 'Choose folders', 'Ctrl+O'], ['选照片', 'Choose photos', 'Ctrl+Shift+O'], ['开始转', 'Start', 'Ctrl+Enter'], ['暂停，接着转', 'Pause, go on', t('空格', 'Space')], ['问题清单', 'Problems', 'Ctrl+L'], ['在清单里查', 'Find in a list', 'Ctrl+F'], ['复制选中那一行的路径', 'Copy the path of the selected row', 'Ctrl+C'], ['在文件资源管理器中显示新文件', 'Show new files in File Explorer', 'Ctrl+Shift+R'], ['设置', 'Settings', 'Ctrl+,'], ['翻面', 'Switch day and night', 'Ctrl+Shift+D'], ['打开菜单', 'Open a menu', 'Alt+F, E, V, H'], ['关掉对话框，回上一页', 'Close, go back', 'Esc']];
     return dialog(t('键盘快捷键', 'Keyboard shortcuts'), '', '<ul class="zy-keys">' + k.map(function (x) { return '<li><span>' + t(x[0], x[1]) + '</span><span class="zy-kbd">' + x[2] + '</span></li>'; }).join('') + '</ul>', closeButton());
   }
+  /* 回收站放不放得下：打开对数框的时候现查。没查到就照实说；每移一张以前都另外再查，这里只是先告诉一声 */
+  var room = null;
+  function spaceText() {
+    return ({
+      enough: t('按现在的空位，回收站放得下。每移一张以前还会再查，放不下的留在原处。', ' The Recycle Bin has room for them now. This is checked again before each one; what does not fit stays.'),
+      tight: t('<strong>回收站剩的地方可能不够放这一批，放不下的留在原处。</strong>', ' <strong>The Recycle Bin may not have room for all of them. What does not fit stays.</strong>'),
+      off: t('<strong>有原片所在的盘设成了直接删除，不进回收站。那些原片留在原处。</strong>', ' <strong>A disk with originals is set to delete at once instead of using the Recycle Bin. Those originals stay.</strong>')
+    })[room] || t('每移一张以前都会查回收站放不放得下，放不下的留在原处。', ' Before each one, the room in the Recycle Bin is checked. What does not fit stays.');
+  }
+  function askSpace() {
+    var me = S.round; room = null;
+    if (!MAC) { call('space').then(function (r) { if (dlg === 'confirm' && S.round === me) { room = r; drawDialog(); } }); }
+  }
   /* 开始前对一次数：只有选了移走原片才有 */
   function confirmDialog() {
     var T = S.tally, sure = certain() ? { icon: 'shield', tone: 'accent', title: t('一定留下 ' + photos(certain()), photos(certain()) + (certain() === 1 ? ' always stays' : ' always stay')), meta: certainWhy() + t('。', '. ') + (T.keep ? t('会丢的是录音、景深或编辑记录这些，只有原片里有。', 'What is lost is sound, depth, edits or the like, which only the original has. ') : '') + (T.shared ? t('移走共用的 MOV 会伤到别的照片。', 'Moving a shared MOV would harm the other photo.') : '') } : null;
@@ -599,7 +612,7 @@
         MAC ? btn('', t('取消', 'Cancel'), act('close')) + btn('primary', t('开始转，原片留着', 'Convert, Keep Originals'), act('gokeep')) : btn('primary', t('开始转，原片留着', 'Convert, Keep Originals'), act('gokeep')) + btn('', t('取消', 'Cancel'), act('close'))).replace('rn-dialog__actions', 'rn-dialog__actions f2-dialog-actions');
     }
     var body = list([
-      { icon: 'trash', tone: 'warning', title: t('最多移走 ' + photos(T.movable), 'At most ' + photos(T.movable) + ' moved'), meta: t('全部转完以后，新文件从头到尾再核对一遍，对得上才移它的原片。照片和 MOV 一起移。', 'After everything is converted, each new file is read back and checked. Only then does its original move, photo and MOV together.') + (MAC ? '' : t('<strong>回收站可能放不下，放不下的留在原处。</strong>', ' <strong>The Recycle Bin may be too small. What does not fit stays.</strong>')) },
+      { icon: 'trash', tone: 'warning', title: t('最多移走 ' + photos(T.movable), 'At most ' + photos(T.movable) + ' moved'), meta: t('全部转完以后，新文件从头到尾再核对一遍，对得上才移它的原片。照片和 MOV 一起移。', 'After everything is converted, each new file is read back and checked. Only then does its original move, photo and MOV together.') + (MAC ? '' : spaceText()) },
       sure,
       { icon: 'shield', tone: 'accent', title: t('没转成的、以前转过的也留下', 'Any that fail or were converted before stay too'), meta: t((skippedAll() ? '跳过的 ' + photos(skippedAll()) + '、' : '') + '不用转的，本来就不动。', (skippedAll() ? 'Nor are the ' + num(skippedAll()) + ' skipped or others touched.' : 'What needs no converting is not touched.')) }
     ]).replace('rn-list', 'rn-list f2-sum') + '<p class="zy-note">' + ic('info') + '<span>' + t('移走的先在' + W.trash + '里，能放回原处。你清空了，或者系统自动清理了，就找不回了。', 'They can be put back until the ' + W.trash + ' is emptied, by you or by the system.') + (S.bins === 'some' ? t('没有' + W.trash + '的盘上，原片留下。', ' On a disk without one, originals stay.') : '') + '</span></p>';
@@ -609,7 +622,7 @@
   var DIALOGS = { confirm: confirmDialog, dest: destDialog, settings: settingsDialog, about: aboutDialog, keys: keyList }, opener = null, agreed = 0;
   function open(name) {
     if (!dlg) { opener = focusName(document.activeElement); }
-    dlg = name; agreed = S.round; drawDialog(true);
+    dlg = name; agreed = S.round; if (name === 'confirm') { askSpace(); } drawDialog(true);
     if (name === 'about' && !licences) { fetch('licences.txt').then(function (r) { return r.text(); }).then(function (x) { licences = x; if (dlg === 'about') { $('#licences').innerHTML = pieces(); } }); }
   }
   function drawDialog(first) {

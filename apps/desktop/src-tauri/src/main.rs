@@ -137,6 +137,11 @@ fn set_plan(a: S, choice: Choice) -> u64 {
 }
 
 #[tauri::command(async)]
+fn space(a: S) -> Option<&'static str> {
+    a.space()
+}
+
+#[tauri::command(async)]
 fn start(a: S, moves: bool, round: u64) -> Result<(), String> {
     a.start(gate::Asked { moves, round })
 }
@@ -460,6 +465,7 @@ fn main() {
             pick_dest,
             set_dest,
             set_plan,
+            space,
             start,
             pause,
             stop_here,

@@ -12,6 +12,7 @@ use stillmoves_batch::{
     Progress, Row, SUFFIXES, ScanEnd, SkipRow, StayRow, Stop, Tally, Trash, Where, Which, dest,
     free_space, scan, shown,
 };
+use stillmoves_trash::Space;
 use tauri::{AppHandle, Emitter, Manager};
 
 pub enum Stage {
@@ -494,6 +495,21 @@ impl App {
             p.album = Some(self.say("照样", "Still Moves"));
         }
         p
+    }
+
+    /// Whether the trash has room for what would move, for the last look before starting. Windows takes a moment to
+    /// answer. `None`: nothing is about to start.
+    pub fn space(&self) -> Option<&'static str> {
+        let f = match &*lock(&self.stage) {
+            Stage::Review(f) => f.clone(),
+            _ => return None,
+        };
+        Some(match stillmoves_trash::space(&f.going()) {
+            Space::Enough => "enough",
+            Space::Unknown => "unknown",
+            Space::Tight => "tight",
+            Space::Off => "off",
+        })
     }
 
     /// The names of new files follow the language.

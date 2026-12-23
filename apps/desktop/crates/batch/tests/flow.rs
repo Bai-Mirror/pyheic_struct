@@ -1311,6 +1311,13 @@ fn the_numbers_before_are_those_after() {
         let t = p.look().tally();
         assert_eq!((t.movable, t.keep, t.shared), (go, keep, shared), "{name}");
         assert_eq!(t.movable + t.keep + t.shared, t.total, "{name}");
+        let going = p.look().going();
+        let sizes: std::collections::HashMap<PathBuf, u64> = p
+            .files(&p.src)
+            .iter()
+            .map(|f| p.src.join(f))
+            .map(|f| (f.clone(), f.metadata().unwrap().len()))
+            .collect();
         let j = p.job(trash());
         let bin = Bin::new(&p);
         assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
@@ -1318,6 +1325,11 @@ fn the_numbers_before_are_those_after() {
         let why = |w: &str| t.stay_by.get(w).copied().unwrap_or(0);
         assert_eq!((t.moved, t.stayed), (go, keep + shared), "{name}: {t:?}");
         assert_eq!((why("lost"), why("shared")), (keep, shared), "{name}");
+        // what is compared with the room in the trash is what went there
+        let got = bin.got.lock().unwrap().clone();
+        let size: u64 = got.iter().map(|f| sizes[f]).sum();
+        let sum = going.iter().fold((0, 0), |a, g| (a.0 + g.1, a.1 + g.2));
+        assert_eq!(sum, (size, got.len() as u64), "{name}");
         assert_eq!((t.movable, t.keep, t.shared), (go, keep, shared), "{name}");
     }
 }

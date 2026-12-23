@@ -17,6 +17,7 @@
     "allow-pick-dest",
     "allow-set-dest",
     "allow-set-plan",
+    "allow-space",
     "allow-start",
     "allow-pause",
     "allow-stop-here",

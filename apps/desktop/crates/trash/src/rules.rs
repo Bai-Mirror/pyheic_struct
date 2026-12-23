@@ -4,7 +4,7 @@
 //! just announced that it would recycle it (measured in <https://github.com/egoist/mygo/pull/629>), and it makes
 //! room for new files by deleting the oldest. So this is worked out beforehand, and in case of doubt the answer
 //! is no. Only numbers here, so that it can be tested everywhere.
-use crate::Room;
+use crate::{Room, Space};
 
 const MIB: u64 = 1 << 20;
 
@@ -54,6 +54,25 @@ impl Rules {
         match sum.saturating_add(spare) <= cap {
             true => Room::Yes,
             false => Room::Full,
+        }
+    }
+}
+
+/// Names and dates take room as well, and disks give it out in pieces.
+pub const EACH: u64 = 1 << 16;
+
+impl Rules {
+    /// Would a whole batch fit, as things are now? By the same rules as for each file, so nothing is called enough
+    /// that would be refused one by one. `used`: `None` if Windows does not say.
+    pub fn space(&self, used: Option<u64>, bytes: u64, files: u64, most: u64) -> Space {
+        let all = bytes.saturating_add(files.saturating_mul(EACH));
+        match (self.off, used) {
+            (true, _) => Space::Off,
+            (_, None) => Space::Unknown,
+            (_, Some(used)) => match self.room(used, &[all], most) {
+                Room::Yes => Space::Enough,
+                _ => Space::Tight,
+            },
         }
     }
 }
@@ -122,6 +141,28 @@ mod tests {
         // each of the two alone would fit
         let c = cases::CASES.iter().find(|c| c.files.len() == 2).unwrap();
         assert_eq!(room(&rules(c.cap), 0, &[c.files[0] * MIB]), Room::Yes);
+    }
+
+    #[test]
+    fn tight_is_only_said_when_it_is() {
+        let r = rules(Some(100 * 1024));
+        let space = |used, bytes, files| r.space(used, bytes, files, u64::MAX);
+        // 94 GB free
+        assert_eq!(space(Some(6 * GB), 2 * GB, 500), Space::Enough);
+        assert_eq!(space(Some(0), 0, 0), Space::Enough);
+        assert_eq!(space(Some(90 * GB), 6 * GB, 500), Space::Tight);
+        // many small ones: names and dates count as well
+        assert_eq!(space(Some(0), GB, 2_000_000), Space::Tight);
+        assert_eq!(space(Some(0), u64::MAX, u64::MAX), Space::Tight);
+        // Windows still goes by a smaller size
+        assert_eq!(r.space(Some(0), 2 * GB, 1, GB), Space::Tight);
+        assert_eq!(space(None, 1, 1), Space::Unknown);
+        let off = Rules { off: true, ..r };
+        assert_eq!(off.space(Some(0), 1, 1, u64::MAX), Space::Off);
+        // of several disks, the worst is told
+        let all = [Space::Unknown, Space::Off, Space::Enough, Space::Tight];
+        assert_eq!(all.into_iter().max(), Some(Space::Off));
+        assert!(Space::Tight > Space::Unknown && Space::Unknown > Space::Enough);
     }
 
     #[test]

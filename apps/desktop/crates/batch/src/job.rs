@@ -1678,6 +1678,23 @@ impl Found {
     pub fn tally(&self) -> Tally {
         tally(&self.entries, self.which)
     }
+    /// The files of `movable`: their folders, how many bytes and how many files in each.
+    pub fn going(&self) -> Vec<(PathBuf, u64, u64)> {
+        let mut by: BTreeMap<u32, (u64, u64)> = BTreeMap::new();
+        for e in &self.entries {
+            let goes = e.state == State::Pending && !passed_over(e, self.which);
+            if !goes || e.keep_original() || e.shared {
+                continue;
+            }
+            for f in std::iter::once(&e.file).chain(&e.movie) {
+                let d = by.entry(f.dir).or_default();
+                *d = (d.0 + f.stamp.0, d.1 + 1);
+            }
+        }
+        by.into_iter()
+            .filter_map(|(i, (bytes, n))| Some((self.dirs.get(i as usize)?.path.clone(), bytes, n)))
+            .collect()
+    }
     pub fn skips(&self, f: &Filter, from: usize, most: usize) -> Page<SkipRow> {
         self.rows().skips(f, from, most)
     }

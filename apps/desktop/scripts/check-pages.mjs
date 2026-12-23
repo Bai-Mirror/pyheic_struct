@@ -54,6 +54,7 @@ function program({ state, lists, os, zh, me }) {
       invoke: async (n, a) => {
         if (n === 'state') return structuredClone(state);
         if (n === 'ready') window.__ready = me;
+        if (n === 'space') return window.__space;
         if (n === 'reveal' || n === 'reveal_new') return window.__shown;
         if (!lists[n]) return null;
         const all = lists[n].rows, k = a.filter.kinds, rows = all.filter(r => !k.length || codes(r).some(c => k.includes(c)));
@@ -76,6 +77,12 @@ async function open() {
   // before originals move, the numbers are shown once more
   const start = main.querySelector('[data-act="start"]');
   if (window.__TAURI__ && start && document.querySelector('.f2-review')) {
+    out.space = {};
+    for (const s of ['enough', 'tight', 'off', 'unknown', null]) {
+      window.__space = s; start.click(); await nap(); await nap();
+      out.space[s] = document.querySelector('#overlay').innerText;
+      document.querySelector('#overlay [data-act="close"]').click(); await nap();
+    }
     start.click(); await nap();
     out.dialog = document.querySelector('#overlay').innerText; out.buttons = [...document.querySelectorAll('#overlay [data-act]')].map(b => b.dataset.act);
     document.querySelector('#overlay [data-act="close"]').click(); await nap();
@@ -157,6 +164,9 @@ async function look(sessionId, { name, state, lists, truth, then }, zh, win) {
     if (most !== then.moved || stay !== then.stayed) wrong(`said ${most} and ${stay}, but ${then.moved} moved and ${then.stayed} stayed`);
     if (lose !== (then.by.lost ?? 0) || share !== (then.by.shared ?? 0)) wrong(`said ${lose} lose and ${share} share, but ${JSON.stringify(then.by)}`);
     if (none.test(d) !== !then.moved || none.test(text) !== !then.moved) wrong('all stay, or not? ' + d);
+    // the trash is only called too small where it is
+    const says = zh ? { enough: /回收站放得下/, tight: /可能不够放/, off: /设成了直接删除/, unknown: /每移一张以前都会查/ } : { enough: /has room for them now/, tight: /may not have room/, off: /set to delete at once/, unknown: /Before each one, the room/ };
+    for (const [s, x] of Object.entries(p.space)) for (const [k, re] of Object.entries(says)) if (re.test(x) !== (win && !!then.moved && k === (s === 'null' ? 'unknown' : s))) wrong(`room is ${s}, but it says: ${x}`);
     if (p.buttons.includes('go') !== !!then.moved) wrong('buttons: ' + p.buttons);
     if (stay && !(zh ? new RegExp(`(一定留下 ${stay} 张|都会留下)`) : new RegExp(`(Staying for certain: ${stay} photo|will stay)`)).test(text)) wrong(`the page does not say that ${stay} stay: ${text}`);
   }

@@ -6,12 +6,10 @@
 //! gets close, or if anything went wrong, Windows is asked. Only numbers here, so that it can be tested
 //! everywhere.
 use crate::Room;
-use crate::rules::Rules;
+use crate::rules::{EACH, Rules};
 use std::time::{Duration, Instant};
 
 const GIB: u64 = 1 << 30;
-/// Names and dates take room as well, and disks give it out in pieces.
-const EACH: u64 = 1 << 16;
 /// Others may put something in there meanwhile, so Windows is asked again after so long or so many files.
 const LONG: Duration = Duration::from_secs(10);
 const MANY: u32 = 100;

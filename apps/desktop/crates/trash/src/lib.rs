@@ -44,6 +44,31 @@ pub enum Room {
     Long,
 }
 
+/// Is there room for a whole batch? Only for telling the user before it starts: [`room`] is asked about every file
+/// all the same. The later, the worse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Space {
+    Enough,
+    /// The system does not say.
+    Unknown,
+    /// Not all of them may fit.
+    Tight,
+    /// A disk is set to delete at once, so what is there stays.
+    Off,
+}
+
+/// `going`: folders, how many bytes and how many files would go from each. A disk without a trash does not count
+/// here: nothing goes from there.
+pub fn space(going: &[(PathBuf, u64, u64)]) -> Space {
+    #[cfg(windows)]
+    return system::space(going);
+    #[cfg(not(windows))]
+    {
+        let _ = going;
+        Space::Enough
+    }
+}
+
 /// What [`put`] says if there is no trash for the file. It has not moved.
 pub const NO_TRASH: &str = "no trash";
 
@@ -395,6 +420,26 @@ mod system {
             bin.count.room(rules, bin.most, &sizes, Instant::now(), ask)
         })
         .unwrap_or(Room::Off)
+    }
+
+    pub fn space(going: &[(PathBuf, u64, u64)]) -> Space {
+        let mut disks: HashMap<[u16; 261], (u64, u64)> = HashMap::new();
+        let mut worst = Space::Enough;
+        for (folder, bytes, files) in going {
+            let Some(root) = root(folder) else {
+                continue;
+            };
+            let d = disks.entry(root).or_default();
+            *d = (d.0.saturating_add(*bytes), d.1.saturating_add(*files));
+        }
+        for (root, (bytes, files)) in disks {
+            let used = used(&root);
+            let here = look(&root, |rules, bin| {
+                rules.space(used, bytes, files, bin.most)
+            });
+            worst = worst.max(here.unwrap_or(Space::Unknown));
+        }
+        worst
     }
 
     #[derive(Default)]

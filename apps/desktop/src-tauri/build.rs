@@ -10,6 +10,7 @@ fn main() {
         "pick_dest",
         "set_dest",
         "set_plan",
+        "space",
         "start",
         "pause",
         "stop_here",
