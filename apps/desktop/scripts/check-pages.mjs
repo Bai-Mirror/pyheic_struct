@@ -144,7 +144,7 @@ async function look(sessionId, { name, state, lists, truth, then }, zh, win) {
   const claims = zh ? [
     [/(?<!这些的)原片(没动|还没动)/, elsewhere], [/原片都在原处|原片都还在/, elsewhere + n.user], [/原片都留着/, n.user], [/别的都在原处/, others],
   ] : [
-    [/(?<!Their |The )originals are untouched|(?<!Their )The originals are untouched/, elsewhere], [/All originals are where|originals are all there/, elsewhere + n.user], [/not converted are all kept/, n.user], [/the others are where they were/, others],
+    [/(?<!Their |The )originals are untouched|(?<!Their )The originals are untouched/, elsewhere], [/All originals are where|originals are all there/, elsewhere + n.user], [/not converted (are all|is) kept/, n.user], [/the others are where they were/, others],
   ];
   for (const [re, not] of claims) if (not && re.test(text)) wrong(`says “${text.match(re)[0]}”, but the truth is ${JSON.stringify(n)}`);
   if (!zh && /[\u4e00-\u9fff]/.test(text.replace(/[-“]?照样”?/g, ''))) wrong('Chinese in English: ' + text.match(/.{0,20}[\u4e00-\u9fff]+/)[0]);
@@ -281,12 +281,70 @@ async function layout(sessionId) {
   return tags;
 }
 
-let count = 0, tags = 0;
+/** English that does not go with its number: “1 photos”, “2 photo”, “1 photo stay”, “the 1 that lose”. */
+function numbers(text) {
+  const nouns = 'photo|original|file|pair|folder|link|movie|path|disk', verbs = 'are|were|have|stay|lose|lack|share|go|need|do';
+  const all = [
+    new RegExp(`(?<![\\d,./])1 (?:[a-z]+ )?(?:${nouns})s\\b`, 'i'), new RegExp(`(?<![\\d,.])(?:0|[2-9]|\\d\\d+) (?:${nouns})\\b(?!s)`, 'i'),
+    new RegExp(`(?<![\\d,./])1 (?:(?:${nouns}) |always |that |for (?:iPhone|Samsung) |already for (?:iPhone|Samsung) |of the new files )*(?:${verbs})\\b`, 'i'),
+    /\bthe 1\b (?!skipped)/i, /\bothers? 1\b/i, /\bthese 1\b/i, /  /, /[a-z] \d+ (?:photos?|pairs?)[.,)]/i, /: [^.:]*: [^.:]*: /,
+  ];
+  // “the last 1 photo” and the like are fine after these
+  const fine = /\b(?:of|than|convert|other|to|took|not|see the|move the other|here:|most|certain:|not take|with|the|earlier,|there are|,) \d+ (?:photos?|pairs?)[.,)]/i;
+  return all.map(re => text.match(re)?.[0]).filter(m => m && !fine.test(m));
+}
+/** Every page of the program in English, with each of its numbers 0, 1 and 2. */
+async function grammar(sessionId) {
+  const s = (m, p) => send(m, p, sessionId), out = [], want = { review: 0, stopped: 0, resume: 0, finished: 0 };
+  const set = (o, n) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === 'number' ? n : v && typeof v === 'object' ? set(v, n) : v]));
+  const first = (stage, trash) => pages.find(p => p.state.stage === stage && p.state.plan.trash === trash) ?? pages.find(p => p.state.stage === stage), todo = [];
+  const some = ['half', 'broken'], makers = { Xiaomi: 1, Google: 1 };
+  for (const n of [0, 1, 2]) for (const trash of [true, false]) for (const stage of Object.keys(want)) for (const place of ['folder', 'library', 'beside']) {
+    const b = first(stage, trash).state, by = l => Object.fromEntries(l.map(k => [k, n]));
+    const T = { ...set(b.tally, n), total: 4 * n, before: 3 * n, makers: Object.fromEntries(Object.keys(makers).map(k => [k, n])), before_by: { ...by(some), coming: n }, failed_by: by(['missing', 'broken']), keep_by: by(['samsung_sound', 'samsung_depth']), hint_by: by(['android_mark_unusual', 'no_capture_time']), stay_by: by(['lost', 'shared', 'gone', 'split', 'vanished', 'stopped']) };
+    if (!n) for (const k of Object.keys(T)) if (/_by$|makers/.test(k)) T[k] = {};
+    const shapes = [T, { ...T, vanished: 0, cut: 0, stay_by: by(['lost', 'stopped']), failed_by: n ? { broken: n } : {} }, { ...T, failed: 0, failed_by: {}, vanished: 0, stay_by: {}, total: 2 * n, to_move: 0 }];
+    if (stage === 'review') shapes.push({ ...T, movable: 0 }, { ...T, total: 0 });
+    if (stage === 'finished') shapes.push({ ...T, done: 0, failed: n || 1, left: 0 });
+    if (/stopped|resume/.test(stage)) shapes.push({ ...T, total: 2 * n }, { ...T, total: 2 * n, not_in_photos: 0 });
+    for (const t of shapes) for (const stop of stage === 'stopped' ? ['paused', 'disk_full', 'source_gone', 'journal', 'dest_gone', 'dest_denied', 'photos_denied', 'vanished'] : [null]) for (const which of stage === 'review' ? ['both', 'iphone', 'samsung'] : ['both']) {
+      todo.push({ ...b, stop, zh: false, os: place === 'library' || todo.length % 2 ? 'mac' : 'win', first: [], tally: t, counts: set(b.counts, n), place, plan: { ...b.plan, trash, which, place, album: 'Still Moves' }, dests: ['/x/in (converted)'], import: { ...b.import, running: false, error: null, spoiled: n, refused: n } });
+      want[stage]++;
+    }
+  }
+  const me = ++turn, { identifier } = await s('Page.addScriptToEvaluateOnNewDocument', { source: `(${program})(${JSON.stringify({ state: todo[0], lists: {}, os: 'mac', zh: false, me })}); window.__TAURI__.event.listen = async (n, f) => { if (n === 'state') window.__take = f; };` });
+  await s('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/index.html` });
+  const run = async expression => { const r = await s('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
+  for (let i = 0; !await run(`window.__ready === ${me}`).catch(() => false); i++) { if (i > 1500) throw new Error('the numbers: never ready'); await new Promise(r => setTimeout(r, 20)); }
+  for (let i = 0; i < todo.length; i += 50) {
+    out.push(...await run(`(${async states => {
+      const main = document.querySelector('#main'), nap = () => new Promise(r => setTimeout(r, 0)), all = [];
+      // a full stop at the end of every line, so that two of them are not taken for one sentence
+      const words = e => e.innerText.split('\n').map(x => x.trim()).filter(Boolean).join(' | ');
+      for (const p of states) {
+        window.__take({ payload: p });
+        all.push(words(main), document.querySelector('#sub').textContent);
+        if (p.stage === 'review' && p.plan.trash && p.tally.total) { main.querySelector('[data-act="start"]')?.click(); await nap(); const d = document.querySelector('#overlay'); all.push(words(d)); d.querySelector('[data-act="close"]')?.click(); }
+      }
+      return all;
+    }})(${JSON.stringify(todo.slice(i, i + 50))})`));
+  }
+  await s('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  const texts = [...new Set(out)];
+  if (process.env.STILLMOVES_WORDS) fs.writeFileSync(process.env.STILLMOVES_WORDS, texts.join('\n'));
+  const odd = new Map();
+  for (const x of texts) for (const m of numbers(x)) odd.set(m, x.slice(Math.max(0, x.indexOf(m) - 60), x.indexOf(m) + 80));
+  for (const [m, x] of odd) bad.push(`the number does not go with the words: “${m}” in “${x}”`);
+  return texts.length;
+}
+
+let count = 0, tags = 0, words = 0;
 const jobs = pages.flatMap(p => [[true, false], [true, true], [false, false]].map(([zh, win]) => [p, zh, win]));
 // Photos is only on the Mac
 const todo = jobs.filter(([p, , win]) => !win || p.state.plan.place !== 'library');
 try {
   tags = await layout(await tab());
+  words = await grammar(await tab());
   await Promise.all(Array.from({ length: 4 }, async () => { const t = await tab(); for (let j; (j = todo.shift());) { await look(t, ...j); count++; } }));
 } finally {
   const over = new Promise(ok => browser.on('exit', ok));
@@ -296,5 +354,5 @@ try {
 
 // what has to have been tried, or the checks above mean nothing
 for (const need of ['before', 'stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal', 'finished try again and move', 'stopped after converting', 'resume after converting']) if (!seen[need]) bad.push(`never tried: ${need}`);
-console.log(`${pages.length} endings, ${count} pages, ${tags} labels measured, lists opened: ${Object.entries(seen).map(x => x.join(' ')).join(', ')}`);
+console.log(`${pages.length} endings, ${count} pages, ${tags} labels measured, ${words} texts with numbers, lists opened: ${Object.entries(seen).map(x => x.join(' ')).join(', ')}`);
 if (bad.length) { console.error(bad.join('\n')); process.exit(1); }

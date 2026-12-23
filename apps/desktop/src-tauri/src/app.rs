@@ -869,7 +869,15 @@ impl App {
         let originals = match (job.plan().trash, t.failed) {
             (true, _) => self.say(
                 &format!("原片移到{bin} {} 张，留下 {kept} 张。", t.moved),
-                &format!("{} originals moved to the {bin}, {kept} kept.", t.moved),
+                &format!(
+                    "{} {} moved to the {bin}, {kept} kept.",
+                    t.moved,
+                    if t.moved == 1 {
+                        "original"
+                    } else {
+                        "originals"
+                    }
+                ),
             ),
             (false, 0) => self.say("原片没动。", "The originals are untouched."),
             (false, _) if missing > 0 => {

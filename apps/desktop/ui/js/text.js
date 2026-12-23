@@ -8,6 +8,10 @@ function num(n) { return Number(n || 0).toLocaleString('en-US'); }
 function photos(n) { return zh ? num(n) + ' 张' : num(n) + (n === 1 ? ' photo' : ' photos'); }
 function pairs(n) { return zh ? num(n) + ' 对' : num(n) + (n === 1 ? ' pair' : ' pairs'); }
 function files(n) { return zh ? num(n) + ' 个文件' : num(n) + (n === 1 ? ' file' : ' files'); }
+/* 英文里跟着数变的那几个词：1 个的时候用前面的 */
+function plural(n, a, b) { return n === 1 ? a : b; }
+/* 一样东西有几张，几样连着写也读得清 */
+function each(name, n) { return zh ? name + ' ' + photos(n) : name + ' (' + photos(n) + ')'; }
 function many(n, one) { return num(n) + ' ' + one + (n === 1 ? '' : 's'); }
 /* 磁盘的数和访达、资源管理器显示的一致：Mac 按 1000 进位，Windows 按 1024 */
 function bytes(n) {
