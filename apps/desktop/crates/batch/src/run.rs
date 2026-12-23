@@ -379,8 +379,12 @@ impl Run<'_> {
             for n in 1.. {
                 let stem = fit(&names::numbered(&plain, n));
                 let files = t.e.results(&folder, &stem);
-                if !files.iter().all(|f| f.is_file()) {
+                if !files.iter().any(|f| f.symlink_metadata().is_ok()) {
                     break;
+                }
+                // With only half of a pair, the name was somebody else's, and ours has a higher number.
+                if !files.iter().all(|f| f.is_file()) {
+                    continue;
                 }
                 if let Ok(s) = self.call(t, &files) {
                     return self.finish(t, &files, rel, stem, s);

@@ -1163,3 +1163,34 @@ fn another_language_is_no_reason_for_a_second_copy() {
     assert_eq!(tree(&p.src), before);
     assert_eq!((j.tally().done, j.tally().known), (1, 1));
 }
+
+/// Somebody's file has half of the name, so the result was named "(2)". Only half of a pair being there does not
+/// mean that there is no "(2)".
+#[test]
+fn another_language_finds_a_numbered_result() {
+    for taken in ["a-照样.MOV", "a-照样.HEIC"] {
+        let p = Place::new("language-numbered");
+        p.put("a.heic", &samsung(1));
+        p.put(taken, b"somebody's");
+        let plan = |s: &str| Plan {
+            place: Where::Beside,
+            suffix: s.into(),
+            ..Plan::default()
+        };
+        let job = |s: &str| {
+            let f = look(&[p.src.join("a.heic")]);
+            let source = f.source();
+            Job::begin_with(&p.state(), f, &source, &p.out(), plan(s)).unwrap()
+        };
+        let j = job("-照样");
+        assert_eq!(work(&j, &Shelf::default(), &Bin::new(&p)), Stop::Finished);
+        let before = tree(&p.src);
+        assert_eq!(before.len(), 4, "{taken}");
+        assert!(p.src.join("a-照样 (2).HEIC").is_file(), "{taken}");
+        drop(j);
+        let j = job("-stillmoves");
+        assert_eq!(work(&j, &Shelf::default(), &Bin::new(&p)), Stop::Finished);
+        assert_eq!(tree(&p.src), before, "{taken}");
+        assert_eq!((j.tally().done, j.tally().known), (1, 1), "{taken}");
+    }
+}
