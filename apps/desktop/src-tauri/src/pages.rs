@@ -518,23 +518,62 @@ fn page(title: &str, r: &Run, stage: &Stage) -> Value {
     json!({ "name": title, "state": s, "lists": lists, "truth": n })
 }
 
-/// What really happens if the user now repairs what failed and tries it again: `moved` and `others` are photos whose
-/// originals went to the trash then, of those tried again and of the rest. Changes everything, so it comes last.
-fn tried_again(r: &Run, stage: &Stage) -> Value {
-    let (Stage::Finished(j) | Stage::Stopped(j, _)) = stage else {
-        return Value::Null;
-    };
-    let rows = j.problems(&all_kinds(), 0, usize::MAX).rows;
-    let tried: Vec<String> = rows
-        .into_iter()
-        .filter(|x| x.retry)
-        .map(|x| x.name)
-        .collect();
-    if tried.is_empty() {
-        return Value::Null;
-    }
+/// The page while the work goes on. The files are changing meanwhile, so nothing is said of where they are.
+fn working(title: &str, j: &Job, live: &Live) -> Value {
+    let mut s = Snapshot::blank("working", None, Plan::default(), Settings::default());
+    s.fill(j);
+    let mut s = json!(s);
+    s["live"] = json!(live);
+    let (f, all) = (Filter::default(), usize::MAX);
+    let lists =
+        json!({ "stays": j.stays(&f, 0, all).rows, "problems": j.problems(&f, 0, all).rows });
+    let step = json!(live.phase);
+    json!({ "name": format!("{title} / at work: {step}"), "state": s, "lists": lists, "truth": {} })
+}
+
+/// The user clicks “Go On”: the pages while it goes on, one for each step of the work. `goes` in them, and what is
+/// returned, is how many originals still went to the trash after that. Changes everything, so it comes last.
+fn gone_on(title: &str, r: &Run, j: &Job) -> (Vec<Value>, usize) {
     let away = r.p.top.join("away");
     if away.is_dir() {
+        fs::rename(away, &r.p.src).unwrap();
+    }
+    let ended = j.ended();
+    j.go_on().unwrap();
+    let bin = Bin::new(&r.p);
+    let t = j.tally();
+    let first = Live {
+        done: t.done,
+        failed: t.failed,
+        total: t.total,
+        bytes_left: t.bytes_left,
+        ..Live::default()
+    };
+    let mut last = first.phase;
+    let mut pages = vec![(working(title, j, &first), 0)];
+    let c = Control::default();
+    j.work(&c, &Shelf::default(), &bin, &mut |l, _| {
+        if std::mem::replace(&mut last, l.phase) != l.phase {
+            pages.push((working(title, j, l), photos(&bin.names()).len()));
+        }
+    });
+    let all = photos(&bin.names()).len();
+    // only the user can undo that they stopped here
+    assert!(!ended || all == 0 && j.ended(), "{title}: {all} moved");
+    let pages = pages.into_iter().map(|(mut p, before)| {
+        p["goes"] = json!(all - before);
+        p
+    });
+    (pages.collect(), all)
+}
+
+/// Repairs what can be tried again. Their names.
+fn repair(r: &Run, j: &Job) -> Vec<String> {
+    let rows = j.problems(&all_kinds(), 0, usize::MAX).rows;
+    let tried = rows.into_iter().filter(|x| x.retry).map(|x| x.name);
+    let tried: Vec<String> = tried.collect();
+    let away = r.p.top.join("away");
+    if !tried.is_empty() && away.is_dir() {
         fs::rename(away, &r.p.src).unwrap();
     }
     for f in &tried {
@@ -545,6 +584,19 @@ fn tried_again(r: &Run, stage: &Stage) -> Value {
             _ => panic!("how is {f} repaired?"),
         };
         r.p.put(f, &samsung(n));
+    }
+    tried
+}
+
+/// What really happens if the user now repairs what failed and tries it again: `moved` and `others` are photos whose
+/// originals went to the trash then, of those tried again and of the rest. Changes everything, so it comes last.
+fn tried_again(r: &Run, stage: &Stage) -> Value {
+    let (Stage::Finished(j) | Stage::Stopped(j, _)) = stage else {
+        return Value::Null;
+    };
+    let tried = repair(r, j);
+    if tried.is_empty() {
+        return Value::Null;
     }
     let solved = j.retry(&all_kinds(), &Control::default()).unwrap();
     assert_eq!(solved, tried.len() as u64);
@@ -619,6 +671,117 @@ fn follow(k: usize, title: &str, make: &Make) -> Vec<(&'static str, Value)> {
         now["again"] = tried_again(&r, &stage);
         pages.push((stage.name(), now));
     }
+    let more = went_on(k, title, make, &mut |name, goes| {
+        let page = pages.iter_mut().find(|(_, p)| p["name"] == *name);
+        page.unwrap().1["goes"] = json!(goes);
+    });
+    pages.extend(more);
+    pages
+}
+
+/// The same ending once more, and then the work goes on: at once, in a new window, or after something was tried again
+/// and that was paused, with and without a “Stop Here” before. `tell` hears what became of the pages that
+/// [`follow`] has drawn already.
+fn went_on(
+    k: usize,
+    title: &str,
+    make: &Make,
+    tell: &mut dyn FnMut(&str, usize),
+) -> Vec<(&'static str, Value)> {
+    let mut pages = Vec::new();
+    let mut n = 0;
+    // what the first one shows: can something be tried again in its window, and does Photos get anything?
+    let (mut open, mut library) = (true, true);
+    for again in [false, true] {
+        for (end, retry) in [(false, false), (false, true), (true, true)] {
+            // paused before anything of it was done, or at the very end, while Photos takes the last one
+            for late in [false, true] {
+                if late && !(retry && library) || retry && !open {
+                    continue;
+                }
+                n += 1;
+                let mut r = make(&format!("on-{k}-{n}"));
+                let old = std::mem::replace(&mut r.end, End::Killed(PathBuf::new()));
+                let dir = match &old {
+                    End::Ran(..) => r.p.state(),
+                    End::Killed(d) => d.clone(),
+                };
+                open = matches!(old, End::Ran(..)) && !r.p.top.join("away").is_dir();
+                let mut stage = match old {
+                    End::Ran(j, Stop::Finished) => Stage::Finished(Arc::new(j)),
+                    End::Ran(j, s) => Stage::Stopped(Arc::new(j), s),
+                    End::Killed(_) if !again || retry => continue,
+                    End::Killed(_) => Stage::Empty,
+                };
+                let mut name = format!(
+                    "{title} / {}",
+                    if again { "opened again" } else { "as it is" }
+                );
+                if retry {
+                    let bin = Bin::new(&r.p);
+                    let mut j = stage.job().unwrap().clone();
+                    if end {
+                        if matches!(stage, Stage::Stopped(..)) {
+                            stage = halted(j, &bin);
+                            j = stage.job().unwrap().clone();
+                        } else {
+                            j.hold(true).unwrap();
+                        }
+                        r.took.extend(bin.got.lock().unwrap().iter().cloned());
+                    }
+                    let tried = repair(&r, &j);
+                    library = j.plan().place == Where::Library;
+                    if tried.is_empty() || late && !library {
+                        continue;
+                    }
+                    j.retry(&all_kinds(), &Control::default()).unwrap();
+                    // the user put these back, or they were never lost
+                    r.user.retain(|u| !tried.iter().any(|t| t == u));
+                    let c = Arc::new(Control::default());
+                    let stop = c.clone();
+                    let shelf = Shelf {
+                        during: Some(Box::new(move |_| stop.stop())),
+                        ..Shelf::default()
+                    };
+                    if !late {
+                        c.stop();
+                    }
+                    let bin = Bin::new(&r.p);
+                    let s = j.work(&c, &shelf, &bin, &mut |_, _| {});
+                    r.took.extend(bin.got.lock().unwrap().iter().cloned());
+                    if s == Stop::Finished {
+                        continue;
+                    }
+                    stage = Stage::Stopped(j, s);
+                    name = format!(
+                        "{title} / {}tried again, paused {}{}",
+                        if end { "stop here, " } else { "" },
+                        if late {
+                            "while Photos takes one"
+                        } else {
+                            "at once"
+                        },
+                        if again { ", opened again" } else { "" },
+                    );
+                }
+                if again {
+                    drop(stage);
+                    stage = opened(&dir);
+                }
+                let (Stage::Stopped(j, _) | Stage::Resume(j)) = &stage else {
+                    continue;
+                };
+                let mut now = retry.then(|| page(&name, &r, &stage));
+                let (more, goes) = gone_on(&name, &r, j);
+                match &mut now {
+                    Some(p) => p["goes"] = json!(goes),
+                    None => tell(&name, goes),
+                }
+                pages.extend(now.map(|p| (stage.name(), p)));
+                pages.extend(more.into_iter().map(|p| ("working", p)));
+            }
+        }
+    }
     pages
 }
 
@@ -688,7 +851,7 @@ fn the_window_is_told_what_happened() {
         }
     };
     let mut all: Vec<_> = std::thread::scope(|s| {
-        let t: Vec<_> = (0..4).map(|_| s.spawn(one)).collect();
+        let t: Vec<_> = (0..12).map(|_| s.spawn(one)).collect();
         t.into_iter().flat_map(|t| t.join().unwrap()).collect()
     });
     all.sort_by_key(|(k, _)| *k);
