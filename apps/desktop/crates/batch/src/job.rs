@@ -372,13 +372,18 @@ impl Import {
 struct Journal {
     file: File,
     len: u64,
-    /// The user stopped here, but that could not be written down yet.
-    owed: bool,
+    /// Longer lines do not fit any more.
+    #[cfg(any(test, feature = "testing"))]
+    room: usize,
 }
 
 impl Journal {
     /// All of the line or nothing: a full disk must not leave half a line that later ones are glued to.
     fn put(&mut self, line: &[u8]) -> std::io::Result<()> {
+        #[cfg(any(test, feature = "testing"))]
+        if line.len() > self.room {
+            return Err(std::io::ErrorKind::StorageFull.into());
+        }
         match self.file.write_all(line) {
             Ok(()) => {
                 self.len += line.len() as u64;
@@ -613,7 +618,8 @@ impl Job {
             journal: Mutex::new(Journal {
                 file,
                 len,
-                owed: false,
+                #[cfg(any(test, feature = "testing"))]
+                room: usize::MAX,
             }),
             path,
             imported: Mutex::new(Imported::load(state.join(BOOK))),
@@ -668,7 +674,8 @@ impl Job {
                 journal: Mutex::new(Journal {
                     file: f,
                     len: good,
-                    owed: false,
+                    #[cfg(any(test, feature = "testing"))]
+                    room: usize::MAX,
                 }),
                 path,
                 imported: Mutex::new(Imported::load(state.join(BOOK))),
@@ -693,19 +700,16 @@ impl Job {
         let _ = fs::remove_file(path);
     }
 
+    /// The disk with the notes is full: from now on only lines of up to so many bytes fit.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn room_for_notes(&self, bytes: usize) {
+        lock(&self.journal).room = bytes;
+    }
+
     fn log(&self, l: &Line) -> std::io::Result<()> {
-        let bytes = |l: &Line| {
-            let mut t = serde_json::to_vec(l).map_err(text)?;
-            t.push(b'\n');
-            std::io::Result::Ok(t)
-        };
-        let t = bytes(l)?;
-        let mut g = lock(&self.journal);
-        if g.owed {
-            g.put(&bytes(&Line::Hold { end: true })?)?;
-            g.owed = false;
-        }
-        g.put(&t)
+        let mut t = serde_json::to_vec(l).map_err(text)?;
+        t.push(b'\n');
+        lock(&self.journal).put(&t)
     }
 
     /// Write it down first, then believe it.
@@ -736,15 +740,9 @@ impl Job {
         lock(&self.journal).file.sync_data()
     }
     /// Whatever is pending has to wait until [`Job::take`]. `end`: the user does not want it at all.
-    /// That holds even if it cannot be written down now, because the disk is full: it is then the first thing that
-    /// is written as soon as that works again.
+    /// Like everything else, that counts only once it is written down.
     pub fn hold(&self, end: bool) -> std::io::Result<()> {
-        let r = self.record(Line::Hold { end });
-        if end && r.is_err() {
-            lock(&self.journal).owed = true;
-            lock(&self.inner).apply(Line::Hold { end });
-        }
-        r
+        self.record(Line::Hold { end })
     }
     /// The user wants the rest after all. Nothing else undoes that they stopped here.
     pub fn take(&self) -> std::io::Result<()> {
@@ -1790,50 +1788,5 @@ impl Found {
     pub fn source(&self) -> PathBuf {
         let first = || self.roots.first().cloned().unwrap_or_default();
         self.base.clone().unwrap_or_else(first)
-    }
-}
-
-#[cfg(all(test, not(windows)))]
-#[allow(clippy::unwrap_used, clippy::panic)]
-mod tests {
-    use super::*;
-    use crate::Stop;
-    use crate::util::{play::*, samsung};
-
-    /// The disk with the notes is full just when the user stops here. That still counts: for what is tried again in
-    /// this window, and in the next one if anything could be noted since.
-    #[test]
-    fn stopping_here_counts_even_if_it_cannot_be_noted() {
-        let p = Place::new("owed");
-        p.put("a.heic", &samsung(1));
-        let s = samsung(2);
-        p.put("b.heic", &s[..s.len() * 2 / 3]);
-        let j = p.job(trash());
-        let (c, bin) = (Control::default(), Bin::new(&p));
-        // converted, and its turn to move has not come
-        assert_eq!(j.run(&c, &mut |_| {}), Stop::Finished);
-        assert_eq!(j.tally().to_move, 1);
-        let full = File::open(p.state().join("batch.jsonl")).unwrap();
-        let good = std::mem::replace(&mut lock(&j.journal).file, full);
-        assert!(j.hold(true).is_err());
-        assert_eq!((j.ended(), j.tally().to_move), (true, 0));
-        // still full
-        assert!(j.retry(&all(), &c).is_err());
-        assert!(j.ended());
-
-        // there is room again
-        lock(&j.journal).file = good;
-        p.put("b.heic", &samsung(2));
-        assert_eq!(j.retry(&all(), &c).unwrap(), 1);
-        drop(j);
-        let j = Job::open(&p.state()).unwrap().unwrap();
-        assert_eq!((j.ended(), j.tally().pending), (true, 1));
-        j.go_on().unwrap();
-        assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
-        assert_eq!((j.tally().done, bin.names().len()), (2, 0));
-        // until they want the rest after all
-        j.take().unwrap();
-        assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
-        assert_eq!((bin.names().len(), j.ended()), (2, false));
     }
 }

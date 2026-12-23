@@ -1151,10 +1151,10 @@ fn letting_go_of_a_batch_says_what_nobody_knew() {
     let p = Place::new("let1");
     p.put("a.heic", &samsung(1));
     let j = killed_after(&p, "a.heic");
-    assert!(!j.let_go(&Bin::new(&p)));
+    assert_eq!(j.let_go(&Bin::new(&p)), Some(false));
     assert_eq!(j.tally().vanished, 1);
     // the second time it is no news
-    assert!(j.let_go(&Bin::new(&p)));
+    assert_eq!(j.let_go(&Bin::new(&p)), Some(true));
 
     // the photo cannot follow its movie
     let p = Place::new("let2");
@@ -1165,7 +1165,7 @@ fn letting_go_of_a_batch_says_what_nobody_knew() {
     let j = p.thawed();
     let mut bin = Bin::new(&p);
     bin.off = true;
-    assert!(!j.let_go(&bin));
+    assert_eq!(j.let_go(&bin), Some(false));
     assert_eq!(j.tally().stay_by.get("split"), Some(&1));
 
     // the disk is away, and nobody will come back to it: not counted as kept
@@ -1173,7 +1173,7 @@ fn letting_go_of_a_batch_says_what_nobody_knew() {
     p.put("a.heic", &samsung(1));
     let j = killed_after(&p, "a.heic");
     fs::rename(&p.src, p.top.join("away")).unwrap();
-    assert!(!j.let_go(&Bin::new(&p)));
+    assert_eq!(j.let_go(&Bin::new(&p)), Some(false));
     assert_eq!((j.tally().vanished, j.tally().stayed), (1, 0));
 
     // nothing was going on
@@ -1181,7 +1181,7 @@ fn letting_go_of_a_batch_says_what_nobody_knew() {
     p.put("a.heic", &samsung(1));
     let j = p.job(trash());
     let bin = Bin::new(&p);
-    assert!(j.let_go(&bin) && bin.names().is_empty());
+    assert!(j.let_go(&bin) == Some(true) && bin.names().is_empty());
 }
 
 #[test]

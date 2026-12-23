@@ -291,21 +291,22 @@ impl Job {
 
     /// The user is done with this batch. If the program was killed between photo and movie, that pair is still
     /// brought back together; an original that is whole is not touched any more, even if its turn had come.
-    pub fn settle(&self, trash: &dyn Trash) {
-        self.moves(&Control::default(), trash, true, &mut |_, _, _| {});
+    /// False if the notes cannot be written: then it is still open how that ended.
+    pub fn settle(&self, trash: &dyn Trash) -> bool {
+        self.moves(&Control::default(), trash, true, &mut |_, _, _| {}) != Some(Stop::Journal)
     }
 
-    /// The user is done with this batch: clean up after it. False if that showed that an original is not accounted
-    /// for, or apart from its movie, which nobody has told the user yet.
-    pub fn let_go(&self, trash: &dyn Trash) -> bool {
+    /// The user is done with this batch: clean up after it. `Some(false)` if that showed that an original is not
+    /// accounted for, or apart from its movie, which nobody has told the user yet. `None` if the notes cannot be
+    /// written, so that this is still to be found out: then the batch must not be closed.
+    pub fn let_go(&self, trash: &dyn Trash) -> Option<bool> {
         let bad = || {
             let t = self.tally();
             t.vanished + t.stay_by.get("split").copied().unwrap_or(0)
         };
         let before = bad();
         self.tidy();
-        self.settle(trash);
-        bad() == before
+        self.settle(trash).then(|| bad() == before)
     }
 
     /// After the program was killed: how did the move end that was going on? Only looks and writes that down;

@@ -11,7 +11,7 @@
 )]
 #[path = "../../crates/batch/tests/util/mod.rs"]
 mod util;
-use crate::app::{Snapshot, Stage, halted, left, news, opened};
+use crate::app::{Snapshot, Stage, halted, left, news, onward, opened};
 use crate::settings::Settings;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -346,6 +346,114 @@ fn runs() -> Vec<(String, Make)> {
             }
         }),
     );
+    // ---- nothing can be noted ----
+    // full once this one has gone; then “Stop Here”, which cannot be noted either, and later there is room again
+    for (what, last, only, here) in [
+        ("photo gone", "a.heic", true, false),
+        ("photo gone, stop here not noted", "a.heic", true, true),
+        ("movie gone, stop here not noted", "b.MOV", false, true),
+    ] {
+        add(
+            what,
+            Box::new(move |n| {
+                let p = Place::new(n);
+                match only {
+                    true => drop(p.put("a.heic", &samsung(1))),
+                    false => fill(&p),
+                }
+                let (j, before) = (Arc::new(p.job(folder(true))), p.originals());
+                let bin = full_after(&j, &p, last);
+                let s = match here {
+                    true => Stop::Unnoted,
+                    false => Stop::Journal,
+                };
+                if here {
+                    let mut off = Bin::new(&p);
+                    off.off = true;
+                    assert!(matches!(halted(j.clone(), &off), Stage::Stopped(_, x) if x == s));
+                }
+                j.room_for_notes(usize::MAX);
+                let j = Arc::try_unwrap(j).unwrap_or_else(|_| panic!("still used"));
+                Run::new(p, before, End::Ran(j, s), Some(bin))
+            }),
+        );
+    }
+    for place in [folder(true), library()] {
+        add(
+            &format!("paused, stop here not noted, {:?}", place.place),
+            Box::new(move |n| {
+                let p = Place::new(n);
+                fill(&p);
+                let (j, before) = (Arc::new(p.job(place.clone())), p.originals());
+                let c = Control::default();
+                c.stop();
+                j.work(&c, &Shelf::default(), &Bin::new(&p), &mut |_, _| {});
+                j.room_for_notes(0);
+                let s = halted(j.clone(), &Bin::new(&p));
+                assert!(matches!(s, Stage::Stopped(_, Stop::Unnoted)));
+                drop(s);
+                j.room_for_notes(usize::MAX);
+                let j = Arc::try_unwrap(j).unwrap_or_else(|_| panic!("still used"));
+                Run::new(p, before, End::Ran(j, Stop::Unnoted), None)
+            }),
+        );
+    }
+    // ---- what goes on is not what it seems ----
+    add(
+        "only one that loses something is left, paused",
+        Box::new(|n| {
+            let p = Place::new(n);
+            p.put("c.jpg", &lossy(3));
+            let (j, before) = (p.job(folder(true)), p.originals());
+            let c = Control::default();
+            c.stop();
+            let stop = j.work(&c, &Shelf::default(), &Bin::new(&p), &mut |_, _| {});
+            Run::new(p, before, End::Ran(j, stop), None)
+        }),
+    );
+    add(
+        "only Photos is left to do",
+        Box::new(|n| {
+            let p = Place::new(n);
+            p.put("a.heic", &samsung(1));
+            let shelf = Shelf::default();
+            shelf
+                .closed
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let bin = Bin::new(&p);
+            let plan = Plan {
+                trash: true,
+                ..library()
+            };
+            ran(p, plan, &shelf, bin)
+        }),
+    );
+    add(
+        "stopped here, one tried again and paused, then another",
+        Box::new(|n| {
+            let p = Place::new(n);
+            fill(&p);
+            let s = samsung(4);
+            p.put("d.heic", &s[..s.len() * 2 / 3]);
+            let (j, before) = (p.job(folder(true)), p.originals());
+            j.run(&Control::default(), &mut |_| {});
+            j.hold(true).unwrap();
+            let c = Control::default();
+            c.stop();
+            let mut stop = Stop::Finished;
+            for (f, n) in [("d.heic", 4), ("broken.heic", 6)] {
+                p.put(f, &samsung(n));
+                let only = Filter {
+                    text: f.into(),
+                    ..all_kinds()
+                };
+                assert_eq!(j.retry(&only, &Control::default()).unwrap(), 1);
+                stop = j.work(&c, &Shelf::default(), &Bin::new(&p), &mut |_, _| {});
+            }
+            assert_eq!((j.tally().pending, j.tally().left), (1, 1));
+            Run::new(p, before, End::Ran(j, stop), None)
+        }),
+    );
     // ---- killed ----
     for at in ["a.heic", "b.MOV", "b.HEIC", "d.heic"] {
         add(
@@ -488,7 +596,7 @@ fn page(title: &str, r: &Run, stage: &Stage) -> Value {
                 // cut off between photo and movie, or the disk is away; all else has been looked at by now
                 Some("waiting") => {
                     let away = r.p.top.join("away").is_dir();
-                    at == At::Here || t.cut > 0 && (at == At::Apart || away)
+                    at == At::Here || t.cut > 0 && (matches!(at, At::Apart | At::Trash) || away)
                 }
                 Some("failed") => at == At::Here || user,
                 Some(_) => at == At::Here,
@@ -533,13 +641,18 @@ fn working(title: &str, j: &Job, live: &Live) -> Value {
 
 /// The user clicks “Go On”: the pages while it goes on, one for each step of the work. `goes` in them, and what is
 /// returned, is how many originals still went to the trash after that. Changes everything, so it comes last.
-fn gone_on(title: &str, r: &Run, j: &Job) -> (Vec<Value>, usize) {
+/// The second number is how many were converted then, or failed.
+fn gone_on(title: &str, r: &Run, stage: &Stage) -> (Vec<Value>, [usize; 2]) {
     let away = r.p.top.join("away");
     if away.is_dir() {
         fs::rename(away, &r.p.src).unwrap();
     }
+    let j = stage.job().unwrap();
     let ended = j.ended();
-    j.go_on().unwrap();
+    // what the program itself does then
+    let Some(Ok(Stage::Working(_))) = onward(stage) else {
+        panic!("{title}: cannot go on");
+    };
     let bin = Bin::new(&r.p);
     let t = j.tally();
     let first = Live {
@@ -564,7 +677,9 @@ fn gone_on(title: &str, r: &Run, j: &Job) -> (Vec<Value>, usize) {
         p["goes"] = json!(all - before);
         p
     });
-    (pages.collect(), all)
+    let now = j.tally();
+    let turns = now.done + now.failed - t.done - t.failed;
+    (pages.collect(), [all, turns as usize])
 }
 
 /// Repairs what can be tried again. Their names.
@@ -605,6 +720,10 @@ fn tried_again(r: &Run, stage: &Stage) -> Value {
     let went = photos(&bin.names());
     let moved = went.keys().filter(|f| tried.contains(f)).count();
     json!({ "moved": moved, "others": went.len() - moved })
+}
+
+fn went(page: &mut Value, [goes, turns]: [usize; 2]) {
+    (page["goes"], page["turns"]) = (json!(goes), json!(turns));
 }
 
 /// One way to end, and everything that can be done after it.
@@ -673,7 +792,7 @@ fn follow(k: usize, title: &str, make: &Make) -> Vec<(&'static str, Value)> {
     }
     let more = went_on(k, title, make, &mut |name, goes| {
         let page = pages.iter_mut().find(|(_, p)| p["name"] == *name);
-        page.unwrap().1["goes"] = json!(goes);
+        went(&mut page.unwrap().1, goes);
     });
     pages.extend(more);
     pages
@@ -686,7 +805,7 @@ fn went_on(
     k: usize,
     title: &str,
     make: &Make,
-    tell: &mut dyn FnMut(&str, usize),
+    tell: &mut dyn FnMut(&str, [usize; 2]),
 ) -> Vec<(&'static str, Value)> {
     let mut pages = Vec::new();
     let mut n = 0;
@@ -768,13 +887,13 @@ fn went_on(
                     drop(stage);
                     stage = opened(&dir);
                 }
-                let (Stage::Stopped(j, _) | Stage::Resume(j)) = &stage else {
+                let (Stage::Stopped(..) | Stage::Resume(_)) = &stage else {
                     continue;
                 };
                 let mut now = retry.then(|| page(&name, &r, &stage));
-                let (more, goes) = gone_on(&name, &r, j);
+                let (more, goes) = gone_on(&name, &r, &stage);
                 match &mut now {
-                    Some(p) => p["goes"] = json!(goes),
+                    Some(p) => went(p, goes),
                     None => tell(&name, goes),
                 }
                 pages.extend(now.map(|p| (stage.name(), p)));
@@ -868,4 +987,164 @@ fn the_window_is_told_what_happened() {
     if let Some(to) = std::env::var_os("STILLMOVES_PAGES") {
         fs::write(to, serde_json::to_vec(&pages).unwrap()).unwrap();
     }
+}
+
+// ---- the notes cannot be written ----
+
+fn count(j: &Job) -> (u64, u64, u64) {
+    let t = j.tally();
+    (t.moved, t.to_move, t.vanished)
+}
+
+/// Moves until `last` has gone; that cannot be written down any more.
+fn full_after(j: &Arc<Job>, p: &Place, last: &'static str) -> Bin {
+    let mut bin = Bin::new(p);
+    let full = j.clone();
+    bin.after = Some(Box::new(move |f| {
+        if name(f) == last {
+            full.room_for_notes(0);
+        }
+    }));
+    assert_eq!(work(j, &Shelf::default(), &bin), Stop::Journal);
+    bin.after = None;
+    bin
+}
+
+/// An original has just gone to the trash, and then nothing can be noted, also not that the user stops here. Whatever
+/// they do then, it is told in the end that nobody can say where that original is.
+#[test]
+fn what_went_without_a_note_is_not_forgotten_after_stop_here() {
+    for (k, last) in ["a.heic", "b.MOV"].into_iter().enumerate() {
+        for retry in [false, true] {
+            let p = Place::new(&format!("no-note-{k}-{retry}"));
+            match last {
+                "a.heic" => drop(p.put("a.heic", &samsung(1))),
+                _ => live(&p, "b", 2),
+            }
+            let s = samsung(6);
+            p.put("broken.heic", &s[..s.len() * 2 / 3]);
+            let j = Arc::new(p.job(folder(true)));
+            full_after(&j, &p, last);
+            let mut bin = Bin::new(&p);
+            // it cannot follow its movie
+            bin.off = true;
+            let stage = halted(j.clone(), &bin);
+            assert!(
+                matches!(stage, Stage::Stopped(..)),
+                "{last}: taken for done"
+            );
+            assert_eq!((j.ended(), j.tally().cut), (false, 1));
+
+            // room again
+            j.room_for_notes(usize::MAX);
+            let told = |j: &Job| {
+                let t = j.tally();
+                t.vanished + t.stay_by.get("split").copied().unwrap_or(0)
+            };
+            if retry {
+                p.put("broken.heic", &s);
+                assert_eq!(j.retry(&all_kinds(), &Control::default()).unwrap(), 1);
+                drop((stage, j));
+                let stage = opened(&p.state());
+                let j = stage.job().expect("forgotten");
+                work(j, &Shelf::default(), &bin);
+                assert_eq!(told(j), 1, "{last}");
+            } else {
+                let stage = halted(j, &bin);
+                assert!(matches!(&stage, Stage::Finished(j) if j.ended() && told(j) == 1));
+            }
+        }
+    }
+}
+
+/// The first original has moved, and then nothing can be noted any more. As long as “Stop Here” is not noted it does
+/// not count, and the window does not look as if it did.
+#[test]
+fn stop_here_counts_only_when_it_is_noted() {
+    let p = Place::new("no-stop");
+    for i in 0..3 {
+        p.put(&format!("{i}.heic"), &samsung(i));
+    }
+    let j = Arc::new(p.job(Plan {
+        trash: true,
+        ..library()
+    }));
+    let mut bin = Bin::new(&p);
+    let full = j.clone();
+    bin.asked = Some(Box::new(move |f| {
+        if name(f) == "1.heic" {
+            full.room_for_notes(0);
+        }
+    }));
+    assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Journal);
+    assert_eq!(count(&j), (1, 2, 0));
+    let made = p.files(&p.out());
+    let bin = Bin::new(&p);
+    let stage = halted(j.clone(), &bin);
+    assert!(matches!(stage, Stage::Stopped(..)));
+    assert_eq!((j.ended(), count(&j)), (false, (1, 2, 0)));
+    assert_eq!((p.files(&p.out()), bin.names().len()), (made, 0));
+    drop((stage, j));
+    // so the next window says that they would still move, and that is what would happen
+    let Stage::Resume(j) = opened(&p.state()) else {
+        panic!("forgotten");
+    };
+    assert_eq!((j.ended(), count(&j)), (false, (1, 2, 0)));
+    // now there is room, and it counts
+    assert!(matches!(halted(j.clone(), &bin), Stage::Finished(_)));
+    assert!(j.ended() && bin.names().is_empty());
+    drop(j);
+    assert!(matches!(opened(&p.state()), Stage::Empty));
+}
+
+/// The disk is nearly full: the short note that the user stopped here still fits, but not the longer one of what
+/// became of an original. It must not be closed over that, whichever button it was.
+#[test]
+fn nothing_is_closed_while_it_is_open_what_became_of_an_original() {
+    let p = Place::new("short-notes");
+    p.put("a.heic", &samsung(1));
+    let j = Arc::new(p.job(folder(true)));
+    full_after(&j, &p, "a.heic");
+    j.room_for_notes(30);
+    let bin = Bin::new(&p);
+    let unnoted = |s: &Stage| matches!(s, Stage::Stopped(j, Stop::Unnoted) if !j.ended());
+    let mut stage = halted(j.clone(), &bin);
+    for _ in 0..2 {
+        assert!(unnoted(&stage));
+        stage = left(&stage, &bin);
+    }
+    assert!(unnoted(&stage) && news(&j, &bin).is_some_and(|s| unnoted(&s)));
+    // the short one would have fitted
+    j.hold(true).unwrap();
+}
+
+/// “Choose Others” that cannot be noted: that is said once, and then nobody is held up. The next window asks again
+/// about that batch, and it is as it was.
+#[test]
+fn leaving_a_batch_that_cannot_be_noted() {
+    let p = Place::new("leave");
+    p.put("a.heic", &samsung(1));
+    p.put("b.heic", &samsung(2));
+    let j = Arc::new(p.job(folder(true)));
+    let c = Control::default();
+    c.stop();
+    let bin = Bin::new(&p);
+    j.work(&c, &Shelf::default(), &bin, &mut |_, _| {});
+    j.room_for_notes(0);
+    let first = left(&Stage::Stopped(j.clone(), Stop::Paused), &bin);
+    assert!(matches!(&first, Stage::Stopped(_, Stop::Unnoted)));
+    assert!(matches!(left(&first, &bin), Stage::Empty));
+    drop((first, j));
+    let Stage::Resume(j) = opened(&p.state()) else {
+        panic!("forgotten");
+    };
+    assert_eq!((j.ended(), j.tally().pending), (false, 2));
+    // with room, once is enough
+    assert!(matches!(left(&Stage::Resume(j), &bin), Stage::Empty));
+    assert!(matches!(opened(&p.state()), Stage::Empty));
+    // a batch that is all done has nothing to be noted
+    let j = Arc::new(p.job(folder(false)));
+    assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
+    j.room_for_notes(0);
+    assert!(matches!(left(&Stage::Finished(j), &bin), Stage::Empty));
 }

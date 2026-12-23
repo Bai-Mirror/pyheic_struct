@@ -38,6 +38,9 @@ pub enum Stop {
     Vanished,
     /// The program cannot write its own notes; going on without them could mean doing things twice.
     Journal,
+    /// The user wanted to stop here for good, or to leave this batch, and that could not be noted. So it does not
+    /// count, and the batch is still as it was.
+    Unnoted,
 }
 
 /// What is being done.

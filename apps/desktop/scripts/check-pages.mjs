@@ -93,7 +93,7 @@ async function open() {
     main.querySelector(`[data-act="${act}"]`).click();
     for (let i = 0; i < 4; i++) await nap();
     const chips = [...main.querySelectorAll('.rn-chip')].map(c => [c.dataset.act.slice(5), +c.textContent.match(/([\d,]+)\s*$/)[1].replace(',', '')]);
-    out.lists[act] = { open: !!main.querySelector('#list'), rows: main.querySelectorAll('[data-row]').length, chips, retry: !!main.querySelector('#retry'), can: main.querySelector('#retry-button')?.disabled === false, note: main.querySelector('#retry-note:not([hidden])')?.innerText ?? '', why: main.querySelector('#why')?.textContent ?? '' };
+    out.lists[act] = { open: !!main.querySelector('#list'), rows: main.querySelectorAll('[data-row]').length, chips, retry: !!main.querySelector('#retry'), text: main.innerText, can: main.querySelector('#retry-button')?.disabled === false, note: main.querySelector('#retry-note:not([hidden])')?.innerText ?? '', why: main.querySelector('#why')?.textContent ?? '' };
     const row = main.querySelector('[data-act^="reveal:"]');
     if (row) out.shows.reveal = await show(row);
     main.querySelector('[data-act="back"]')?.click();
@@ -113,7 +113,7 @@ async function tab() {
   return sessionId;
 }
 let turn = 0;
-async function look(sessionId, { name, state, lists, truth, then, again, goes }, zh, win) {
+async function look(sessionId, { name, state, lists, truth, then, again, goes, turns }, zh, win) {
   const me = ++turn, errors = [], s = (m, p) => send(m, p, sessionId);
   const hear = m => { if (m.sessionId === sessionId && m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description ?? 'an error'); };
   listeners.add(hear);
@@ -142,9 +142,9 @@ async function look(sessionId, { name, state, lists, truth, then, again, goes },
   // of the photos without their movie, those that the page does not already mention as lost or interrupted
   const others = n.user + Math.max(0, n.apart - T.vanished - T.cut);
   const claims = zh ? [
-    [/(?<!这些的)原片(没动|还没动)/, elsewhere], [/原片都在原处|原片都还在/, elsewhere + n.user], [/原片都留着/, n.user], [/别的都在原处/, others],
+    [/(?<!这些的)原片(没动|还没动)/, elsewhere], [/原片都在原处|原片都还在/, elsewhere + n.user], [/原片都留着/, n.user], [/别的都在原处/, others], [/一张都没移/, elsewhere],
   ] : [
-    [/(?<!Their |The )originals are untouched|(?<!Their )The originals are untouched/, elsewhere], [/All originals are where|originals are all there/, elsewhere + n.user], [/not converted (are all|is) kept/, n.user], [/the others are where they were/, others],
+    [/(?<!Their |The )originals are untouched|(?<!Their )The originals are untouched/, elsewhere], [/All originals are where|originals are all there/, elsewhere + n.user], [/not converted (are all|is) kept/, n.user], [/the others are where they were/, others], [/ None\./, elsewhere],
   ];
   for (const [re, not] of claims) if (not && re.test(text)) wrong(`says “${text.match(re)[0]}”, but the truth is ${JSON.stringify(n)}`);
   if (!zh && /[\u4e00-\u9fff]/.test(text.replace(/[-“]?照样”?/g, ''))) wrong('Chinese in English: ' + text.match(/.{0,20}[\u4e00-\u9fff]+/)[0]);
@@ -174,19 +174,36 @@ async function look(sessionId, { name, state, lists, truth, then, again, goes },
   // Do more originals go when the user goes on, or while the work goes on? What it says, and what the engine then did.
   // After “Stop Here” none may go, and it has to say so.
   if (state.plan.trash && state.stage !== 'review') {
-    const will = (zh ? /核对过才移|移走能移的原片|能移的原片会移到|正在核对，移走原片|张原片还没移/ : /(?:They|The others) move only after|move the originals that can be moved|originals that can be moved go to|Checking and moving originals|originals? not moved yet/).exec(text)?.[0];
+    const will = (zh ? /核对过才移|能移的才移|移走能移的原片|能移的原片会移到|正在核对，移走原片|张原片还没移/ : /(?:They|The others) move only after|those that can be moved go only after|move the originals that can be moved|originals that can be moved go to|Checking and moving originals|originals? not (?:completely )?moved yet/i).exec(text)?.[0];
     const stay = (zh ? /你点过“到此为止”，没移的都留着/ : /You chose “Stop Here”, so those that have not moved stay/).test(text);
     if (state.ended && will) wrong(`the user stopped here, but it says “${will}”`);
     if (goes !== undefined) {
       const what = `${state.stage}${state.stage === 'working' ? ' ' + state.live.phase : ''}, ${state.ended ? 'stopped here' : goes ? 'moves' : 'moves nothing'}`;
       seen[what] = (seen[what] ?? 0) + 1;
-      if (!!will !== goes > 0) wrong(`${goes} originals go to the trash after this, but it says ${will ? `“${will}”` : 'nothing of it'}: ${text}`);
+      // “those that can be moved” is true of none, unless it is certain that nothing moves any more. One that was
+      // interrupted may turn out to be gone, so that nothing more moves; until then it is not called untouched.
+      const vague = !state.ended && !T.vanished && (/能移的|can be moved/.test(will) || T.cut > 0 && !/张原片还?没移(?!完)|\d originals? not moved/.test(text));
+      if (!!will !== goes > 0 && !(vague && !goes)) wrong(`${goes} originals go to the trash after this, but it says ${will ? `“${will}”` : 'nothing of it'}: ${text}`);
       if (stay !== state.ended) wrong(`the user ${state.ended ? 'stopped' : 'did not stop'} here, and it says ${stay ? 'so' : 'nothing of it'}`);
+      if (state.stage === 'resume' && (zh ? /这一批选了移走原片/ : /This batch moves originals/).test(text) !== goes > 0 && !(vague && !goes)) wrong(`${goes} originals go to the trash if the user goes on, and there is ${goes ? 'no' : 'a'} warning`);
     } else if (/^(stopped|resume|working)$/.test(state.stage)) wrong('nobody tried what happens when the user goes on');
+  }
+  // how many will be converted when the user goes on, and how many will not
+  if (turns !== undefined) {
+    const num = re => +(text.match(re)?.[1] ?? 0), more = num(zh ? /还剩 (\d+) 张/ : /(\d+) photos? left/), not = num(zh ? /另外 (\d+) 张这次先不转/ : /(\d+) other photos? will not be converted/), rest = T.total - T.done - T.failed - turns;
+    // what is wrong with the place comes first there, and photos_denied says nothing of it
+    if (!/^(photos_denied|dest_.*|disk_full|vanished)$/.test(state.stop) && (more !== turns || not !== rest)) wrong(`says that ${more} are converted next and ${not} are not, really ${turns} and ${rest}`);
+    if (rest) seen[`${state.stage}, some wait`] = (seen[`${state.stage}, some wait`] ?? 0) + 1;
+  }
+  if (state.stop === 'unnoted') {
+    seen.unnoted = (seen.unnoted ?? 0) + 1;
+    if (state.ended) wrong('it was noted after all');
+    if (!(zh ? /还没停下来.*没能记下/ : /not over yet.*could not be noted/).test(text) || !p.acts.includes('here')) wrong('does not say that stopping here was not noted, or offers no other try');
+    if (p.acts.includes('reset') === T.cut > 0) wrong('leaving is offered while it is open what became of an original, or the other way round');
   }
   // everything is converted, but not everything is done
   if (/^(stopped|resume)$/.test(state.stage) && T.total === T.done + T.failed) {
-    const all = text + ' ' + p.bar, move = zh ? /(\d+) 张原片(?:还)?没移/ : /(\d+) originals? not moved/, photos = zh ? /(\d+) 张还没放进“照片”/ : /(\d+) photos? not in Photos yet/;
+    const all = text + ' ' + p.bar, move = zh ? /(\d+) 张原片(?:还)?没移/ : /(\d+) originals? not (?:completely )?moved/, photos = zh ? /(\d+) 张还没放进“照片”/ : /(\d+) photos? not in Photos yet/;
     seen[`${state.stage} after converting`] = (seen[`${state.stage} after converting`] ?? 0) + 1;
     if (all.includes('100%') || new RegExp(`${T.total} / ${T.total}\\b`).test(all)) wrong('looks finished: ' + all);
     if (!/^(vanished|photos_denied)$/.test(state.stop)) for (const [re, n] of [[move, T.to_move], [photos, T.not_in_photos]]) if (+(text.match(re)?.[1] ?? 0) !== n) wrong(`left to do: ${text.match(re)?.[0]}, really ${n}`);
@@ -223,6 +240,11 @@ async function look(sessionId, { name, state, lists, truth, then, again, goes },
       const want = kind ? T.stay_by[kind] : lists.stays.length;
       if (l.rows !== want) wrong(`${act}: ${l.rows} rows, not ${want}`);
       for (const [k, v] of l.chips) { const c = lists.stays.filter(r => r.why === k).length; if (c !== v) wrong(`${act}: ${k} ${v}, really ${c}`); }
+    }
+    if (list === 'losses' && state.stage !== 'review' && state.plan.trash && !act.endsWith('earlier_spoiled')) {
+      const stay = (zh ? /你点过“到此为止”，别的没移的也都留着/ : /You chose “Stop Here”, so the others that have not moved stay too/).test(l.text), move = (zh ? /能移的会照你选的移走/ : /move as you chose, if they can be moved/).test(l.text);
+      if (state.ended) seen['losses, stopped here'] = (seen['losses, stopped here'] ?? 0) + 1;
+      if (stay !== state.ended || move !== (!state.ended && !T.vanished)) wrong(`${act}: the user ${state.ended ? 'stopped' : 'did not stop'} here, ${T.vanished} are lost, but it says: ${l.text.slice(0, 200)}`);
     }
     if (l.retry && state.stage === 'resume') wrong('offers to try again, which it cannot do now');
     // trying again goes on with moving originals, if that was chosen
@@ -328,7 +350,7 @@ async function grammar(sessionId) {
     if (stage === 'review') shapes.push({ ...T, movable: 0 }, { ...T, total: 0 });
     if (stage === 'finished') shapes.push({ ...T, done: 0, failed: n || 1, left: 0 });
     if (/stopped|resume/.test(stage)) shapes.push({ ...T, total: 2 * n }, { ...T, total: 2 * n, not_in_photos: 0 });
-    for (const t of shapes) for (const stop of stage === 'stopped' ? ['paused', 'disk_full', 'source_gone', 'journal', 'dest_gone', 'dest_denied', 'photos_denied', 'vanished'] : [null]) for (const which of stage === 'review' ? ['both', 'iphone', 'samsung'] : ['both']) for (const ended of trash && /working|stopped|resume/.test(stage) ? [false, true] : [false]) {
+    for (const t of shapes) for (const stop of stage === 'stopped' ? ['paused', 'disk_full', 'source_gone', 'journal', 'unnoted', 'dest_gone', 'dest_denied', 'photos_denied', 'vanished'] : [null]) for (const which of stage === 'review' ? ['both', 'iphone', 'samsung'] : ['both']) for (const ended of trash && /working|stopped|resume/.test(stage) ? [false, true] : [false]) {
       todo.push({ ...b, stop, ended, live: set(b.live, n), zh: false, os: place === 'library' || todo.length % 2 ? 'mac' : 'win', first: [], tally: t, counts: set(b.counts, n), place, plan: { ...b.plan, trash, which, place, album: 'Still Moves' }, dests: ['/x/in (converted)'], import: { ...b.import, running: false, error: null, spoiled: n, refused: n } });
       want[stage]++;
     }
@@ -379,6 +401,6 @@ try {
 }
 
 // what has to have been tried, or the checks above mean nothing
-for (const need of ['before', 'stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal', 'finished, tried again: moves', 'finished, tried again: stays', 'finished, tried again: others', 'stopped, tried again: others', 'stopped after converting', 'resume after converting', 'stopped, stopped here', 'resume, stopped here', 'working convert, stopped here', 'working import, stopped here', 'stopped, moves', 'resume, moves', 'working convert, moves', 'working import, moves', 'working move, moves', 'stopped, moves nothing', 'resume, moves nothing']) if (!seen[need]) bad.push(`never tried: ${need}`);
+for (const need of ['before', 'stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal', 'finished, tried again: moves', 'finished, tried again: stays', 'finished, tried again: others', 'stopped, tried again: others', 'stopped after converting', 'resume after converting', 'stopped, stopped here', 'resume, stopped here', 'working convert, stopped here', 'working import, stopped here', 'stopped, moves', 'resume, moves', 'working convert, moves', 'working import, moves', 'working move, moves', 'stopped, moves nothing', 'resume, moves nothing', 'stopped, some wait', 'resume, some wait', 'losses, stopped here', 'unnoted']) if (!seen[need]) bad.push(`never tried: ${need}`);
 console.log(`${pages.length} endings, ${count} pages, ${tags} labels measured, ${words} texts with numbers, lists opened: ${Object.entries(seen).map(x => x.join(' ')).join(', ')}`);
 if (bad.length) { console.error(bad.join('\n')); process.exit(1); }

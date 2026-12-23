@@ -150,8 +150,8 @@ fn pause(a: S) {
     a.pause();
 }
 #[tauri::command(async)]
-fn stop_here(a: S) {
-    a.stop_here();
+fn stop_here(a: S) -> bool {
+    a.stop_here()
 }
 #[tauri::command(async)]
 fn rest(a: S) {

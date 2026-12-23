@@ -206,34 +206,45 @@ fn due(before: Phase, now: Phase, since: Duration) -> bool {
     before != now || since > Duration::from_millis(250)
 }
 
-/// The user stops here: the result as it is now.
+/// The user stops here: the result as it is now. That counts only once it is noted; if it cannot be, the batch stays
+/// stopped as it was, and the window says so.
 pub fn halted(j: Arc<Job>, trash: &dyn Trash) -> Stage {
-    j.let_go(trash);
-    let _ = j.hold(true);
+    if j.let_go(trash).is_none() || j.hold(true).is_err() {
+        return Stage::Stopped(j, Stop::Unnoted);
+    }
     // what Photos has already need not lie around twice
     let _ = j.clear_out();
     Stage::Finished(j)
 }
 
 /// The user goes on to something else. If letting go of the old batch shows that an original is not accounted for,
-/// its result has to be seen first.
+/// or if that cannot be found out now, this has to be seen first.
 pub fn news(j: &Arc<Job>, trash: &dyn Trash) -> Option<Stage> {
-    (!j.let_go(trash)).then(|| halted(j.clone(), trash))
+    (j.let_go(trash) != Some(true)).then(|| halted(j.clone(), trash))
 }
 
-/// After `Choose Others`. Whoever has seen the result already can always leave it.
+/// After `Choose Others`. Whoever has seen the result already can always leave it. If it cannot be noted that this
+/// batch is over, they are told once; who then still wants to leave may find it again in the next window. Only while
+/// it is open what became of an original does the batch stay.
 pub fn left(old: &Stage, trash: &dyn Trash) -> Stage {
     let Some(j) = old.job() else {
         return Stage::Empty;
     };
-    let news = news(j, trash);
-    match news {
-        Some(s) if !matches!(old, Stage::Finished(_)) => s,
-        _ => {
-            let _ = j.hold(true);
-            Stage::Empty
-        }
+    let told = matches!(old, Stage::Stopped(_, Stop::Unnoted));
+    match j.let_go(trash) {
+        None => Stage::Stopped(j.clone(), Stop::Unnoted),
+        Some(false) if !matches!(old, Stage::Finished(_)) => halted(j.clone(), trash),
+        Some(_) if j.hold(true).is_ok() || told || j.closed() => Stage::Empty,
+        Some(_) => Stage::Stopped(j.clone(), Stop::Unnoted),
     }
+}
+
+/// The user goes on with a batch that was stopped, in this window or an earlier one.
+pub fn onward(old: &Stage) -> Option<std::io::Result<Stage>> {
+    let (Stage::Stopped(j, _) | Stage::Resume(j)) = old else {
+        return None;
+    };
+    Some(j.go_on().map(|()| Stage::Working(j.clone())))
 }
 
 pub struct App {
@@ -720,11 +731,11 @@ impl App {
                 let new = Job::begin_with(&self.dir, (**f).clone(), &source, &place.to, plan);
                 Arc::new(new.map_err(|e| e.to_string())?)
             }
-            Stage::Stopped(j, _) | Stage::Resume(j) => {
-                j.go_on().map_err(|e| e.to_string())?;
-                j.clone()
-            }
-            _ => return Ok(()),
+            old => match onward(old) {
+                Some(Ok(Stage::Working(j))) => j,
+                Some(Err(e)) => return Err(e.to_string()),
+                _ => return Ok(()),
+            },
         };
         *g = Stage::Working(job.clone());
         drop(g);
@@ -790,16 +801,18 @@ impl App {
         }
     }
 
-    /// Show the result as it is now.
-    pub fn stop_here(&self) {
+    /// Show the result as it is now. False if it could not be noted that the user stopped here.
+    pub fn stop_here(&self) -> bool {
         let mut g = lock(&self.stage);
         let job = match &*g {
             Stage::Stopped(j, _) | Stage::Resume(j) => j.clone(),
-            _ => return,
+            _ => return true,
         };
         *g = halted(job, &SystemTrash);
+        let noted = !matches!(&*g, Stage::Stopped(..));
         drop(g);
         self.told();
+        noted
     }
 
     /// Go on with what was left when the user stopped, or tried others only.

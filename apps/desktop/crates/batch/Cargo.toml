@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# lets the tests of the program fill up the disk with the notes; never on in a build that is given to anybody
+[features]
+testing = []
+
 [dependencies]
 motion-core.workspace = true
 stillmoves-trash = { path = "../trash" }
