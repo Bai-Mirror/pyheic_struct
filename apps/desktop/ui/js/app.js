@@ -369,7 +369,7 @@
         : [t('原片所在的地方不见了', 'The originals are gone'), t('可能是盘拔掉了，或者文件夹被移走了', 'The disk may be unplugged, or the folder was moved'), t('转好的 ' + photos(T.done) + '都在。把盘接回来，再' + on + '。', photos(T.done) + plural(T.done, ' is', ' are') + ' safe. Connect the disk again, then go on.'), t('接好了，' + on, 'It Is Back, Go On')];
       return stage(kicker(stop) + h1(y[0]) + reached('danger', text) + banner('danger', y[1], y[2], 'alert') + (why === 'journal' ? '' : well(t('原片在', 'Originals'), S.source)) + actions(btn('primary', y[3], act('start'), 'play'), here), side);
     }
-    return stage(kicker(left ? t('停在这里也没关系，转好的都能用。', 'It is fine to stop here. Everything converted so far can be used.') : stop) + h1(t('已暂停', 'Paused')) + reached('', text) + actions(btn('primary', go, act('start'), 'play'), here, kbd(W.pause)), side);
+    return stage(kicker(t('停在这里也没关系，转好的都能用。', 'It is fine to stop here. Everything converted so far can be used.')) + h1(t('已暂停', 'Paused')) + reached('', text) + actions(btn('primary', go, act('start'), 'play'), here, kbd(W.pause)), side);
   }
   function placeText() {
     var dst = S.dests[S.dests.length - 1];

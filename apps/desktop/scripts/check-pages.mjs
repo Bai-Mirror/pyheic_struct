@@ -222,12 +222,16 @@ async function look(sessionId, { name, state, lists, truth, then }, zh, win) {
 }
 
 /** In the page: draws a list with every reason there is, and measures whether its labels stay in their places. */
-async function measure(names) {
+async function measure(names, rows) {
   const main = document.querySelector('#main'), nap = () => new Promise(r => setTimeout(r, 0)), out = { wide: 0, tags: 0, wrong: [] };
   await document.fonts.ready;
   for (const view of names) {
     main.querySelector(`[data-act^="${view}"]`).click();
     for (let i = 0; i < 4; i++) await nap();
+    // a button may open only some of them
+    for (let c; (c = main.querySelector('.rn-chip[aria-pressed="true"]'));) { c.click(); for (let i = 0; i < 4; i++) await nap(); }
+    const drawn = main.querySelectorAll('[data-row]').length;
+    if (drawn !== rows[view]) out.wrong.push(`${view} at ${innerWidth}: ${drawn} rows, not ${rows[view]}`);
     const box = e => e.getBoundingClientRect(), all = [...main.querySelectorAll('.zy-issues > li')].filter(li => li.offsetParent);
     for (const li of all) {
       const head = li.classList.contains('zy-issues__head'), parts = [...li.children].filter(c => c.textContent.trim() || c.children.length);
@@ -269,7 +273,7 @@ async function layout(sessionId) {
     await s('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/index.html` });
     const run = async expression => { const r = await s('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
     for (let i = 0; !await run(`window.__ready === ${me}`).catch(() => false); i++) { if (i > 1500) throw new Error('the lists: never ready'); await new Promise(r => setTimeout(r, 20)); }
-    const m = await run(`(${measure})(['problems', 'stays', 'losses', 'hints', 'skips'])`);
+    const m = await run(`(${measure})(['problems', 'stays', 'losses', 'hints', 'skips'], ${JSON.stringify(Object.fromEntries(Object.entries(lists).map(([k, l]) => [k, l.length])))})`);
     await s('Page.removeScriptToEvaluateOnNewDocument', { identifier });
     tags += m.tags;
     m.wrong.forEach(w => bad.push(`${zh ? 'zh' : 'en'} ${os}, ${w}`));
