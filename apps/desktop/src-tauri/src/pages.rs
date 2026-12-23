@@ -608,6 +608,38 @@ fn runs() -> Vec<(String, Make)> {
         );
     }
     #[cfg(unix)]
+    for next in ["a.heic", "b.HEIC"] {
+        add(
+            &format!("killed before {next}, nobody may look, stopped here, tried again"),
+            Box::new(move |n| {
+                let p = Place::new(n);
+                fill(&p);
+                let bin = die_before(&p, next);
+                let r = killed(p, folder(true), bin);
+                r.p.shut(true);
+                let bin = Bin::new(&r.p);
+                let Stage::Resume(j) = opened(&r.p.state()) else {
+                    panic!("nothing to go on with")
+                };
+                assert!(matches!(halted(j.clone(), &bin), Stage::Finished(_)));
+                r.p.shut(false);
+                r.p.put("broken.heic", &samsung(6));
+                assert_eq!(j.retry(&all_kinds(), &Control::default()).unwrap(), 1);
+                let stop = work(&j, &Shelf::default(), &bin);
+                assert_eq!(stop, Stop::Vanished);
+                assert!(j.tally().stay_by.contains_key("unseen"));
+                r.p.shut(true);
+                let Ok(j) = Arc::try_unwrap(j) else {
+                    panic!("still in use")
+                };
+                Run {
+                    end: End::Ran(j, stop),
+                    ..r
+                }
+            }),
+        );
+    }
+    #[cfg(unix)]
     add(
         "nobody may look any more after the movie",
         Box::new(|n| {

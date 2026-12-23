@@ -3,6 +3,7 @@ use crate::gate::{self, Asked};
 use crate::settings::Settings;
 use crate::system::{SystemPhotos, SystemTrash, photos};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -198,6 +199,28 @@ pub fn opened(dir: &Path) -> Stage {
         return Stage::Finished(j);
     }
     Stage::Resume(j)
+}
+
+/// What is known of an original of which nobody can say where it is, for the notification.
+fn doubt(by: &BTreeMap<String, u64>, bin: &str) -> (String, String) {
+    if by.contains_key("vanished") {
+        (
+            format!("有原片不在原处，也没法确认在{bin}里。"),
+            format!("An original is not where it was and could not be found in the {bin}."),
+        )
+    } else if by.contains_key("altered") {
+        (
+            "有原片在原处的文件已经不是原来那个，可能被改过，也可能被换了。".into(),
+            "The file in place of an original is not the same any more: it was edited, or replaced."
+                .into(),
+        )
+    } else {
+        (
+            "有原片移到一半断了，后来看不到还在不在。".into(),
+            "The move of an original was interrupted, and then its place could not be looked at."
+                .into(),
+        )
+    }
 }
 
 /// Is it time to tell the window how far the work is? A new step is always shown: its first photo may take long,
@@ -928,17 +951,13 @@ impl App {
             ),
             (Stop::Vanished, _) => (
                 self.say("停下了，请来看一眼", "Stopped, please have a look"),
-                if t.stay_by.contains_key("vanished") {
+                {
+                    let (zh, en) = doubt(&t.stay_by, &bin);
                     self.say(
-                        &format!("有原片不在原处，也没法确认在{bin}里。新文件都在，后面的原片没有再动。"),
+                        &format!("{zh}新文件都在，后面的原片没有再动。"),
                         &format!(
-                            "An original is not where it was and could not be found in the {bin}. The new files are all there, and no more originals are moved."
+                            "{en} The new files are all there, and no more originals are moved."
                         ),
-                    )
-                } else {
-                    self.say(
-                        "有原片在原处的文件已经不是原来那个，可能被改过，也可能被换了。新文件都在，后面的原片没有再动。",
-                        "The file in place of an original is not the same any more: it was edited, or replaced. The new files are all there, and no more originals are moved.",
                     )
                 },
             ),
@@ -1195,6 +1214,15 @@ mod tests {
                 assert!(due(a, b, long));
             }
         }
+    }
+
+    #[test]
+    fn the_notification_says_what_is_known() {
+        let say = |k: &str| doubt(&[(k.to_string(), 1)].into(), "回收站").0;
+        assert!(say("vanished").contains("不在原处"));
+        assert!(say("altered").contains("不是原来那个"));
+        let unseen = say("unseen");
+        assert!(unseen.contains("看不到") && !unseen.contains("不是原来那个"));
     }
 
     /// Looking at new files and then not wanting them changes nothing, also not what is said of the old batch.

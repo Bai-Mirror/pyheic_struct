@@ -122,7 +122,7 @@
     return t('原片' + (parts.length ? parts.join('，') + '，' : '') + (odd ? '别的照样没有移，也不都在原处。' : '别的都在原处。'), 'Originals: ' + (parts.length ? parts.join(', ') + ', ' : '') + (odd ? 'the others were not moved by Still Moves, but not all are where they were.' : 'the others are where they were.'));
   }
   /* 移到一半的那张：两个文件总要在一起 */
-  function cutNote() { return !S.tally.cut ? '' : /^source_/.test(S.stop) ? t('移的时候被打断的那张除外：现在看不了它，这时候停下，就说不准它怎么样了。', ' Except the one that was interrupted: it cannot be looked at now, so if you stop now, it stays uncertain what became of it.') : t('移的时候被打断的那张，照片和 MOV 不会拆开：一个已经移走，另一个也会跟着移；要是原处又有了一个，就都不动。', ' The one that was interrupted is not left torn apart: if one of photo and MOV has gone, the other follows, unless there is one in its place again.'); }
+  function cutNote() { return !S.tally.cut ? '' : /^source_/.test(S.stop) ? t('移的时候被打断的那张除外：现在看不了它，这时候停下，就说不准它怎么样了。', ' Except the one that was interrupted: it cannot be looked at now, so if you stop now, it stays uncertain what became of it.') : t('移的时候被打断的那张，照片和 MOV 不会拆开：一个已经移走，另一个也会跟着移；要是原处又有了一个，就都不动；要是那时看不了它，就说不准它怎么样了。', ' The one that was interrupted is not left torn apart: if one of photo and MOV has gone, the other follows, unless there is one in its place again. If it cannot be looked at then, it stays uncertain what became of it.'); }
   /* 小米、谷歌这些只按照片自己写的牌子说，没写就说没写 */
   function maker(m) {
     var k = m.trim().toLowerCase().split(' ')[0];
@@ -375,7 +375,7 @@
       return stage(kicker(T.done ? stop : t(photos(T.total) + '，一张都还没转。', plural(T.total, 'The one photo is not converted yet.', 'None of the ' + photos(T.total) + ' yet.'))) + h1(x[0]) + (T.done ? reached('danger', text) : '') + banner('danger', x[1], x[2], 'alert') + well(t('放新文件的地方', 'Place for the new files'), dst) + actions(btn('primary', x[3], act('dest')), btn('outline', x[4], act('start')), here), side);
     }
     if (why === 'vanished') {
-      return stage(kicker(stop) + h1(S.tally.stay_by.vanished ? t('有原片下落不明，已经停下', 'Stopped: an original is not accounted for') : t('有原片变了样，已经停下', 'Stopped: an original is not the same any more')) + lostBanner() + actions(btn('primary', t('看是哪几张', 'See Which'), act('stays:' + doubts()[0])), btn('outline', t('打开' + W.trash, 'Open the ' + W.trash), act('trash')), here), side);
+      return stage(kicker(stop) + h1(S.tally.stay_by.vanished ? t('有原片下落不明，已经停下', 'Stopped: an original is not accounted for') : S.tally.stay_by.altered ? t('有原片变了样，已经停下', 'Stopped: an original is not the same any more') : t('有原片看不到还在不在，已经停下', 'Stopped: an original could not be looked at')) + lostBanner() + actions(btn('primary', t('看是哪几张', 'See Which'), act('stays:' + doubts()[0])), btn('outline', t('打开' + W.trash, 'Open the ' + W.trash), act('trash')), here), side);
     }
     /* “到此为止”或“换一批”没能记下：不算数，这一批还和刚才一样 */
     if (why === 'unnoted') {
@@ -387,7 +387,7 @@
     }
     if (why === 'source_gone' || why === 'source_denied' || why === 'journal') {
       var y = why === 'journal' ? [t('记不了账，先停一下', 'Cannot keep notes'), t('这台电脑自己的盘可能满了', 'This computer’s own disk may be full'), t('照样要记下' + (left ? '转' : '做') + '到了哪一张。腾出一点地方，再' + on + '。转好的都在。' + O, 'Still Moves has to note how far it got. Free some space, then go on. ' + O), t('腾好了，' + on, 'Made Space, Go On')]
-        : why === 'source_denied' ? [t('原片现在看不了', 'The originals cannot be looked at'), t('可能没有权限打开那个文件夹', 'Access to the folder may be denied'), t('转好的 ' + photos(T.done) + '都在。看不了的原片没有再动。让那个文件夹能打开，再' + on + '。', photos(T.done) + plural(T.done, ' is', ' are') + ' safe. Originals that cannot be looked at are left alone. Allow access to that folder again, then go on.'), t('能打开了，' + on, 'It Opens Again, Go On')]
+        : why === 'source_denied' ? [t('原片现在看不了', 'The originals cannot be looked at'), t('可能没有权限打开那个文件夹，也可能是和那边的连接断了', 'Access to the folder may be denied, or the connection to it lost'), t('转好的 ' + photos(T.done) + '都在。看不了的原片没有再动。等那个文件夹能打开了，再' + on + '。', photos(T.done) + plural(T.done, ' is', ' are') + ' safe. Originals that cannot be looked at are left alone. Once that folder can be opened again, go on.'), t('能打开了，' + on, 'It Opens Again, Go On')]
         : [t('原片所在的地方不见了', 'The originals are gone'), t('可能是盘拔掉了，或者文件夹被移走了', 'The disk may be unplugged, or the folder was moved'), t('转好的 ' + photos(T.done) + '都在。把盘接回来，再' + on + '。', photos(T.done) + plural(T.done, ' is', ' are') + ' safe. Connect the disk again, then go on.'), t('接好了，' + on, 'It Is Back, Go On')];
       return stage(kicker(stop) + h1(y[0]) + reached('danger', text) + banner('danger', y[1], y[2], 'alert') + (why === 'journal' ? '' : well(t('原片在', 'Originals'), S.source)) + actions(btn('primary', y[3], act('start'), 'play'), here), side);
     }

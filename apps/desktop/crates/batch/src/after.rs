@@ -164,8 +164,8 @@ fn seen(f: &File, roots: &[PathBuf]) -> Now {
 }
 
 /// How a move ended that was cut off, if that can be told already; not while the disk of what is left is away, or
-/// something cannot be looked at. A file that is gone is only known to be in the trash if that was written down. Another file in its place does not
-/// mean that it is still there.
+/// something cannot be looked at. A file that is gone is only known to be in the trash if that was written down.
+/// Another file in its place does not mean that it is still there.
 fn ended(i: u32, e: &Entry, files: &[File], states: &[Now]) -> Option<Line> {
     if states.iter().any(|s| matches!(s, Now::Hidden)) {
         return None;
