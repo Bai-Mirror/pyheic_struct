@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 const GIB: u64 = 1 << 30;
 /// Others may put something in there meanwhile, so Windows is asked again after so long or so many files.
-const LONG: Duration = Duration::from_secs(10);
+const LONG: Duration = Duration::from_secs(2);
 const MANY: u32 = 100;
 
 struct Known {
@@ -196,7 +196,7 @@ mod tests {
     }
 
     /// Another program fills the bin while this one moves files: nothing is pushed out as long as that program
-    /// needs more than ten seconds for what is kept free.
+    /// needs more than two seconds for what is kept free.
     #[test]
     fn others_may_use_it_too() {
         for cap in [4 * GIB, 50 * GIB] {
