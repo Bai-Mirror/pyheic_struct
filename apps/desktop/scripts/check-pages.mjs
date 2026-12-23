@@ -147,7 +147,7 @@ async function look(sessionId, { name, state, lists, truth, then, again, goes, t
   if (/(^|\s)[。，]|(^|\s)[.,] /.test(text)) wrong('a sentence without a beginning: ' + text.match(/(^|\s)[。，.,].{0,20}/)[0]);
   const elsewhere = n.trash + n.apart + n.lost;
   // of the photos without their movie, those that the page does not already mention as lost or interrupted
-  const others = n.user + Math.max(0, n.apart - T.vanished - T.cut);
+  const others = n.user + Math.max(0, n.apart - T.vanished - T.cut - ((zh ? /又有了/ : /there again/).test(text) ? T.stay_by.swapped ?? 0 : 0));
   const claims = zh ? [
     [/(?<!这些的)原片(没动|还没动)/, elsewhere], [/原片都在原处|原片都还在/, elsewhere + n.user], [/原片都留着/, n.user], [/别的都在原处/, others], [/一张都没移/, elsewhere],
   ] : [
@@ -156,12 +156,30 @@ async function look(sessionId, { name, state, lists, truth, then, again, goes, t
   for (const [re, not] of claims) if (not && re.test(text)) wrong(`says “${text.match(re)[0]}”, but the truth is ${JSON.stringify(n)}`);
   if (!zh && /[\u4e00-\u9fff]/.test(text.replace(/[-“]?照样”?/g, ''))) wrong('Chinese in English: ' + text.match(/.{0,20}[\u4e00-\u9fff]+/)[0]);
   // gone, and no word about it?
-  const cut = zh ? /被打断/ : /interrupted/, away = state.stop === 'source_gone';
-  if (n.lost && !away && !(zh ? /下落不明|不在原处，也没法确认/ : /not accounted for|not confirmed to be/).test(text) && !cut.test(text)) wrong('not a word about what is lost');
-  if (n.apart && !away && !(zh ? /分开了|下落不明|不在原处，也没法确认/ : / apart|not accounted for|not confirmed to be/).test(text) && !cut.test(text)) wrong('not a word about a photo without its movie');
+  const cut = zh ? /被打断/ : /interrupted/, away = /^source_/.test(state.stop);
+  if (n.lost && !away && !(zh ? /下落不明|不在原处，也没法确认|原处的文件变了|原处的文件已经不是原来那个|看不到还在不在/ : /not accounted for|not confirmed to be|different file in|could not be looked at/).test(text) && !cut.test(text)) wrong('not a word about what is lost');
+  if (n.apart && !away && !(zh ? /分开了|又有了|下落不明|不在原处，也没法确认|原处的文件变了|原处的文件已经不是原来那个|看不到还在不在/ : / apart|there again|not accounted for|not confirmed to be|different file in|could not be looked at/).test(text) && !cut.test(text)) wrong('not a word about a photo without its movie');
   const busy = state.stage === 'working';
   if (T.cut && !away && !busy && !cut.test(text)) wrong('not a word about the one that was interrupted');
-  if (T.vanished && !busy && !p.acts.includes('stays:vanished')) wrong('no way to see which are lost');
+  // each kind of doubt has its own words, and only where it is true
+  const kinds = {
+    vanished: zh ? /下落不明|不在原处，也没法确认|不见了/ : /not accounted for|not confirmed to be|[Nn]ot where (it|they) w|disappeared/,
+    altered: zh ? /原处的文件变了|原处的文件已经不是原来那个|变了样/ : /different file in|not the original any more|not the same any more/i,
+    unseen: zh ? /看不到还在不在/ : /could not be looked at/i,
+  };
+  for (const [k, re] of Object.entries(kinds)) {
+    const n = T.stay_by[k] ?? 0, there = lists.stays?.find(r => r.why === k);
+    if (n && !busy && !away) { seen[`${state.stage} says ${k}`] = 1; if (!p.acts.includes('stays:' + k)) wrong(`no way to see which are ${k}`); if (!re.test(text)) wrong(`not a word about ${k}`); }
+    if (!n && !away && re.test(text)) wrong(`says “${text.match(re)[0]}”, but none is ${k}`);
+    if (!n !== !there) wrong(`${k}: ${n}, and the list has ${there ? 'one' : 'none'}`);
+    const l = p.lists['stays:' + k]?.text;
+    // what is known to be in the trash is named, and that it can be put back
+    if (there?.went.length && l) { seen[`${k}, and its movie went`] = 1; if (!there.went.every(f => l.includes(f)) || !(zh ? /已经移到.*可以放回原处/ : /has moved to .* can be put back/).test(l)) wrong(`${k}: does not say that ${there.went} can be put back`); }
+    if (l && !there.went.length && (zh ? /可以放回原处/ : /can be put back/).test(l)) wrong(`${k}: says that something can be put back`);
+  }
+  if (T.stay_by.swapped && !busy) { seen.swapped = 1; if (!away && !(zh ? /又有了/ : /there again/).test(text)) wrong('not a word about the MOV that is there again'); }
+  if (away && T.cut && (!(zh ? /就说不准它怎么样了/ : /it stays uncertain/).test(text) || (zh ? /也会跟着移/ : /the other follows/).test(text))) wrong('promises something about the one that cannot be looked at');
+  if (state.stop === 'source_denied') { seen.source_denied = 1; if (!(zh ? /看不了/ : /cannot be looked at/).test(text) || (zh ? /拔掉|不见了/ : /unplugged|are gone/).test(text) || !p.acts.includes('here')) wrong('does not say that the originals cannot be looked at, or no way out'); }
   // what is said before starting, and what then happened
   if (then) {
     seen.before = (seen.before ?? 0) + 1;
@@ -228,7 +246,7 @@ async function look(sessionId, { name, state, lists, truth, then, again, goes, t
   // the numbers
   if (zh && state.plan.trash && !busy) {
     const num = re => { const m = text.match(re); return m && +m[1]; }, is = (what, got, want) => { if (got !== null && got !== want) wrong(`${what}: ${got}, really ${want}`); };
-    const lost = num(/下落不明 (\d+) 张/) ?? num(/(\d+) 张的原片不在原处，也没法确认/) ?? 0;
+    const lost = [[/下落不明 (\d+) 张/, /(\d+) 张的原片不在原处，也没法确认/], [/原处的文件变了 (\d+) 张/, /(\d+) 张的原片，原处的文件已经不是/], [/看不到还在不在 (\d+) 张/, /(\d+) 张的原片，看不到/]].reduce((a, [x, y]) => a + (num(x) ?? num(y) ?? 0), 0);
     const moved = num(/原片(?:已经)?移到(?:废纸篓|回收站) (\d+) 张/);
     // what went without a note is in the trash, but only said to be lost
     if (moved !== null && (moved > n.trash || moved + lost + n.apart < n.trash + n.lost)) wrong(`moved ${moved}, lost ${lost}, really ${JSON.stringify(n)}`);
@@ -313,8 +331,8 @@ async function layout(sessionId) {
   const at = (i, o) => ({ i, name: `20261224_${100000 + i}.heic`, folder: 'DCIM/Camera/2026 New Zealand', detail: '', retry: true, ...o });
   const by = l => Object.fromEntries(l.map(c => [c, 1])), base = pages.find(p => p.state.stage === 'finished' && p.state.plan.trash).state;
   const [problems, stays, losses, hints] = ['problem', 'stay', 'loss', 'hint'].map(codes);
-  if (problems.length < 15 || stays.length < 19 || losses.length < 16 || hints.length < 4) bad.push('the reasons were not found in text.js');
-  const T = { ...base.tally, total: 60, done: 40, failed: 20, before: 0, before_by: {}, failed_by: by(problems.filter(c => c !== 'coming')), stayed: 19, stay_by: by(stays), keep: 9, keep_by: by(losses), hinted: 4, hint_by: by(hints), skipped: 1, vanished: 1, minor: 1, to_move: 0 };
+  if (problems.length < 15 || stays.length < 22 || losses.length < 16 || hints.length < 4) bad.push('the reasons were not found in text.js');
+  const T = { ...base.tally, total: 60, done: 40, failed: 20, before: 0, before_by: {}, failed_by: by(problems.filter(c => c !== 'coming')), stayed: 22, stay_by: by(stays), keep: 9, keep_by: by(losses), hinted: 4, hint_by: by(hints), skipped: 1, vanished: 1, minor: 1, to_move: 0 };
   const lists = {
     problems: problems.map((code, i) => at(i, { code })), stays: stays.map((why, i) => at(i, { why, made: [] })),
     losses: losses.map((code, i) => at(i, { keep: true, notes: [{ code, important: true, detail: 'x' }] })), hints: hints.map((code, i) => at(i, { notes: [{ code, detail: 'x' }] })),
@@ -360,13 +378,13 @@ async function grammar(sessionId) {
   const some = ['half', 'broken'], makers = { Xiaomi: 1, Google: 1 };
   for (const n of [0, 1, 2]) for (const trash of [true, false]) for (const stage of Object.keys(want)) for (const place of ['folder', 'library', 'beside']) {
     const b = first(stage, trash).state, by = l => Object.fromEntries(l.map(k => [k, n]));
-    const T = { ...set(b.tally, n), total: 4 * n, before: 3 * n, makers: Object.fromEntries(Object.keys(makers).map(k => [k, n])), before_by: { ...by(some), coming: n }, failed_by: by(['missing', 'broken']), keep_by: by(['samsung_sound', 'samsung_depth']), hint_by: by(['android_mark_unusual', 'no_capture_time']), stay_by: by(['lost', 'shared', 'gone', 'split', 'vanished', 'stopped']) };
+    const T = { ...set(b.tally, n), total: 4 * n, before: 3 * n, makers: Object.fromEntries(Object.keys(makers).map(k => [k, n])), before_by: { ...by(some), coming: n }, failed_by: by(['missing', 'broken']), keep_by: by(['samsung_sound', 'samsung_depth']), hint_by: by(['android_mark_unusual', 'no_capture_time']), stay_by: by(['lost', 'shared', 'gone', 'split', 'vanished', 'altered', 'unseen', 'swapped', 'stopped']) };
     if (!n) for (const k of Object.keys(T)) if (/_by$|makers/.test(k)) T[k] = {};
     const shapes = [T, { ...T, vanished: 0, cut: 0, stay_by: by(['lost', 'stopped']), failed_by: n ? { broken: n } : {} }, { ...T, failed: 0, failed_by: {}, vanished: 0, stay_by: {}, total: 2 * n, to_move: 0 }];
     if (stage === 'review') shapes.push({ ...T, movable: 0 }, { ...T, total: 0 });
     if (stage === 'finished') shapes.push({ ...T, done: 0, failed: n || 1, left: 0 });
     if (/stopped|resume/.test(stage)) shapes.push({ ...T, total: 2 * n }, { ...T, total: 2 * n, not_in_photos: 0 });
-    for (const t of shapes) for (const stop of stage === 'stopped' ? ['paused', 'disk_full', 'source_gone', 'journal', 'unnoted', 'dest_gone', 'dest_denied', 'photos_denied', 'vanished'] : [null]) for (const which of stage === 'review' ? ['both', 'iphone', 'samsung'] : ['both']) for (const ended of trash && /working|stopped|resume/.test(stage) ? [false, true] : [false]) {
+    for (const t of shapes) for (const stop of stage === 'stopped' ? ['paused', 'disk_full', 'source_gone', 'source_denied', 'journal', 'unnoted', 'dest_gone', 'dest_denied', 'photos_denied', 'vanished'] : [null]) for (const which of stage === 'review' ? ['both', 'iphone', 'samsung'] : ['both']) for (const ended of trash && /working|stopped|resume/.test(stage) ? [false, true] : [false]) {
       todo.push({ ...b, stop, ended, live: set(b.live, n), zh: false, os: place === 'library' || todo.length % 2 ? 'mac' : 'win', first: [], tally: t, counts: set(b.counts, n), place, plan: { ...b.plan, trash, which, place, album: 'Still Moves' }, dests: ['/x/in (converted)'], import: { ...b.import, running: false, error: null, spoiled: n, refused: n } });
       want[stage]++;
     }
@@ -417,6 +435,6 @@ try {
 }
 
 // what has to have been tried, or the checks above mean nothing
-for (const need of ['before', 'stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal', 'finished, tried again: moves', 'finished, tried again: stays', 'finished, tried again: others', 'stopped, tried again: others', 'stopped after converting', 'resume after converting', 'stopped, stopped here', 'resume, stopped here', 'working convert, stopped here', 'working import, stopped here', 'stopped, moves', 'resume, moves', 'working convert, moves', 'working import, moves', 'working move, moves', 'stopped, moves nothing', 'resume, moves nothing', 'stopped, some wait', 'resume, some wait', 'losses, stopped here', 'unnoted', 'unnoted, stopped here before', 'unnoted, one is lost', 'Photos first, others left']) if (!seen[need]) bad.push(`never tried: ${need}`);
+for (const need of ['source_denied', 'swapped', 'finished says vanished', 'resume says vanished', 'finished says altered', 'resume says altered', 'finished says unseen', 'stopped says altered', 'altered, and its movie went', 'unseen, and its movie went', 'before', 'stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal', 'finished, tried again: moves', 'finished, tried again: stays', 'finished, tried again: others', 'stopped, tried again: others', 'stopped after converting', 'resume after converting', 'stopped, stopped here', 'resume, stopped here', 'working convert, stopped here', 'working import, stopped here', 'stopped, moves', 'resume, moves', 'working convert, moves', 'working import, moves', 'working move, moves', 'stopped, moves nothing', 'resume, moves nothing', 'stopped, some wait', 'resume, some wait', 'losses, stopped here', 'unnoted', 'unnoted, stopped here before', 'unnoted, one is lost', 'Photos first, others left']) if (!seen[need]) bad.push(`never tried: ${need}`);
 console.log(`${pages.length} endings, ${count} pages, ${tags} labels measured, ${words} texts with numbers, lists opened: ${Object.entries(seen).map(x => x.join(' ')).join(', ')}`);
 if (bad.length) { console.error(bad.join('\n')); process.exit(1); }

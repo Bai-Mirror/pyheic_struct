@@ -928,12 +928,19 @@ impl App {
             ),
             (Stop::Vanished, _) => (
                 self.say("停下了，请来看一眼", "Stopped, please have a look"),
-                self.say(
-                    &format!("有原片不在原处，也没法确认在{bin}里。新文件都在，后面的原片没有再动。"),
-                    &format!(
-                        "An original is not where it was and could not be found in the {bin}. The new files are all there, and no more originals are moved."
-                    ),
-                ),
+                if t.stay_by.contains_key("vanished") {
+                    self.say(
+                        &format!("有原片不在原处，也没法确认在{bin}里。新文件都在，后面的原片没有再动。"),
+                        &format!(
+                            "An original is not where it was and could not be found in the {bin}. The new files are all there, and no more originals are moved."
+                        ),
+                    )
+                } else {
+                    self.say(
+                        "有原片在原处的文件已经不是原来那个，可能被改过，也可能被换了。新文件都在，后面的原片没有再动。",
+                        "The file in place of an original is not the same any more: it was edited, or replaced. The new files are all there, and no more originals are moved.",
+                    )
+                },
             ),
             (Stop::Finished, n) => (
                 self.say("转完了", "Finished"),

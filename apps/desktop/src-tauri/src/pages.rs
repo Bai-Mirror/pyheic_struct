@@ -576,6 +576,56 @@ fn runs() -> Vec<(String, Make)> {
             r
         }),
     );
+    for (next, now) in [
+        ("b.HEIC", "b.HEIC"),
+        ("b.HEIC", "b.MOV"),
+        ("a.heic", "a.heic"),
+    ] {
+        add(
+            &format!("killed before {next}, then {now} is another file"),
+            Box::new(move |n| {
+                let p = Place::new(n);
+                fill(&p);
+                let bin = die_before(&p, next);
+                let r = killed(p, folder(true), bin);
+                fs::write(r.p.src.join(now), OTHER).unwrap();
+                r
+            }),
+        );
+    }
+    #[cfg(unix)]
+    for next in ["a.heic", "b.HEIC"] {
+        add(
+            &format!("killed before {next}, then nobody may look"),
+            Box::new(move |n| {
+                let p = Place::new(n);
+                fill(&p);
+                let bin = die_before(&p, next);
+                let r = killed(p, folder(true), bin);
+                r.p.shut(true);
+                r
+            }),
+        );
+    }
+    #[cfg(unix)]
+    add(
+        "nobody may look any more after the movie",
+        Box::new(|n| {
+            let p = Place::new(n);
+            fill(&p);
+            let mut bin = Bin::new(&p);
+            let src = p.src.clone();
+            bin.after = Some(Box::new(move |f| {
+                if name(f) == "b.MOV" {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(&src, fs::Permissions::from_mode(0o000)).unwrap();
+                }
+            }));
+            let r = ran(p, folder(true), &Shelf::default(), bin);
+            assert!(matches!(&r.end, End::Ran(_, Stop::SourceDenied)));
+            r
+        }),
+    );
     add(
         "killed before the last note",
         Box::new(|n| {
@@ -652,8 +702,13 @@ fn page(title: &str, r: &Run, stage: &Stage) -> Value {
         let problems = j.problems(&f, 0, all).rows;
         let t = j.tally();
         let (mut moved, mut quiet) = (0, 0);
+        // only to see the truth
+        let shut = r.p.shut(false);
+        let hidden = shut || r.p.top.join("away").is_dir();
         for (photo, files) in photos(&r.before) {
             let at = at(r, &files);
+            let other = |f: &String| fs::read(r.p.src.join(f)).is_ok_and(|b| b == OTHER);
+            let other = files.iter().any(other);
             let user = r.user.contains(&&*photo);
             let key = match at {
                 _ if user => "user",
@@ -666,13 +721,15 @@ fn page(title: &str, r: &Run, stage: &Stage) -> Value {
             let why = stays.iter().find(|x| x.name == photo).map(|x| &*x.why);
             let failed = problems.iter().any(|x| x.name == photo);
             let ok = match why {
-                Some("vanished") => at != At::Here || r.p.top.join("away").is_dir(),
+                Some("vanished") => at != At::Here,
+                Some("altered") => at != At::Here && other,
+                Some("unseen") => hidden,
+                Some("swapped") => at == At::Apart && other,
                 Some("split") => at == At::Apart,
                 Some("gone") => user,
                 // cut off between photo and movie, or the disk is away; all else has been looked at by now
                 Some("waiting") => {
-                    let away = r.p.top.join("away").is_dir();
-                    at == At::Here || t.cut > 0 && (matches!(at, At::Apart | At::Trash) || away)
+                    at == At::Here || t.cut > 0 && (matches!(at, At::Apart | At::Trash) || hidden)
                 }
                 Some("failed") => at == At::Here || user,
                 Some(_) => at == At::Here,
@@ -687,6 +744,9 @@ fn page(title: &str, r: &Run, stage: &Stage) -> Value {
                 }
             };
             assert!(ok, "{title}: {photo} is {at:?}, but said to be {why:?}");
+        }
+        if shut {
+            r.p.shut(true);
         }
         assert_eq!(moved, t.moved, "{title}");
         let still = t.pending + t.left + if j.plan().trash { 0 } else { t.done };
@@ -719,6 +779,7 @@ fn working(title: &str, j: &Job, live: &Live) -> Value {
 /// returned, is how many originals still went to the trash after that. Changes everything, so it comes last.
 /// The second number is how many were converted then, or failed.
 fn gone_on(title: &str, r: &Run, stage: &Stage) -> (Vec<Value>, [usize; 2]) {
+    r.p.shut(false);
     let away = r.p.top.join("away");
     if away.is_dir() {
         fs::rename(away, &r.p.src).unwrap();
@@ -764,6 +825,9 @@ fn repair(r: &Run, j: &Job) -> Vec<String> {
     let tried = rows.into_iter().filter(|x| x.retry).map(|x| x.name);
     let tried: Vec<String> = tried.collect();
     let away = r.p.top.join("away");
+    if !tried.is_empty() {
+        r.p.shut(false);
+    }
     if !tried.is_empty() && away.is_dir() {
         fs::rename(away, &r.p.src).unwrap();
     }
@@ -826,7 +890,10 @@ fn follow(k: usize, title: &str, make: &Make) -> Vec<(&'static str, Value)> {
         let again = then >= 4;
         let bad = |j: &Job| {
             let t = j.tally();
-            t.vanished > 0 || t.stay_by.contains_key("split")
+            t.vanished > 0
+                || ["split", "swapped"]
+                    .iter()
+                    .any(|k| t.stay_by.contains_key(*k))
         };
         // what the last window said, or the one that is open now
         let mut told = matches!(&r.end, End::Ran(j, _) if bad(j));
@@ -901,7 +968,11 @@ fn went_on(
                     End::Ran(..) => r.p.state(),
                     End::Killed(d) => d.clone(),
                 };
-                open = matches!(old, End::Ran(..)) && !r.p.top.join("away").is_dir();
+                let shut = r.p.shut(false);
+                if shut {
+                    r.p.shut(true);
+                }
+                open = matches!(old, End::Ran(..)) && !shut && !r.p.top.join("away").is_dir();
                 let mut stage = match old {
                     End::Ran(j, Stop::Finished) => Stage::Finished(Arc::new(j)),
                     End::Ran(j, s) => Stage::Stopped(Arc::new(j), s),

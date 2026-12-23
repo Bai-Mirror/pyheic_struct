@@ -28,7 +28,7 @@ const after = read('crates/batch/src/after.rs'), listed = after.slice(after.inde
 const stays = [...listed.slice(0, listed.indexOf('];')).matchAll(/"([a-z_]+)"/g)].map(m => m[1]);
 
 const bad = [];
-if (stays.length < 15) bad.push('the reasons for an original to stay were not found: ' + stays);
+if (stays.length < 22) bad.push('the reasons for an original to stay were not found: ' + stays);
 if (!['movie_location', 'movie_time', 'movie_device', 'movie_lens', 'samsung_edit', 'maker_note', 'hdr_index', 'movie_layout'].every(c => losses.has(c))) bad.push('the list of codes was not found in the core: ' + [...losses]);
 if (problems.length < 14) bad.push('the list of problems was not found: ' + problems);
 if (!['no_capture_time', 'time_from_samsung_data', 'hdr_index_corrected', 'android_mark_unusual'].every(c => hints.has(c))) bad.push('the list of hints was not found in the core: ' + [...hints]);
