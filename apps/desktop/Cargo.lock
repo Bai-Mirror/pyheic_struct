@@ -3044,6 +3044,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "stillmoves-trash"
+version = "1.0.1"
+dependencies = [
+ "objc2",
+ "objc2-foundation",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "string_cache"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
