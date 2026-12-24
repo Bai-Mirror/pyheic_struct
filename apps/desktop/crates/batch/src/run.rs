@@ -143,6 +143,7 @@ impl Job {
                     _ => Stop::DestDenied,
                 };
             }
+            self.see_gone();
         }
         let run = Run {
             job: self,

@@ -11,17 +11,19 @@ mod menu;
 #[cfg(test)]
 mod pages;
 mod settings;
+mod spot;
 mod system;
 
-use app::{App, Change, Choice, List, Place, Snapshot, lock};
+use app::{App, Change, Choice, List, Snapshot, lock};
 use leaving::Lock;
 use settings::Settings;
+use spot::{PATIENCE, Place, within};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::channel;
 use std::time::Duration;
-use stillmoves_batch::{Filter, HintRow, LossRow, Page, Row, SkipRow, StayRow, Where, reading};
+use stillmoves_batch::{Filter, HintRow, LossRow, Page, Row, SkipRow, StayRow, reading};
 use tauri::{
     AppHandle, DragDropEvent, Emitter, Manager, RunEvent, State, Theme, WebviewUrl,
     WebviewWindowBuilder, WindowEvent,
@@ -117,7 +119,7 @@ fn reset(a: S) {
 
 #[tauri::command(async)]
 fn try_dest(a: S, parent: Option<PathBuf>) -> Place {
-    a.place(parent.as_deref(), Where::Folder)
+    a.place(parent)
 }
 #[tauri::command(async)]
 fn pick_dest(a: S, near: Option<PathBuf>) -> Option<Place> {
@@ -129,7 +131,7 @@ fn pick_dest(a: S, near: Option<PathBuf>) -> Option<Place> {
         near,
     };
     let list = dialog(&a.handle, ask)?;
-    Some(a.place(Some(list.first()?), Where::Folder))
+    Some(a.place(Some(list.first()?.clone())))
 }
 #[tauri::command(async)]
 fn set_dest(a: S, parent: Option<PathBuf>) -> Option<u64> {
@@ -213,10 +215,20 @@ enum Shown {
     Gone,
     /// It is there, but the system did not open it.
     Failed,
+    /// Its disk does not answer. It may still open later.
+    Waiting,
 }
 
 /// Show a file where it is. If it is gone, the folder it was in.
-fn show(h: &AppHandle, p: Option<PathBuf>) -> Shown {
+fn show(h: &AppHandle, find: impl FnOnce() -> Option<PathBuf> + Send + 'static) -> Shown {
+    let h = h.clone();
+    let shown = within(PATIENCE, move || {
+        let _reads = reading();
+        show_now(&h, find())
+    });
+    shown.unwrap_or(Shown::Waiting)
+}
+fn show_now(h: &AppHandle, p: Option<PathBuf>) -> Shown {
     let _reads = reading();
     let there = p.iter().flat_map(|p| p.ancestors()).find(|p| p.exists());
     let Some(p) = there.map(PathBuf::from) else {
@@ -241,11 +253,13 @@ fn show(h: &AppHandle, p: Option<PathBuf>) -> Shown {
 }
 #[tauri::command(async)]
 fn reveal(a: S, i: u32) -> Shown {
-    show(&a.handle, a.path_of(i))
+    let p = a.path_of(i);
+    show(&a.handle, move || p)
 }
 #[tauri::command(async)]
 fn reveal_new(a: S) -> Shown {
-    show(&a.handle, a.new_folder())
+    let me = a.inner().clone();
+    show(&a.handle, move || me.new_folder())
 }
 /// The system's own window for it. Nothing in there is looked at.
 #[tauri::command(async)]
@@ -417,18 +431,13 @@ fn keep_size(a: &App) {
 fn events(a: &Arc<App>, e: &WindowEvent) {
     match e {
         WindowEvent::DragDrop(DragDropEvent::Enter { paths, .. }) => {
-            let folders = {
-                let _reads = reading();
-                paths.iter().filter(|p| p.is_dir()).count()
-            };
-            let n = [folders, paths.len() - folders];
-            let _ = a.handle.emit("drag", Some(n));
+            a.dragged(paths.clone());
         }
         WindowEvent::DragDrop(DragDropEvent::Leave) => {
-            let _ = a.handle.emit("drag", None::<[usize; 2]>);
+            a.dragged(vec![]);
         }
         WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
-            let _ = a.handle.emit("drag", None::<[usize; 2]>);
+            a.dragged(vec![]);
             a.begin(paths.clone());
         }
         WindowEvent::Focused(f) => {
@@ -660,7 +669,7 @@ mod tests {
             "{leave}"
         );
         for (file, f, end) in [
-            (app, "fn writable(", "\n}\n"),
+            (include_str!("spot.rs"), "fn writable(", "\n}\n"),
             (include_str!("settings.rs"), "pub fn save(", "\n    }\n"),
         ] {
             assert!(
@@ -692,6 +701,7 @@ mod tests {
                 // who still looks must not keep the next look from beginning
                 "if!matches!(&*g,Stage::Opening){*lock(&self.looking)=Arc::default();}",
                 "let_=w.hide();",
+                "ifletStage::Leaving(before)=&*g{*g=(**before).clone();}",
             ],
         );
         assert!(code.ends_with("self.wait_to_end();true"), "{code}");

@@ -948,6 +948,7 @@ impl Job {
         for r in roots {
             dest::remove_if_unused(&r);
         }
+        self.see_gone();
         Ok(())
     }
 }

@@ -1,17 +1,19 @@
 //! Where the program is: from an empty window over looking and converting to the result.
 use crate::gate::{self, Asked};
 use crate::settings::Settings;
+use crate::spot::{Ask, PATIENCE, Place, Spots, within};
 use crate::system::{SystemPhotos, SystemTrash, photos};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use stillmoves_batch::{
     Control, Counts, Filter, Found, Handed, HintRow, Job, Live, Look, LossRow, Page, Phase, Photos,
     Plan, Progress, Row, SUFFIXES, ScanEnd, SkipRow, StayRow, Stop, Tally, Trash, Where, Which,
-    dest, free_space, scan, shown,
+    dest, scan, shown,
 };
 #[cfg(target_os = "macos")]
 use stillmoves_batch::{at_it, pick_up, put_down};
@@ -19,6 +21,7 @@ use stillmoves_batch::{reading, stale};
 use stillmoves_trash::Space;
 use tauri::{AppHandle, Emitter, Manager};
 
+#[derive(Clone)]
 pub enum Stage {
     Empty,
     /// There is a batch of last time, and it is not open yet: the disk with its new files may take long to answer.
@@ -31,6 +34,9 @@ pub enum Stage {
     /// Left over from last time.
     Resume(Arc<Job>),
     Finished(Arc<Job>),
+    /// The user is done with what was shown. The originals are looked at once more, which may take long; only that,
+    /// so it may be given up at any time, and then everything is as it was.
+    Leaving(Box<Stage>),
 }
 
 impl Stage {
@@ -44,6 +50,7 @@ impl Stage {
             Stage::Stopped(..) => "stopped",
             Stage::Resume(_) => "resume",
             Stage::Finished(_) => "finished",
+            Stage::Leaving(_) => "leaving",
         }
     }
     pub fn job(&self) -> Option<&Arc<Job>> {
@@ -51,6 +58,7 @@ impl Stage {
             Stage::Working(j) | Stage::Stopped(j, _) | Stage::Resume(j) | Stage::Finished(j) => {
                 Some(j)
             }
+            Stage::Leaving(s) => s.job(),
             _ => None,
         }
     }
@@ -67,6 +75,13 @@ pub enum List {
     Stays,
 }
 
+/// What is held over the window.
+#[derive(Clone, Copy, Serialize)]
+struct Dragged {
+    all: usize,
+    folders: Option<usize>,
+}
+
 /// Is there a trash where the originals are?
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -76,19 +91,6 @@ pub enum Bins {
     /// Not for every folder that was chosen.
     Some,
     All,
-}
-
-#[derive(Clone, Serialize)]
-pub struct Place {
-    /// For the page. Not to be opened: `to` is the same place.
-    pub path: String,
-    #[serde(skip)]
-    to: PathBuf,
-    pub parent: Option<String>,
-    pub need: u64,
-    pub free: Option<u64>,
-    /// `none`: there is no good default. `denied`: cannot be written to.
-    pub problem: Option<&'static str>,
 }
 
 #[derive(Clone, Serialize)]
@@ -175,9 +177,7 @@ impl Snapshot {
         (self.ran_ms, self.scan_ms) = (ran.as_millis() as u64, scan.as_millis() as u64);
         self.plan = j.plan();
         self.place = self.plan.place;
-        // the folder on the way to Photos is gone when it is empty
-        let there = |p: &&PathBuf| self.place != Where::Library || p.is_dir();
-        self.dests = j.dests().iter().filter(there).map(|p| shown(p)).collect();
+        self.dests = j.dests().iter().map(|p| shown(p)).collect();
         self.halves = j.half_files().iter().map(|p| shown(p)).collect();
         self.source = shown(&j.source());
         self.shut = j.shut().map(|p| shown(&p));
@@ -297,7 +297,7 @@ fn look_again(stage: &Mutex<Stage>, changed: &dyn Fn()) -> bool {
 }
 fn look(stage: &Mutex<Stage>, changed: &dyn Fn(), find: fn(&Job) -> Look) -> bool {
     let rests = |s: &Stage| match s {
-        Stage::Working(_) | Stage::Scanning(_) => None,
+        Stage::Working(_) | Stage::Scanning(_) | Stage::Leaving(_) => None,
         s => s.job().cloned(),
     };
     let Some(job) = rests(&lock(stage)) else {
@@ -351,11 +351,16 @@ fn leave_with(
             return false;
         }
         changed();
-        let busy = g.job().map_or(Stage::Empty, |j| Stage::Working(j.clone()));
-        std::mem::replace(&mut *g, busy)
+        let old = g.clone();
+        *g = Stage::Leaving(Box::new(old.clone()));
+        old
     };
     let new = next(&old);
     let mut g = lock(stage);
+    // the window was closed meanwhile, and everything is as it was
+    if stale() {
+        return false;
+    }
     *g = new;
     changed();
     true
@@ -388,6 +393,14 @@ fn doubt(by: &BTreeMap<String, u64>, bin: &str) -> (String, String) {
                 .into(),
         )
     }
+}
+
+/// Nothing else can be begun now.
+fn busy(s: &Stage) -> bool {
+    matches!(
+        s,
+        Stage::Working(_) | Stage::Scanning(_) | Stage::Opening | Stage::Leaving(_)
+    )
 }
 
 /// Is it time to tell the window how far the work is? A new step is always shown: its first photo may take long,
@@ -469,6 +482,14 @@ pub struct App {
     /// See `Snapshot`. Only changed while `stage` is locked.
     round: AtomicU64,
     bins: Mutex<Bins>,
+    /// What is known of places for new files.
+    spots: Arc<Spots>,
+    /// It is being looked whether there is anything for Photos.
+    counting: Arc<AtomicBool>,
+    /// What is held over the window is being told apart.
+    sorting: Arc<AtomicBool>,
+    /// Goes up with everything that comes over the window or leaves it.
+    drags: Mutex<u64>,
     /// The batch of last time is being opened, or a thread is looking whether something was put back.
     looking: Mutex<Arc<AtomicBool>>,
     /// The system is asking the user about Photos.
@@ -507,6 +528,10 @@ impl App {
             last: AtomicBool::new(false),
             round: AtomicU64::new(0),
             bins: Mutex::default(),
+            spots: Spots::new(Ask::find_out),
+            counting: Arc::default(),
+            sorting: Arc::default(),
+            drags: Mutex::default(),
             looking: Mutex::default(),
             asking: AtomicBool::new(false),
             handed: Mutex::default(),
@@ -531,9 +556,9 @@ impl App {
         if self.zh() { zh } else { en }
     }
 
+    /// Everything the page shows. This runs on the main thread and in the middle of the work, so it asks no disk but
+    /// that of the program itself.
     pub fn snapshot(&self) -> Snapshot {
-        // the new folder may be on any disk
-        let _reads = reading();
         let (stage, job, found, stop, round, plan) = {
             let g = lock(&self.stage);
             let found = match &*g {
@@ -563,7 +588,14 @@ impl App {
         } else if let Some(f) = &found {
             s.found(f);
             let parent = lock(&self.parent).clone();
-            s.dest = Some(self.place(parent.as_deref(), s.place));
+            let ask = self.spot(f, parent, s.place);
+            if self.spots.known(&ask).is_none() {
+                self.spots.send(&ask, self.teller());
+            }
+            s.dest = Some(Place {
+                need: s.tally.bytes_left,
+                ..self.spots.view(&ask)
+            });
         }
         if s.place == Where::Library {
             s.photos = if self.asking.load(Ordering::SeqCst) {
@@ -581,6 +613,12 @@ impl App {
         #[cfg(any(target_os = "macos", windows))]
         self.dock(&s);
         let _ = self.handle.emit("state", s);
+    }
+
+    /// Tells the window later, from any thread.
+    fn teller(&self) -> impl FnOnce() + Send + 'static {
+        let h = self.handle.clone();
+        move || h.state::<Arc<App>>().told()
     }
 
     /// Progress in the Dock or the task bar.
@@ -636,7 +674,7 @@ impl App {
         }
         {
             let mut g = lock(&self.stage);
-            if matches!(&*g, Stage::Working(_) | Stage::Scanning(_) | Stage::Opening) {
+            if busy(&g) {
                 return;
             }
             let before = aside(&g);
@@ -648,6 +686,7 @@ impl App {
         }
         let control = self.new_control();
         *lock(&self.progress) = Progress::default();
+        self.spots.anew();
         *lock(&self.handed) = Handed::default();
         *lock(&self.parent) = None;
         *lock(&self.plan) = self.usual();
@@ -698,13 +737,43 @@ impl App {
                         return;
                     }
                     *lock(&me.bins) = there;
-                    f.choose(lock(&me.plan).which);
+                    let plan = lock(&me.plan).clone();
+                    f.choose(plan.which);
+                    // so that the page can be complete at once
+                    let ask = me.spot(&f, None, effective(&plan, &f.tally()));
+                    me.spots.ask(&ask, Duration::from_secs(1), me.teller());
                     show(Stage::Review(Arc::from(f)));
                 }
                 (ScanEnd::Stopped, before) => show(back(before)),
             }
             me.told();
             me.leave_if_closing();
+        });
+    }
+
+    /// Something is held over the window, or nothing any more. How many are folders and how many files is said once
+    /// their disk has told; until then, how many there are.
+    pub fn dragged(self: &Arc<Self>, paths: Vec<PathBuf>) {
+        let mut drags = lock(&self.drags);
+        *drags += 1;
+        let turn = *drags;
+        if paths.is_empty() {
+            let _ = self.handle.emit("drag", None::<Dragged>);
+            return;
+        }
+        let all = paths.len();
+        let _ = self
+            .handle
+            .emit("drag", Some(Dragged { all, folders: None }));
+        let me = self.clone();
+        beside(&self.sorting.clone(), move || {
+            let n = paths.iter().filter(|p| p.is_dir()).count();
+            // or it would say that something is still held there
+            let drags = lock(&me.drags);
+            if *drags == turn && !stale() {
+                let folders = Some(n);
+                let _ = me.handle.emit("drag", Some(Dragged { all, folders }));
+            }
         });
     }
 
@@ -724,10 +793,7 @@ impl App {
 
     /// Back to the empty window, or to the result if there is something to tell. Files that were made stay.
     pub fn reset(self: &Arc<Self>) {
-        let fits = |s: &Stage| {
-            !matches!(s, Stage::Working(_) | Stage::Scanning(_) | Stage::Opening)
-                && !lock(&self.handed).running
-        };
+        let fits = |s: &Stage| !busy(s) && !lock(&self.handed).running;
         if !self.leave_with(&fits, &|s| left(s, &SystemTrash)) {
             return;
         }
@@ -737,9 +803,18 @@ impl App {
     }
 
     fn leave_with(&self, fits: &dyn Fn(&Stage) -> bool, next: &dyn Fn(&Stage) -> Stage) -> bool {
-        // in case the window is drawn meanwhile
-        *lock(&self.live) = Live::default();
-        leave_with(&self.stage, &|| self.changed(), fits, next)
+        let _reads = reading();
+        // usually this is over before anybody could read that it goes on
+        let (over, still) = channel::<()>();
+        let told = self.teller();
+        std::thread::spawn(move || {
+            if still.recv_timeout(Duration::from_millis(400)) == Err(RecvTimeoutError::Timeout) {
+                told();
+            }
+        });
+        let done = leave_with(&self.stage, &|| self.changed(), fits, next);
+        drop(over);
+        done
     }
 
     // ---- what, where to, and what about the originals ----
@@ -767,16 +842,19 @@ impl App {
     /// Whether the trash has room for what would move, for the last look before starting. Windows takes a moment to
     /// answer. `None`: nothing is about to start.
     pub fn space(&self) -> Option<&'static str> {
-        let _reads = reading();
         let f = match &*lock(&self.stage) {
             Stage::Review(f) => f.clone(),
             _ => return None,
         };
-        Some(match stillmoves_trash::space(&f.going()) {
-            Space::Enough => "enough",
-            Space::Unknown => "unknown",
-            Space::Tight => "tight",
-            Space::Off => "off",
+        let space = within(PATIENCE, move || {
+            let _reads = reading();
+            stillmoves_trash::space(&f.going())
+        });
+        Some(match space {
+            Some(Space::Enough) => "enough",
+            Some(Space::Unknown) | None => "unknown",
+            Some(Space::Tight) => "tight",
+            Some(Space::Off) => "off",
         })
     }
 
@@ -819,6 +897,7 @@ impl App {
             self.round.load(Ordering::SeqCst)
         };
         self.last.store(false, Ordering::SeqCst);
+        self.know_place(Duration::from_millis(300));
         // right when Photos is chosen, not in the middle of the work
         if c.place == Some(Where::Library) || c.album.is_some() {
             self.ask_photos();
@@ -864,9 +943,44 @@ impl App {
         }
     }
 
-    /// Where new files would go: into a folder inside `parent` or in the default place, or beside the originals.
-    pub fn place(&self, parent: Option<&Path>, to: Where) -> Place {
-        let _reads = reading();
+    fn spot(&self, f: &Found, parent: Option<PathBuf>, to: Where) -> Ask {
+        self.ask_for(f.source(), f.base.clone(), f.roots.clone(), parent, to)
+    }
+    fn ask_for(
+        &self,
+        source: PathBuf,
+        base: Option<PathBuf>,
+        roots: Vec<PathBuf>,
+        parent: Option<PathBuf>,
+        to: Where,
+    ) -> Ask {
+        let beside = to == Where::Beside;
+        Ask {
+            source,
+            base,
+            roots,
+            parent: parent.filter(|_| !beside),
+            pictures: self.handle.path().picture_dir().ok(),
+            suffix: self.suffix(),
+            beside,
+        }
+    }
+
+    /// Asks whether new files can go where they would go now, unless that is known.
+    fn know_place(&self, patience: Duration) {
+        let f = match &*lock(&self.stage) {
+            Stage::Review(f) => f.clone(),
+            _ => return,
+        };
+        let to = effective(&lock(&self.plan), &f.tally());
+        let ask = self.spot(&f, lock(&self.parent).clone(), to);
+        if self.spots.known(&ask).is_none() {
+            self.spots.ask(&ask, patience, self.teller());
+        }
+    }
+
+    /// Where new files would go, for the batch of now: into a folder inside `parent` or in the default place.
+    pub fn place(&self, parent: Option<PathBuf>) -> Place {
         let (source, base, roots, need) = match &*lock(&self.stage) {
             Stage::Review(f) => (
                 f.source(),
@@ -884,50 +998,16 @@ impl App {
                 None => (PathBuf::new(), None, vec![], 0),
             },
         };
-        if to == Where::Beside {
-            // Windows would have to be tried out, and nothing is tried out among originals: there, a folder that
-            // refuses shows itself photo by photo
-            let ok = cfg!(windows) || roots.iter().all(|r| writable(folder_of(r)));
-            return Place {
-                path: String::new(),
-                to: PathBuf::new(),
-                parent: None,
-                need,
-                free: free_space(&source),
-                problem: (!ok).then_some("denied"),
-            };
-        }
-        let pictures = self.handle.path().picture_dir().ok();
-        let (path, problem) = match parent {
-            Some(p) => {
-                let ok = p.is_dir() && writable(p);
-                (
-                    dest::inside(p, &source, self.suffix()),
-                    (!ok).then_some("denied"),
-                )
-            }
-            None => {
-                let base = base.as_deref();
-                match dest::propose(base, &roots, pictures.as_deref(), self.suffix()) {
-                    Some(p) => (p, None),
-                    None => (PathBuf::new(), Some("none")),
-                }
-            }
-        };
+        let ask = self.ask_for(source, base, roots, parent, Where::Folder);
         Place {
-            free: free_space(&path),
-            path: shown(&path),
-            to: path,
-            parent: parent.map(shown),
             need,
-            problem,
+            ..self.spots.ask(&ask, PATIENCE, self.teller())
         }
     }
 
     /// The round after that, or nothing if it cannot be there.
     pub fn set_dest(&self, parent: Option<PathBuf>) -> Option<u64> {
-        let _reads = reading();
-        let p = self.place(parent.as_deref(), Where::Folder);
+        let p = self.place(parent.clone());
         if p.problem.is_some() || stale() {
             return None;
         }
@@ -947,8 +1027,8 @@ impl App {
 
     // ---- converting ----
 
-    /// Begin, or go on. Refuses with `changed`, `confirm`, `photos` or `place` if something has to be cleared up
-    /// first; then nothing has begun.
+    /// Begin, or go on. Refuses with `changed`, `confirm`, `photos`, `place`, `away` or `waiting` if something has to be
+    /// cleared up first; then nothing has begun.
     pub fn start(self: &Arc<Self>, asked: Asked) -> Result<(), String> {
         let mut place = None;
         let look = || {
@@ -958,11 +1038,11 @@ impl App {
             (g, gate::Now { round, trash })
         };
         let passed = gate::pass(asked, look, || {
-            let (plan, to) = match &*lock(&self.stage) {
+            let (f, plan, to) = match &*lock(&self.stage) {
                 Stage::Review(f) => {
                     let p = lock(&self.plan).clone();
                     let to = effective(&p, &f.tally());
-                    (p, to)
+                    (f.clone(), p, to)
                 }
                 _ => return Ok(()),
             };
@@ -971,7 +1051,12 @@ impl App {
                 return Err("photos");
             }
             let parent = lock(&self.parent).clone();
-            place = Some(self.place(parent.as_deref(), to));
+            let ask = self.spot(&f, parent, to);
+            // it may have changed since the page was drawn, and this is the last look
+            let seen = self.spots.view(&ask);
+            let now = self.spots.ask(&ask, PATIENCE, self.teller());
+            fits(&seen, &now)?;
+            place = Some(now);
             Ok(())
         });
         let mut g = passed.map_err(|e| {
@@ -987,8 +1072,6 @@ impl App {
                 let mut plan = lock(&self.plan).clone();
                 plan.place = effective(&plan, &f.tally());
                 let source = f.source();
-                // looks into the new folder for what Photos got from it
-                let _reads = reading();
                 let new = Job::begin_with(&self.dir, (**f).clone(), &source, &place.to, plan);
                 Arc::new(new.map_err(|e| e.to_string())?)
             }
@@ -1281,11 +1364,15 @@ impl App {
         }
     }
     pub fn stays(&self, f: &Filter, from: usize) -> Option<Page<StayRow>> {
-        let _reads = reading();
-        if from == 0 {
-            self.look_again();
-        }
-        stays(&self.stage, f, from)
+        let (h, f) = (self.handle.clone(), f.clone());
+        within(PATIENCE, move || {
+            let _reads = reading();
+            let me = h.state::<Arc<App>>();
+            if from == 0 {
+                me.look_again();
+            }
+            stays(&me.stage, &f, from)
+        })?
     }
     pub fn path_of(&self, i: u32) -> Option<PathBuf> {
         let g = lock(&self.stage);
@@ -1338,18 +1425,30 @@ impl App {
         if cfg!(not(target_os = "macos")) {
             return;
         }
+        let ready = |g: &Stage| match g {
+            Stage::Finished(j) if !lock(&self.handed).running => Some(j.clone()),
+            _ => None,
+        };
+        let job = current(&self.stage, &self.round, round).and_then(|g| ready(&g));
+        let Some(job) = job else {
+            return;
+        };
+        if self.counting.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let nothing = {
+            let _reads = reading();
+            job.to_import().is_empty() || stale()
+        };
+        self.counting.store(false, Ordering::SeqCst);
+        if nothing {
+            return;
+        }
+        // the window went on meanwhile
         let Some(mut g) = current(&self.stage, &self.round, round) else {
             return;
         };
-        let job = match &*g {
-            Stage::Finished(j) if !lock(&self.handed).running => j.clone(),
-            _ => return,
-        };
-        let nothing = {
-            let _reads = reading();
-            job.to_import().is_empty()
-        };
-        if nothing {
+        if ready(&g).is_none() {
             return;
         }
         if job.plan().place == Where::Library {
@@ -1404,10 +1503,16 @@ impl App {
 
     /// Stop first if something is going on. True if the program may end right away.
     pub fn leave(&self) -> bool {
+        // that the user is done with a batch is noted in a moment, or a disk does not answer
+        let end = Instant::now() + Duration::from_secs(1);
+        while matches!(&*lock(&self.stage), Stage::Leaving(_)) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let (busy, scans) = match &*lock(&self.stage) {
             Stage::Working(_) => (true, false),
             // only reads, and its disk may not answer for a long time
             Stage::Scanning(_) => (false, true),
+            Stage::Leaving(_) => (false, false),
             _ => (lock(&self.handed).running, false),
         };
         if busy {
@@ -1471,6 +1576,9 @@ impl App {
             let mut g = lock(&self.stage);
             if let Stage::Scanning(before) = &*g {
                 *g = back(before.clone());
+            }
+            if let Stage::Leaving(before) = &*g {
+                *g = (**before).clone();
             }
             // while the batch of last time is opened, there is nothing else to show
             if !matches!(&*g, Stage::Opening) {
@@ -1569,11 +1677,15 @@ fn effective(p: &Plan, t: &Tally) -> Where {
     }
 }
 
-fn folder_of(p: &Path) -> &Path {
-    if p.is_dir() {
-        p
-    } else {
-        p.parent().unwrap_or(p)
+/// May the work begin, if the page has shown `seen` and it is like this now?
+fn fits(seen: &Place, now: &Place) -> Result<(), &'static str> {
+    match now.problem {
+        Some("waiting") => Err("waiting"),
+        Some("away") => Err("away"),
+        Some(_) => Err("place"),
+        // the default is another one, because the first cannot be reached any more
+        None if seen.to != now.to => Err("changed"),
+        None => Ok(()),
     }
 }
 
@@ -1583,20 +1695,6 @@ fn bins(roots: &[PathBuf]) -> Bins {
         0 => Bins::None,
         n if n == roots.len() => Bins::All,
         _ => Bins::Some,
-    }
-}
-
-/// Asking is enough on the Mac. On Windows only trying tells, with an empty folder that is gone at once.
-fn writable(p: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        std::fs::metadata(p).is_ok() && dest::writable(p)
-    }
-    #[cfg(not(unix))]
-    {
-        let t = p.join(format!(".stillmoves-test-{}", std::process::id()));
-        let pen = stillmoves_batch::pen();
-        pen.is_ok() && std::fs::create_dir(&t).is_ok() && std::fs::remove_dir(&t).is_ok()
     }
 }
 
@@ -1618,7 +1716,6 @@ pub struct Change {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc::channel;
 
     #[test]
     fn a_new_step_is_shown_at_once() {
@@ -1733,7 +1830,7 @@ mod tests {
             let fits = |s: &Stage| matches!(s, Stage::Resume(_));
             let next = |s: &Stage| {
                 // nothing else can be done to it meanwhile
-                assert!(matches!(&*lock(&stage), Stage::Working(_)));
+                assert!(busy(&lock(&stage)) && lock(&stage).name() == "leaving");
                 match here {
                     true => halted(job.clone(), &bin),
                     false => left(s, &bin),

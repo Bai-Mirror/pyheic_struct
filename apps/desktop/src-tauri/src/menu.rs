@@ -147,7 +147,7 @@ mod mac {
             t.done > 0 && stage != "review",
             trouble,
             trouble,
-            !matches!(stage, "working" | "scanning" | "opening"),
+            !matches!(stage, "working" | "scanning" | "opening" | "leaving"),
         ];
         // Changing an item waits for the main thread, which may be in here itself: never do it under a lock.
         let mut change = Vec::new();

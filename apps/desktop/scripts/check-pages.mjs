@@ -51,7 +51,7 @@ function program({ state, lists, os, zh, me }) {
   // what the batch has come to later on
   window.__later = l => { lists = l; };
   window.__TAURI__ = {
-    event: { listen: async (n, f) => { if (n === 'state') window.__take = f; } },
+    event: { listen: async (n, f) => { if (n === 'state') window.__take = f; if (n === 'drag') window.__drag = f; } },
     core: {
       invoke: async (n, a) => {
         if (n === 'state') return structuredClone(state);
@@ -491,6 +491,35 @@ async function opens(sessionId) {
   }
 }
 
+/** A disk does not answer, or cannot be reached: what the window says then, and that it says something else once that is over. */
+async function silence(sessionId) {
+  const s = (m, p) => send(m, p, sessionId), of = stage => pages.find(p => p.state.stage === stage).state;
+  for (const zh of [true, false]) for (const os of ['mac', 'win']) {
+    const me = ++turn, start = { ...of('review'), zh, os, round: 0 };
+    const { identifier } = await s('Page.addScriptToEvaluateOnNewDocument', { source: `(${program})(${JSON.stringify({ state: start, lists: {}, os, zh, me })})` });
+    await s('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/index.html` });
+    const run = async expression => { const r = await s('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
+    for (let i = 0; !await run(`window.__ready === ${me}`).catch(() => false); i++) { if (i > 1500) throw new Error('silence: never ready'); await new Promise(r => setTimeout(r, 20)); }
+    const show = (state, drag = null) => run(`(${async (state, drag) => {
+      window.__drag({ payload: null }); window.__take({ payload: state }); window.__drag({ payload: drag });
+      for (let i = 0; i < 4; i++) await new Promise(r => setTimeout(r, 0));
+      const main = document.querySelector('#main');
+      return { text: main.innerText, acts: [...main.querySelectorAll('[data-act]')].map(b => b.dataset.act), off: [...main.querySelectorAll('[data-act][disabled]')].map(b => b.dataset.act) };
+    }})(${JSON.stringify({ ...state, zh, os, round: 1 })}, ${JSON.stringify(drag)})`);
+    const must = (what, got, yes, no = []) => {
+      for (const x of yes) if (!x.test(got.text)) bad.push(`${what} (${zh ? 'zh' : 'en'}, ${os}) does not say ${x}: ${got.text}`);
+      for (const x of [/undefined|null|NaN/].concat(no)) if (x.test(got.text)) bad.push(`${what} (${zh ? 'zh' : 'en'}, ${os}) says ${x}: ${got.text}`);
+      count++;
+    };
+    const leaving = await show({ ...of('resume'), stage: 'leaving' });
+    must('leaving', leaving, zh ? [/正在收尾/, /照原样留着/] : [/Finishing up/, /stays as it was/]);
+    if (leaving.acts.length) bad.push(`leaving offers ${leaving.acts}`);
+    for (const [d, zhs, ens] of [[{ all: 3, folders: null }, /拖进来 3 样东西。/, /^3 things\. It/m], [{ all: 1, folders: null }, /1 样东西/, /^one thing\. It/m], [{ all: 3, folders: 1 }, /1 个文件夹、2 个文件/, /1 folder and 2 files/], [{ all: 2, folders: 2 }, /拖进来 2 个文件夹。/, /^2 folders\. It/m]])
+      must(`${JSON.stringify(d)} is held over it`, await show(of('review'), d), [zh ? zhs : ens]);
+    await s('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  }
+}
+
 /** English that does not go with its number: “1 photos”, “2 photo”, “1 photo stay”, “the 1 that lose”. */
 function numbers(text) {
   const nouns = 'photo|original|file|pair|folder|link|movie|path|disk', verbs = 'are|were|have|stay|lose|lack|share|go|need|do';
@@ -569,6 +598,7 @@ try {
   await spaces(await tab());
   await comesBack(await tab());
   await opens(await tab());
+  await silence(await tab());
   await Promise.all(Array.from({ length: 4 }, async () => { const t = await tab(); for (let j; (j = todo.shift());) { await look(t, ...j); count++; } }));
 } finally {
   const over = new Promise(ok => browser.on('exit', ok));

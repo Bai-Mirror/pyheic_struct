@@ -363,6 +363,8 @@ pub struct Job {
     pub(crate) shut: Mutex<Option<PathBuf>>,
     /// Entries whose new files could not be read when they were to be compared.
     pub(crate) unread: Mutex<HashSet<u32>>,
+    /// New folders that are not there any more.
+    gone: Mutex<HashSet<PathBuf>>,
     /// How often anybody has begun to look at originals, and the latest of those looks that was told.
     pub(crate) looks: AtomicU64,
     pub(crate) told: Mutex<u64>,
@@ -664,6 +666,7 @@ impl Job {
             imported: Mutex::new(Imported::load(state.join(BOOK))),
             shut: Mutex::default(),
             unread: Mutex::default(),
+            gone: Mutex::default(),
             looks: AtomicU64::default(),
             told: Mutex::default(),
             swept: AtomicBool::default(),
@@ -730,6 +733,7 @@ impl Job {
                 imported: Mutex::new(Imported::load(state.join(BOOK))),
                 shut: Mutex::default(),
                 unread: Mutex::default(),
+                gone: Mutex::default(),
                 looks: AtomicU64::default(),
                 told: Mutex::default(),
                 swept: AtomicBool::default(),
@@ -744,6 +748,7 @@ impl Job {
         for d in dests {
             self.learn(&d);
         }
+        self.see_gone();
         self
     }
     pub(crate) fn learn(&self, folder: &Path) {
@@ -871,17 +876,29 @@ impl Job {
     pub fn dest(&self) -> PathBuf {
         lock(&self.inner).dests.last().cloned().unwrap_or_default()
     }
-    /// All folders that hold results, the current one last.
+    /// The folder on the way to Photos is taken away when it is empty. Looks, so that [`Job::dests`] does not have to.
+    pub(crate) fn see_gone(&self) {
+        let (library, dests) = {
+            let g = lock(&self.inner);
+            (g.plan.place == Where::Library, g.dests.clone())
+        };
+        let gone = |p: &PathBuf| library && !p.as_os_str().is_empty() && !p.is_dir();
+        let new = dests.into_iter().filter(gone).collect();
+        *lock(&self.gone) = new;
+    }
+    /// All folders that hold results, the current one last. Not those that were gone when this was last looked at.
     pub fn dests(&self) -> Vec<PathBuf> {
         let g = lock(&self.inner);
         let used: BTreeSet<u16> = g.done().filter(|e| !e.cleared).map(|e| e.dest).collect();
         let last = g.dests.len().saturating_sub(1);
+        let gone = lock(&self.gone);
         g.dests
             .iter()
             .enumerate()
             .filter(|(i, p)| {
                 !p.as_os_str().is_empty() && (*i == last || used.contains(&(*i as u16)))
             })
+            .filter(|(_, p)| !gone.contains(*p))
             .map(|(_, p)| p.clone())
             .collect()
     }

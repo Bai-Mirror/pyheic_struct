@@ -31,10 +31,8 @@ const DIRECT: &[&str] = &[
 const ASKS: &[&str] = &[
     // of a batch
     "a_result",
-    "begin_with",
     "check",
     "clear_out",
-    "create",
     "forget",
     "hand_over",
     "import_ended",
@@ -74,9 +72,11 @@ const KNOWS: &[&str] = &[
     // of a batch, or of what was found
     "base",
     "bases",
+    "begin_with",
     "choose",
     "closed",
     "counts",
+    "create",
     "dest",
     "dests",
     "ended",
@@ -158,9 +158,7 @@ const KNOWS: &[&str] = &[
 /// These ask, and leave it to whoever calls them to say so. With a dot: a method. So a call of theirs counts like one of [`ASKS`].
 const BELOW: &[&str] = &[
     "app.rs bins",
-    "app.rs .fill",
     "app.rs .look_again",
-    "app.rs folder_of",
     "app.rs halted",
     "app.rs last_time",
     "app.rs left",
@@ -170,7 +168,10 @@ const BELOW: &[&str] = &[
     "app.rs opened",
     "app.rs rested",
     "app.rs stays",
-    "app.rs writable",
+    "spot.rs .find_out",
+    "spot.rs folder_of",
+    "spot.rs trouble",
+    "spot.rs writable",
 ];
 
 /// Who asks without `reading()`, what, and why that is right.
@@ -194,12 +195,12 @@ const FREE: &[(&str, &[&str], &str)] = &[
     (
         "app.rs .reset",
         &["left"],
-        "`leave_with` makes it `Stage::Working`, or there is no batch",
+        "`leave_with` says so, around it",
     ),
     (
         "app.rs .stop_here",
         &["halted"],
-        "`leave_with` makes it `Stage::Working`",
+        "`leave_with` says so, around it",
     ),
     (
         "app.rs .import",
@@ -320,6 +321,9 @@ fn files() -> Vec<(String, String)> {
 
 /// Who asks a disk and does not say so, and what they ask.
 fn silent(files: &[(String, String)]) -> BTreeSet<(String, String)> {
+    asking(files, said)
+}
+fn asking(files: &[(String, String)], fine: fn(&str, usize) -> bool) -> BTreeSet<(String, String)> {
     let below: Vec<(&str, &str)> = BELOW.iter().filter_map(|b| b.split_once(' ')).collect();
     let mut all = BTreeSet::new();
     for (file, code) in files {
@@ -343,7 +347,7 @@ fn silent(files: &[(String, String)]) -> BTreeSet<(String, String)> {
                 at.into_iter().map(move |at| (n, at))
             });
             for (what, at) in direct.chain(others) {
-                if !said(&body, at) {
+                if !fine(&body, at) {
                     all.insert((format!("{file} {f}"), what.to_string()));
                 }
             }
@@ -374,6 +378,65 @@ fn whoever_asks_a_disk_says_so() {
     let (_, beside) = all.iter().find(|(n, _)| n == "beside").unwrap();
     assert!(said(beside, beside.find("work();").unwrap()));
     assert!(silent.is_empty(), "without `reading()`: {silent:#?}");
+}
+
+/// These run on the main thread, or in the middle of anything: if one of them waited for a disk, the window would stand
+/// still. They may only have others ask.
+const QUICK: &[&str] = &[
+    "app.rs .back",
+    "app.rs .cancel_scan",
+    "app.rs .dragged",
+    "app.rs .fill",
+    "app.rs .hide",
+    "app.rs .know_place",
+    "app.rs .leave",
+    "app.rs .open",
+    "app.rs .pause",
+    "app.rs .place",
+    "app.rs .relang",
+    "app.rs .rescan",
+    "app.rs .set_dest",
+    "app.rs .set_plan",
+    "app.rs .show_again",
+    "app.rs .snapshot",
+    "app.rs .start",
+    "app.rs .told",
+    "main.rs events",
+    "main.rs state",
+    "spot.rs .again",
+    "spot.rs .ask",
+    "spot.rs .known",
+    "spot.rs .view",
+];
+#[test]
+fn the_window_never_waits_for_a_disk() {
+    let elsewhere = |body: &str, at: usize| {
+        let before = &body[..at];
+        ["beside(", "thread::spawn(", "within("]
+            .iter()
+            .any(|s| before.contains(s))
+    };
+    let files = files();
+    let all = asking(&files, elsewhere);
+    let slow: Vec<_> = all.iter().filter(|(f, _)| QUICK.contains(&&**f)).collect();
+    assert!(slow.is_empty(), "{slow:#?}");
+    let there: BTreeSet<String> = files
+        .iter()
+        .flat_map(|(file, code)| {
+            functions(code)
+                .into_iter()
+                .map(move |f| format!("{file} {}", f.0))
+        })
+        .collect();
+    for f in QUICK {
+        assert!(there.contains(*f), "{f} is not there any more");
+    }
+    // what the user clicked is looked at before anything is locked for it
+    let app = code(include_str!("app.rs"));
+    let all = functions(&app);
+    let (_, import) = all.iter().find(|(n, _)| n == ".import").unwrap();
+    let (before, _) = import.split_once("job.to_import()").unwrap();
+    assert!(before.contains(".and_then(|g| ready(&g));") && !before.contains("let Some(mut g)"));
 }
 
 /// Whatever is new in the crates below has to be put into one of the two lists.

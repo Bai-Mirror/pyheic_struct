@@ -267,3 +267,19 @@ fn leaving_a_batch_cleans_the_old_place() {
     assert_eq!(j.let_go(&Bin::new(&p)), Some(true));
     assert!(!p.out().join("a.MOV").exists());
 }
+
+/// The window asks for the new folders all the time, so nothing is asked of a disk then: what is gone is known from
+/// when the work ended, or when the batch was opened.
+#[test]
+fn a_folder_that_photos_emptied_is_not_shown_any_more() {
+    let p = Place::new("emptied");
+    p.put("a.heic", &samsung(1));
+    let j = p.job(library());
+    assert_eq!(j.dests(), [p.out()]);
+    let end = work(&j, &Shelf::default(), &Bin::new(&p));
+    assert_eq!((end, p.out().exists()), (Stop::Finished, false));
+    assert!(j.dests().is_empty());
+    drop(j);
+    let j = Job::open(&p.state()).unwrap().unwrap();
+    assert!(j.dests().is_empty());
+}

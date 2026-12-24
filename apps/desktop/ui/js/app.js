@@ -300,13 +300,18 @@
       h2(t('放心拖', 'Safe to drop')) + promises());
   }
   function dragView() {
-    var a = [drag[0] && (zh ? num(drag[0]) + ' 个文件夹' : num(drag[0]) + (drag[0] === 1 ? ' folder' : ' folders')), drag[1] && files(drag[1])];
-    var busy = /^(working|scanning|opening)$/.test(S.stage) || S.import.running;
+    /* 盘还没回应，就不知道哪些是文件夹，先只说几样东西 */
+    var d = drag.folders, f = drag.all - d, a = d == null ? [t(num(drag.all) + ' 样东西', drag.all === 1 ? 'one thing' : num(drag.all) + ' things')] : [d && (zh ? num(d) + ' 个文件夹' : num(d) + (d === 1 ? ' folder' : ' folders')), f && files(f)];
+    var busy = /^(working|scanning|opening|leaving)$/.test(S.stage) || S.import.running;
     return '<div class="zy-stage zy-stage--fill"><div class="rn-card rn-stitch zy-drop">' + ic(busy ? 'clock' : 'drop') + '<h1 class="rn-title" tabindex="-1">' + (busy ? t('这一批还没忙完', 'Still busy with the last ones') : t('松手，开始查', 'Let go to start looking')) + '</h1><p class="rn-body">' + (busy ? t('等它停下来，再拖新的进来。', 'Wait until it is done, then drop new ones.') : t('拖进来 ', '') + a.filter(Boolean).join(t('、', ' and ')) + t('。先只是看，不动任何文件。', '. It only looks first and changes nothing.')) + '</p></div></div>';
   }
   /* 上次那批还没打开：放新文件的盘可能很久才回应 */
   function openingView() {
     return '<div class="zy-stage zy-stage--one"><div class="rn-card rn-stitch"><div class="rn-empty"><span class="rn-spinner" aria-hidden="true"></span><h1 class="rn-empty__title rn-title-compact" tabindex="-1">' + t('正在打开上次那批', 'Opening the last batch') + '</h1><p class="rn-empty__text">' + t('要是一直停在这里，多半是放新文件的盘没有回应。看看那个盘，或者先关掉窗口，下次再开。', 'If this does not go on, the disk with the new files probably does not answer. Have a look at that disk, or close the window and open it again later.') + '</p></div></div></div>';
+  }
+  /* 用户说不要这一批了，还在最后看一眼原片、把结果记下来 */
+  function leavingView() {
+    return '<div class="zy-stage zy-stage--one"><div class="rn-card rn-stitch"><div class="rn-empty"><span class="rn-spinner" aria-hidden="true"></span><h1 class="rn-empty__title rn-title-compact" tabindex="-1">' + t('正在收尾', 'Finishing up') + '</h1><p class="rn-empty__text">' + t('最后看一眼原片都在不在。要是一直停在这里，多半是哪个盘没有回应。这时可以关掉窗口，这一批会照原样留着，下次再开还在。', 'It has a last look whether the originals are there. If this does not go on, a disk probably does not answer. Then you can close the window: this batch stays as it was and is here the next time.') + '</p></div></div></div>';
   }
   function scanningView() {
     var c = S.scan;
@@ -695,13 +700,13 @@
   function focusTitle() { var h = $('h1', main); if (h) { h.focus({ preventScroll: true }); } }
   function titleOf() {
     var T = S.tally;
-    return ({ empty: '', opening: t('正在打开上次那批', 'Opening the last batch'), scanning: t('正在查', 'Looking'), review: T.total ? t('找到 ' + photos(T.from_samsung + T.from_iphone), photos(T.from_samsung + T.from_iphone) + ' found') : t('没有要转的', 'Nothing to convert'), working: ({ import: t('正在放进“照片” ', 'Adding to Photos '), move: t('正在移原片 ', 'Moving originals ') }[S.live.phase] || t('正在转 ', 'Converting ')) + pct() + '%', resume: t('上次没做完', 'Not finished last time'),
+    return ({ empty: '', leaving: t('正在收尾', 'Finishing up'), opening: t('正在打开上次那批', 'Opening the last batch'), scanning: t('正在查', 'Looking'), review: T.total ? t('找到 ' + photos(T.from_samsung + T.from_iphone), photos(T.from_samsung + T.from_iphone) + ' found') : t('没有要转的', 'Nothing to convert'), working: ({ import: t('正在放进“照片” ', 'Adding to Photos '), move: t('正在移原片 ', 'Moving originals ') }[S.live.phase] || t('正在转 ', 'Converting ')) + pct() + '%', resume: t('上次没做完', 'Not finished last time'),
       stopped: ({ paused: T.total - T.done - T.failed ? t('已暂停 ', 'Paused at ') + tallyPct() + '%' : t('已暂停', 'Paused') + (step().n ? t('，', ', ') + restText(step().n, step().move) : ''), disk_full: t('磁盘满了', 'Disk full'), photos_denied: t('没能放进“照片”', 'Not added to Photos') })[S.stop] || t('先停下了', 'Stopped'), finished: T.failed ? t(photos(T.failed) + '没转成', photos(T.failed) + ' not converted') : trouble() || T.left || T.not_in_photos ? t('转好 ' + photos(T.done), photos(T.done) + ' converted') : t(T.done === 1 ? '转好了' : '都转好了', 'All done') })[S.stage];
   }
   function html() {
     if (drag) { return dragView(); }
     if (view !== 'main') { return listView(); }
-    return ({ empty: emptyView, opening: openingView, scanning: scanningView, review: reviewView, working: workingView, stopped: stoppedView, resume: resumeView, finished: finishedView })[S.stage]();
+    return ({ empty: emptyView, opening: openingView, leaving: leavingView, scanning: scanningView, review: reviewView, working: workingView, stopped: stoppedView, resume: resumeView, finished: finishedView })[S.stage]();
   }
   var frame = '', place = '', known = '';
   /* 停着的时候，“留下的原片”那张清单也会变：用户把不见的放回来了。连标题带每一行都要跟着改 */
@@ -712,7 +717,7 @@
   }
   function draw() {
     if (!S) { return; }
-    if (view !== 'main') { var T = S.tally, any = view === 'problems' ? T.failed + trouble() : view === 'skips' ? skippedAll() : view === 'stays' ? stayRows() : view === 'hints' ? T.hinted : T.keep + T.minor + T.spoiled; if (!any || /^(empty|scanning|opening)$/.test(S.stage)) { view = 'main'; } }
+    if (view !== 'main') { var T = S.tally, any = view === 'problems' ? T.failed + trouble() : view === 'skips' ? skippedAll() : view === 'stays' ? stayRows() : view === 'hints' ? T.hinted : T.keep + T.minor + T.spoiled; if (!any || /^(empty|scanning|opening|leaving)$/.test(S.stage)) { view = 'main'; } }
     var now = news(), x = html(), bones = x.replace(/(<span data-live="[^"]*">)[^<]*/g, '$1'), here = [!!drag, view, S.stage, S.stop].join();
     if (here === place && bones === frame) {
       var fresh = document.createElement('template'); fresh.innerHTML = x;
@@ -760,7 +765,7 @@
     return '<div class="zy-menubar__group"><button type="button" class="zy-menubar__btn" aria-haspopup="menu" aria-expanded="false">' + m[0] + '</button><ul class="rn-menu" role="menu" aria-label="' + m[0] + '" hidden>' + m[1].map(function (it) { return it ? '<li role="none"><button type="button" class="rn-menu__item" role="menuitem" data-cmd="' + it[2] + '"><span>' + it[0] + '</span>' + (it[1] ? '<span class="zy-menu__key">' + it[1] + '</span>' : '') + '</button></li>' : '<li class="rn-menu__sep" role="separator"></li>'; }).join('') + '</ul></div>';
   }
   function can(c) {
-    var T = S.tally, bad = T.failed + trouble() > 0, busy = /working|scanning|opening/.test(S.stage) || S.import.running;
+    var T = S.tally, bad = T.failed + trouble() > 0, busy = /working|scanning|opening|leaving/.test(S.stage) || S.import.running;
     return ({ pick: !busy, files: !busy, start: S.stage === 'review' && T.total > 0, pause: /working|stopped|resume/.test(S.stage), reveal: S.stage !== 'review' && T.done > 0, copyall: view !== 'main', find: bad || view !== 'main', problems: bad })[c] !== false;
   }
   function command(c) {
