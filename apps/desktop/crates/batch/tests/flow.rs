@@ -1912,3 +1912,51 @@ fn a_pair_is_back_only_when_both_are() {
     assert!(j.recheck());
     assert_eq!(said(&j), ("swapped".into(), 0));
 }
+
+/// Only one folder of several cannot be looked into: that is the one that the user is told of.
+#[cfg(unix)]
+#[test]
+fn the_folder_that_cannot_be_looked_into_is_named() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Place::new("which-folder");
+    fs::create_dir_all(p.src.join("two/deep")).unwrap();
+    p.put("a.heic", &samsung(1));
+    p.put("two/deep/b.heic", &samsung(2));
+    let j = p.job(trash());
+    j.run(&Control::default(), &mut |_| {});
+    let two = p.src.join("two");
+    let may = |yes: bool| {
+        let mode = if yes { 0o755 } else { 0o000 };
+        fs::set_permissions(&two, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    may(false);
+    let bin = Bin::new(&p);
+    let stop = work(&j, &Shelf::default(), &bin);
+    let shut = j.shut();
+    may(true);
+    assert_eq!((stop, shut), (Stop::SourceDenied, Some(two.clone())));
+    assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
+    assert_eq!((j.shut(), j.tally().moved), (None, 2));
+}
+
+/// Killed when all of it had gone and that was noted, only not the last line. Then its folder cannot be looked into,
+/// and the user stops here: it is known where it is, and nothing is said to be missing without saying what.
+#[cfg(unix)]
+#[test]
+fn what_is_noted_to_have_gone_is_not_uncertain() {
+    let p = Place::new("all-noted");
+    live(&p, "b", 2);
+    let j = p.job(trash());
+    assert_eq!(work(&j, &Shelf::default(), &Bin::new(&p)), Stop::Finished);
+    drop(j);
+    let log = p.state().join("batch.jsonl");
+    let text = fs::read_to_string(&log).unwrap();
+    fs::write(&log, &text[..text.find("{\"t\":\"moved\"").unwrap()]).unwrap();
+    let j = Job::open(&p.state()).unwrap().unwrap();
+    assert_eq!((j.tally().moved, j.tally().cut), (0, 1));
+    p.shut(true);
+    assert!(j.let_go(&Bin::new(&p)).is_some());
+    p.shut(false);
+    let t = j.tally();
+    assert_eq!((t.moved, t.vanished, t.cut), (1, 0, 0), "{:?}", t.stay_by);
+}

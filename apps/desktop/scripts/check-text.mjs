@@ -43,6 +43,9 @@ for (const lang of ['zh-CN', 'en']) for (const os of ['mac', 'win']) {
   const odd = box.hint('nobody_knows_this');
   if (odd[0] !== (lang === 'en' ? 'Other' : '其他') || odd[1]) bad.push(`${lang}: an unknown hint shows as ${odd}`);
   const still = box.stay('nobody_knows_this')[0];
+  // what can happen to a single file is told without a MOV
+  const two = ['shared', 'split', 'swapped'];
+  for (const c of stays) if (!two.includes(c) && /MOV/.test(box.stay(c, true).join())) bad.push(`${lang} stay ${c}: speaks of a MOV where there is none`);
   for (const c of stays) if (box.stay(c)[0] === still) bad.push(`${lang} stay ${c}: has no entry of its own`);
   for (const [kind, list] of [['loss', losses], ['hint', hints], ['problem', problems], ['stay', stays], ['skip', ['iphone', 'samsung', 'coming']]]) for (const c of list) {
     const w = box[kind](c), text = w[0] + w[w.length - 1];

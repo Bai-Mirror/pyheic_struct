@@ -101,6 +101,8 @@ pub struct Snapshot {
     dest: Option<Place>,
     dests: Vec<String>,
     source: String,
+    /// The folder that cannot be looked into, if that is why it stopped.
+    shut: Option<String>,
     /// What was chosen, for this batch or for the one that is running.
     plan: Plan,
     /// Where new files really go: the library is not for what goes to Samsung, and not on Windows.
@@ -136,6 +138,7 @@ impl Snapshot {
             dest: None,
             dests: Vec::new(),
             source: String::new(),
+            shut: None,
             plan,
             place: Where::Folder,
             last: false,
@@ -167,6 +170,7 @@ impl Snapshot {
         let there = |p: &&PathBuf| self.place != Where::Library || p.is_dir();
         self.dests = j.dests().iter().filter(there).map(|p| shown(p)).collect();
         self.source = shown(&j.source());
+        self.shut = j.shut().map(|p| shown(&p));
     }
     /// What was found, before anything is done with it.
     pub fn found(&mut self, f: &Found) {
@@ -292,6 +296,13 @@ fn leave_with(
     *g = new;
     changed();
     true
+}
+
+fn all_done(n: u64) -> String {
+    match n {
+        1 => "1 张转好了。".into(),
+        n => format!("{n} 张都转好了。"),
+    }
 }
 
 /// What is known of an original of which nobody can say where it is, for the notification.
@@ -674,7 +685,7 @@ impl App {
     /// The names of new files follow the language.
     pub fn relang(&self) {
         let g = lock(&self.stage);
-        if matches!(&*g, Stage::Review(_)) {
+        if matches!(&*g, Stage::Review(_) | Stage::Scanning(_)) {
             let mut p = lock(&self.plan);
             *p = self.speak(p.clone());
             self.changed();
@@ -1066,9 +1077,16 @@ impl App {
         };
         let (title, body) = match (stop, t.failed) {
             (Stop::Finished, 0) => (
-                self.say("都转好了", "All done"),
                 self.say(
-                    &format!("{} 张都转好了。{originals}", t.done),
+                    if t.done == 1 {
+                        "转好了"
+                    } else {
+                        "都转好了"
+                    },
+                    "All done",
+                ),
+                self.say(
+                    &format!("{}{originals}", all_done(t.done)),
                     &format!("{} converted. {originals}", t.done),
                 ),
             ),
@@ -1492,6 +1510,7 @@ mod tests {
 
     #[test]
     fn the_notification_says_what_is_known() {
+        assert_eq!([1, 2].map(all_done), ["1 张转好了。", "2 张都转好了。"]);
         let say = |k: &str| doubt(&[(k.to_string(), 1)].into(), "回收站").0;
         assert!(say("vanished").contains("不在原处"));
         assert!(say("altered").contains("不是原来那个"));

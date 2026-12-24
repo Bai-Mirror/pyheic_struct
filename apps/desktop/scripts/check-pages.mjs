@@ -96,7 +96,7 @@ async function open() {
     main.querySelector(`[data-act="${act}"]`).click();
     for (let i = 0; i < 4; i++) await nap();
     const chips = [...main.querySelectorAll('.rn-chip')].map(c => [c.dataset.act.slice(5), +c.textContent.match(/([\d,]+)\s*$/)[1].replace(',', '')]);
-    out.lists[act] = { open: !!main.querySelector('#list'), rows: main.querySelectorAll('[data-row]').length, chips, retry: !!main.querySelector('#retry'), text: main.innerText, can: main.querySelector('#retry-button')?.disabled === false, note: main.querySelector('#retry-note:not([hidden])')?.innerText ?? '', why: main.querySelector('#why')?.textContent ?? '' };
+    out.lists[act] = { open: !!main.querySelector('#list'), rows: main.querySelectorAll('[data-row]').length, each: [...main.querySelectorAll('[data-row]')].map(r => r.innerText), chips, retry: !!main.querySelector('#retry'), text: main.innerText, can: main.querySelector('#retry-button')?.disabled === false, note: main.querySelector('#retry-note:not([hidden])')?.innerText ?? '', why: main.querySelector('#why')?.textContent ?? '' };
     const row = main.querySelector('[data-act^="reveal:"]');
     if (row) out.shows.reveal = await show(row);
     main.querySelector('[data-act="back"]')?.click();
@@ -132,6 +132,8 @@ async function look(sessionId, { name, state, lists, truth, then, again, goes, t
     return r.result.value;
   };
   const st = { ...state, zh, os: win ? 'win' : 'mac' };
+  // one folder among several; which one the engine names is tried in crates/batch/tests/flow.rs
+  if (st.shut) st.shut += '/only this one';
   const { identifier } = await s('Page.addScriptToEvaluateOnNewDocument', { source: `(${program})(${JSON.stringify({ state: st, lists: Object.fromEntries(Object.entries(lists).map(([k, rows]) => [k, { rows }])), os: st.os, zh, me })})` });
   await s('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/index.html` });
   for (let i = 0; !await run(`window.__ready === ${me}`).catch(() => false); i++) {
@@ -151,7 +153,7 @@ async function look(sessionId, { name, state, lists, truth, then, again, goes, t
   // of the photos without their movie, those that the page does not already mention as lost or interrupted
   const others = n.user + Math.max(0, n.apart - T.vanished - T.cut - ((zh ? /又有了/ : /there again/).test(text) ? T.stay_by.swapped ?? 0 : 0));
   const claims = zh ? [
-    [/(?<!这些的)原片(没动|还没动)/, elsewhere], [/原片都在原处|原片都还在/, elsewhere + n.user], [/原片都留着/, n.user], [/别的都在原处/, others], [/一张都没移/, elsewhere],
+    [/(?<!这些的|它的)原片(没动|还没动)/, elsewhere], [/原片都在原处|原片都还在/, elsewhere + n.user], [/原片都留着/, n.user], [/别的都在原处/, others], [/一张都没移/, elsewhere],
   ] : [
     [/(?<!Their |The )originals are untouched|(?<!Their )The originals are untouched/, elsewhere], [/All originals are where|originals are all there/, elsewhere + n.user], [/not converted (are all|is) kept/, n.user], [/the others are where they were/, others], [/ None\./, elsewhere],
   ];
@@ -190,7 +192,7 @@ async function look(sessionId, { name, state, lists, truth, then, again, goes, t
   if (away && T.cut && (!(zh ? /就说不准它怎么样了/ : /it stays uncertain/).test(text) || (zh ? /也会跟着移/ : /the other follows/).test(text))) wrong('promises something about the one that cannot be looked at');
   // nothing is stopped yet: when the user leaves, the disk may still be away
   if (!away && T.cut && (zh ? /也会跟着移/ : /the other follows/).test(text) && !(zh ? /就说不准它怎么样了/ : /it stays uncertain/).test(text)) wrong('promises that the other follows, whether it can be looked at or not');
-  if (state.stop === 'source_denied') { seen.source_denied = 1; if (!(zh ? /看不了/ : /cannot be looked at/).test(text) || (zh ? /拔掉|不见了/ : /unplugged|are gone/).test(text) || !p.acts.includes('here')) wrong('does not say that the originals cannot be looked at, or no way out'); }
+  if (state.stop === 'source_denied') { seen.source_denied = 1; if (!(zh ? /看不了/ : /cannot be looked at/).test(text) || (zh ? /拔掉|不见了/ : /unplugged|are gone/).test(text) || !p.acts.includes('here')) wrong('does not say that the originals cannot be looked at, or no way out'); if (!text.includes(st.shut ?? st.source)) wrong(`does not say where: ${st.shut}`); if (st.shut) seen['source_denied, which folder'] = 1; }
   // what is said before starting, and what then happened
   if (then) {
     seen.before = (seen.before ?? 0) + 1;
@@ -200,6 +202,10 @@ async function look(sessionId, { name, state, lists, truth, then, again, goes, t
     if (most + stay !== T.total) wrong(`at most ${most} and ${stay} for certain are not ${T.total}: ${d}`);
     if (most !== then.moved || stay !== then.stayed) wrong(`said ${most} and ${stay}, but ${then.moved} moved and ${then.stayed} stayed`);
     if (lose !== (then.by.lost ?? 0) || share !== (then.by.shared ?? 0)) wrong(`said ${lose} lose and ${share} share, but ${JSON.stringify(then.by)}`);
+    // what was left out from the start, such as files that were not copied completely
+    const out = T.before - (T.before_by.coming ?? 0), left = get(zh ? /(?:没拷完或有别的问题|有问题)的 (\d+) 个，这次不转/ : /(\d+) (?:incomplete or with another problem|with a problem), not converted/);
+    if (left !== out) wrong(`${out} have a problem, but it says ${left}: ${d}`);
+    if (out) seen['before, some with a problem'] = 1;
     if (none.test(d) !== !then.moved || none.test(text) !== !then.moved) wrong('all stay, or not? ' + d);
     // the trash is only called too small where it is
     const says = zh ? { enough: /回收站放得下/, tight: /可能不够放/, off: /设成了直接删除/, unknown: /每移一张以前都会查/ } : { enough: /has room for them now/, tight: /may not have room/, off: /set to delete at once/, unknown: /Before each one, the room/ };
@@ -246,6 +252,11 @@ async function look(sessionId, { name, state, lists, truth, then, again, goes, t
   }
   // only who has read that it could not be noted, and tries once more, has to be told that nothing changed
   if (p.here && (p.here.true || !!p.here.false !== (state.stop === 'unnoted') || p.here.false && !(zh ? /还是没能记下/ : /still could not be noted/).test(p.here.false))) wrong(`“Stop Here” answers ${JSON.stringify(p.here)}`);
+  // the names of new files are what they really are, whatever the program spoke when it made them
+  if (state.stage === 'finished' && state.plan.place === 'beside' && T.beside && !state.dests.length) {
+    for (const e of ['-照样', '-stillmoves']) if (text.includes(`“${e}”`) !== T.endings.includes(e)) wrong(`the new files have ${T.endings} in the name, but it says: ${text.slice(0, 200)}`);
+    if (!T.endings.includes(state.plan.suffix)) seen['names in the other language'] = 1;
+  }
   // everything is converted, but not everything is done
   if (/^(stopped|resume)$/.test(state.stage) && T.total === T.done + T.failed) {
     const all = text + ' ' + p.bar, move = zh ? /(\d+) 张原片(?:还)?没移/ : /(\d+) originals? not (?:completely )?moved/, photos = zh ? /(\d+) 张还没放进“照片”/ : /(\d+) photos? not in Photos yet/;
@@ -284,6 +295,11 @@ async function look(sessionId, { name, state, lists, truth, then, again, goes, t
     if (list === 'stays') {
       const want = kind ? T.stay_by[kind] : lists.stays.length;
       if (l.rows !== want) wrong(`${act}: ${l.rows} rows, not ${want}`);
+      // a place stands on its own, not in the middle of a sentence
+      const lines = l.text.split('\n').map(x => x.trim()), of = lists.stays.filter(r => !kind || r.why === kind);
+      for (const r of of) for (const f of [...r.detail.split('\n').filter(x => /[\\/]/.test(x)), ...r.went, ...r.made]) { seen.places = 1; if (!lines.includes(f)) wrong(`${act}: ${f} does not stand on its own`); }
+      // a single file has no MOV
+      of.forEach((r, i) => { const two = /(?<!\.)MOV/.test(l.each[i]); if (/^(refused|path_long|gone)$/.test(r.why)) { seen[`${r.why}, ${r.pair ? 'pair' : 'single'}`] = 1; if (two !== r.pair) wrong(`${act}: ${r.name} is ${r.pair ? 'a pair' : 'a single file'}, but it says: ${l.each[i]}`); } });
       for (const [k, v] of l.chips) { const c = lists.stays.filter(r => r.why === k).length; if (c !== v) wrong(`${act}: ${k} ${v}, really ${c}`); }
     }
     if (list === 'losses' && state.stage !== 'review' && state.plan.trash && !act.endsWith('earlier_spoiled')) {
@@ -338,7 +354,7 @@ async function measure(names, rows) {
 /** Every reason of every list, in both languages and at several widths. */
 async function layout(sessionId) {
   const text = fs.readFileSync(path.join(ui, 'js/text.js'), 'utf8');
-  const codes = f => { const s = text.slice(text.indexOf(`function ${f}(code)`)); return [...s.slice(0, s.indexOf('\n}')).matchAll(/^    ([a-z_]+): \[/gm)].map(m => m[1]); };
+  const codes = f => { const s = text.slice(text.indexOf(`function ${f}(code`)); return [...s.slice(0, s.indexOf('\n}')).matchAll(/^    ([a-z_]+): \[/gm)].map(m => m[1]); };
   const at = (i, o) => ({ i, name: `20261224_${100000 + i}.heic`, folder: 'DCIM/Camera/2026 New Zealand', detail: '', retry: true, ...o });
   const by = l => Object.fromEntries(l.map(c => [c, 1])), base = pages.find(p => p.state.stage === 'finished' && p.state.plan.trash).state;
   const [problems, stays, losses, hints] = ['problem', 'stay', 'loss', 'hint'].map(codes);
@@ -439,8 +455,14 @@ function numbers(text) {
   const fine = /\b(?:of|than|convert|other|to|took|not|see the|move the other|here:|most|certain:|not take|with|the|earlier,|there are|,) \d+ (?:photos?|pairs?)[.,)]/i;
   return all.map(re => text.match(re)?.[0]).filter(m => m && !fine.test(m));
 }
-/** Every page of the program in English, with each of its numbers 0, 1 and 2. */
-async function grammar(sessionId) {
+/** Chinese that speaks of one as if there were several: “1 张都转好了”, “1 张…它们”, “转好的 0 张都在”. */
+function ones(text) {
+  const all = [/(?<![\d,./])1 [张对个][^，。；：| ]{0,8}都/, /(?<![\d,./])1 [张对个][^。；|]{0,24}(?:它们|这些)/, /(?<![\d,./])1 张移的时候/, /转好的 0 张/];
+  // “1 张丢了一点东西”, and then of all of the kind
+  return all.map(re => text.match(re)?.[0]).filter(Boolean);
+}
+/** Every page of the program, with each of its numbers 0, 1 and 2. */
+async function grammar(sessionId, zh) {
   const s = (m, p) => send(m, p, sessionId), out = [], want = { review: 0, working: 0, stopped: 0, resume: 0, finished: 0 };
   const set = (o, n) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === 'number' ? n : v && typeof v === 'object' ? set(v, n) : v]));
   const first = (stage, trash) => pages.find(p => p.state.stage === stage && p.state.plan.trash === trash) ?? pages.find(p => p.state.stage === stage), todo = [];
@@ -451,14 +473,14 @@ async function grammar(sessionId) {
     if (!n) for (const k of Object.keys(T)) if (/_by$|makers/.test(k)) T[k] = {};
     const shapes = [T, { ...T, vanished: 0, cut: 0, stay_by: by(['lost', 'stopped']), failed_by: n ? { broken: n } : {} }, { ...T, failed: 0, failed_by: {}, vanished: 0, stay_by: {}, total: 2 * n, to_move: 0 }];
     if (stage === 'review') shapes.push({ ...T, movable: 0 }, { ...T, total: 0 });
-    if (stage === 'finished') shapes.push({ ...T, done: 0, failed: n || 1, left: 0 });
+    if (stage === 'finished') shapes.push({ ...T, done: 0, failed: n || 1, left: 0 }, { ...T, total: n, before: 0, before_by: {}, failed: 0, failed_by: {}, left: 0, not_in_photos: 0, vanished: 0, cut: 0, stay_by: {}, to_move: 0 });
     if (/stopped|resume/.test(stage)) shapes.push({ ...T, total: 2 * n }, { ...T, total: 2 * n, not_in_photos: 0 });
     for (const t of shapes) for (const stop of stage === 'stopped' ? ['paused', 'disk_full', 'source_gone', 'source_denied', 'journal', 'unnoted', 'dest_gone', 'dest_denied', 'photos_denied', 'vanished'] : [null]) for (const which of stage === 'review' ? ['both', 'iphone', 'samsung'] : ['both']) for (const ended of trash && /working|stopped|resume/.test(stage) ? [false, true] : [false]) {
-      todo.push({ ...b, stop, ended, live: set(b.live, n), zh: false, os: place === 'library' || todo.length % 2 ? 'mac' : 'win', first: [], tally: t, counts: set(b.counts, n), place, plan: { ...b.plan, trash, which, place, album: 'Still Moves' }, dests: ['/x/in (converted)'], import: { ...b.import, running: false, error: null, spoiled: n, refused: n } });
+      todo.push({ ...b, stop, ended, live: set(b.live, n), zh, os: place === 'library' || todo.length % 2 ? 'mac' : 'win', first: [], tally: t, counts: set(b.counts, n), place, plan: { ...b.plan, trash, which, place, album: 'Still Moves' }, dests: ['/x/in (converted)'], import: { ...b.import, running: false, error: null, spoiled: n, refused: n } });
       want[stage]++;
     }
   }
-  const me = ++turn, { identifier } = await s('Page.addScriptToEvaluateOnNewDocument', { source: `(${program})(${JSON.stringify({ state: todo[0], lists: {}, os: 'mac', zh: false, me })})` });
+  const me = ++turn, { identifier } = await s('Page.addScriptToEvaluateOnNewDocument', { source: `(${program})(${JSON.stringify({ state: todo[0], lists: {}, os: 'mac', zh, me })})` });
   await s('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/index.html` });
   const run = async expression => { const r = await s('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
   for (let i = 0; !await run(`window.__ready === ${me}`).catch(() => false); i++) { if (i > 1500) throw new Error('the numbers: never ready'); await new Promise(r => setTimeout(r, 20)); }
@@ -477,9 +499,9 @@ async function grammar(sessionId) {
   }
   await s('Page.removeScriptToEvaluateOnNewDocument', { identifier });
   const texts = [...new Set(out)];
-  if (process.env.STILLMOVES_WORDS) fs.writeFileSync(process.env.STILLMOVES_WORDS, texts.join('\n'));
+  if (process.env.STILLMOVES_WORDS) fs.writeFileSync(process.env.STILLMOVES_WORDS + (zh ? '.zh' : ''), texts.join('\n'));
   const odd = new Map();
-  for (const x of texts) for (const m of numbers(x)) odd.set(m, x.slice(Math.max(0, x.indexOf(m) - 60), x.indexOf(m) + 80));
+  for (const x of texts) for (const m of (zh ? ones : numbers)(x)) odd.set(m, x.slice(Math.max(0, x.indexOf(m) - 60), x.indexOf(m) + 80));
   for (const [m, x] of odd) bad.push(`the number does not go with the words: “${m}” in “${x}”`);
   return texts.length;
 }
@@ -495,7 +517,7 @@ const jobs = rest.flatMap(p => [[true, false], [true, true], [false, false]].map
 const todo = jobs.filter(([p, , win]) => !win || p.state.plan.place !== 'library');
 try {
   tags = await layout(await tab());
-  words = await grammar(await tab());
+  words = await grammar(await tab(), false) + await grammar(await tab(), true);
   await spaces(await tab());
   await comesBack(await tab());
   await Promise.all(Array.from({ length: 4 }, async () => { const t = await tab(); for (let j; (j = todo.shift());) { await look(t, ...j); count++; } }));
@@ -506,6 +528,6 @@ try {
 }
 
 // what has to have been tried, or the checks above mean nothing
-for (const need of ['source_denied', 'resume says back', 'stopped says back', 'finished says back', 'swapped', 'finished says vanished', 'resume says vanished', 'finished says altered', 'resume says altered', 'finished says unseen', 'stopped says altered', 'stopped says unseen', 'altered, and its movie went', 'unseen, and its movie went', 'before', 'stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal', 'finished, tried again: moves', 'finished, tried again: stays', 'finished, tried again: others', 'stopped, tried again: others', 'stopped after converting', 'resume after converting', 'stopped, stopped here', 'resume, stopped here', 'working convert, stopped here', 'working import, stopped here', 'stopped, moves', 'resume, moves', 'working convert, moves', 'working import, moves', 'working move, moves', 'stopped, moves nothing', 'resume, moves nothing', 'stopped, some wait', 'resume, some wait', 'losses, stopped here', 'unnoted', 'unnoted, stopped here before', 'unnoted, one is lost', 'Photos first, others left']) if (!seen[need]) bad.push(`never tried: ${need}`);
+for (const need of ['source_denied', 'source_denied, which folder', 'before, some with a problem', 'names in the other language', 'places', 'refused, single', 'path_long, single', 'gone, single', 'resume says back', 'stopped says back', 'finished says back', 'swapped', 'finished says vanished', 'resume says vanished', 'finished says altered', 'resume says altered', 'finished says unseen', 'stopped says altered', 'stopped says unseen', 'altered, and its movie went', 'unseen, and its movie went', 'before', 'stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal', 'finished, tried again: moves', 'finished, tried again: stays', 'finished, tried again: others', 'stopped, tried again: others', 'stopped after converting', 'resume after converting', 'stopped, stopped here', 'resume, stopped here', 'working convert, stopped here', 'working import, stopped here', 'stopped, moves', 'resume, moves', 'working convert, moves', 'working import, moves', 'working move, moves', 'stopped, moves nothing', 'resume, moves nothing', 'stopped, some wait', 'resume, some wait', 'losses, stopped here', 'unnoted', 'unnoted, stopped here before', 'unnoted, one is lost', 'Photos first, others left']) if (!seen[need]) bad.push(`never tried: ${need}`);
 console.log(`${pages.length} endings, ${count} pages, ${tags} labels measured, ${words} texts with numbers, lists opened: ${Object.entries(seen).map(x => x.join(' ')).join(', ')}`);
 if (bad.length) { console.error(bad.join('\n')); process.exit(1); }

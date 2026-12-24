@@ -6,7 +6,7 @@
 use crate::books::Imported;
 use crate::disk::{Code, Stamp, fault};
 use crate::names::{self, key, numbered};
-use crate::plan::{Plan, SUFFIXES, Where, Which, suffixed};
+use crate::plan::{self, Plan, SUFFIXES, Where, Which, suffixed};
 use crate::run::SPOILED;
 use crate::scan::{
     Buffers, Counts, Dir, Folders, Found, Look, NO_MOVIE, NO_PHOTO, Progress, Start, forecast, go,
@@ -355,6 +355,8 @@ pub struct Job {
     journal: Mutex<Journal>,
     path: PathBuf,
     pub(crate) imported: Mutex<Imported>,
+    /// The folder that could not be looked into when the batch stopped for that.
+    pub(crate) shut: Mutex<Option<PathBuf>>,
 }
 
 /// A new Live Photo for the Photos app.
@@ -460,6 +462,9 @@ pub struct Tally {
     pub stay_by: BTreeMap<String, u64>,
     /// In `stay_by`, but not in `stayed`: not where they were, and not known to be in the trash either.
     pub vanished: u64,
+    /// What was added to the names of those that are beside their originals. Results of an earlier batch are used
+    /// under the name that they got then, which may be in the other language.
+    pub endings: BTreeSet<String>,
     /// New files that are beside their originals. The rest of that batch may have gone into a folder.
     pub beside: u64,
     /// Their turn has not come yet.
@@ -528,6 +533,8 @@ pub struct StayRow {
     pub detail: String,
     /// If nobody can say where all of the original is: which of its files went to the trash and are not back.
     pub went: Vec<String>,
+    /// It is a photo and its movie, not a single file.
+    pub pair: bool,
     /// Where its new files are, if the original is nowhere to be seen.
     pub made: Vec<String>,
 }
@@ -631,6 +638,7 @@ impl Job {
             }),
             path,
             imported: Mutex::new(Imported::load(state.join(BOOK))),
+            shut: Mutex::default(),
         }
         .remember())
     }
@@ -687,6 +695,7 @@ impl Job {
                 }),
                 path,
                 imported: Mutex::new(Imported::load(state.join(BOOK))),
+                shut: Mutex::default(),
             }
             .remember(),
         ))
@@ -838,6 +847,10 @@ impl Job {
     pub fn roots(&self) -> Vec<PathBuf> {
         lock(&self.inner).roots.clone()
     }
+    /// Which folder nobody may look into, if [`crate::Stop::SourceDenied`] was the last word.
+    pub fn shut(&self) -> Option<PathBuf> {
+        lock(&self.shut).clone()
+    }
     pub fn counts(&self) -> Counts {
         lock(&self.inner).counts.clone()
     }
@@ -862,7 +875,11 @@ impl Job {
         }
         for e in g.done() {
             let to = g.dests.get(e.dest as usize);
-            t.beside += u64::from(to.is_some_and(|p| p.as_os_str().is_empty()));
+            if to.is_some_and(|p| p.as_os_str().is_empty()) {
+                t.beside += 1;
+                t.endings
+                    .extend(plan::ending(&e.file.name, &e.stem, &g.plan.suffix));
+            }
             t.not_in_photos += u64::from(g.not_in_photos(e, &books));
             t.photos_before += u64::from(g.photos_before(e, &books));
             match g.stays(e, &books) {
@@ -1007,6 +1024,7 @@ impl Job {
                 why: why.into(),
                 detail,
                 went: vec![],
+                pair: e.movie.is_some(),
                 made,
             };
             Some((row, went))

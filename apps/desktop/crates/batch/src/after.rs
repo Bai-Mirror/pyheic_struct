@@ -163,6 +163,17 @@ pub(crate) fn is_here(f: &File) -> bool {
     matches!(now(&f.0, f.1), Now::Here)
 }
 
+/// The folder that hides this file: the last one on the way to it that can still be seen itself.
+fn shut(f: &File) -> Option<PathBuf> {
+    if !matches!(now(&f.0, f.1), Now::Hidden) {
+        return None;
+    }
+    let mut on_the_way = f.0.ancestors().skip(1);
+    on_the_way
+        .find(|p| p.symlink_metadata().is_ok())
+        .map(PathBuf::from)
+}
+
 /// Is the file really where the system says that it put it? macOS may not let this program look into the trash;
 /// then the place that it named has to do.
 fn landed(to: &Path, size: u64) -> bool {
@@ -565,6 +576,7 @@ impl Job {
         };
         let all = list.len() as u64;
         let mut away = None;
+        *lock(&self.shut) = None;
         trash.begin();
         for (n, i) in list.into_iter().enumerate() {
             if control.stopped() {
@@ -580,8 +592,20 @@ impl Job {
             }
             told(n as u64, all, files.first().map_or(Path::new(""), |f| &f.0));
             let shared = files.iter().any(|f| uses.get(&f.0).is_some_and(|n| *n > 1));
-            let line = match self.move_one(i, &e, &files, &made, shared, &roots, trash) {
+            let moved = self.move_one(i, &e, &files, &made, shared, &roots, trash);
+            if moved.as_ref().is_err_and(|s| *s == Stop::SourceDenied) {
+                let shut = files.iter().find_map(shut);
+                let mut first = lock(&self.shut);
+                *first = first.take().or(shut);
+            }
+            let line = match moved {
                 Ok(l) => l,
+                // all of it is noted to have gone; that it cannot be looked at now does not make that uncertain
+                Err(Stop::SourceGone | Stop::SourceDenied)
+                    if only_torn && e.went.len() >= files.len() =>
+                {
+                    Line::Moved { i }
+                }
                 // nobody will come back to it when the disk is there again, so it must not count as kept
                 Err(Stop::SourceGone | Stop::SourceDenied) if only_torn => {
                     let names = files.iter().skip(e.went.len()).map(|f| shown(&f.0));

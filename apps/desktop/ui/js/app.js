@@ -112,12 +112,17 @@
   }
   /* “留下的原片”那张清单里一共几行，说不准的也在里面 */
   function stayRows() { return S.plan.trash ? S.tally.stayed + S.tally.failed + S.tally.vanished : 0; }
+  /* 转好的都还在。一张也没有的时候不说，只有一张的时候不说“都” */
+  function safe() { var n = S.tally.done; return n ? t(n === 1 ? '转好的那 1 张还在。' : '转好的 ' + photos(n) + '都在。', photos(n) + plural(n, ' is', ' are') + ' safe. ') : ''; }
+  function allDone() { var n = S.tally.done; return t(n === 1 ? '1 张转好了' : photos(n) + '都转好了', photos(n) + ' converted'); }
+  /* 查的时候就有问题的，按问题数 */
+  function beforeText() { return join(troubles().map(function (k) { return problem(k)[0] + t(' ', ' (') + num(S.tally.before_by[k]) + t(' 个', ')'); })); }
   /* 说原片的话只从这里出，跟着选择和账走 */
   function originals() {
     var T = S.tally, n = T.moved, cut = T.cut, back = T.stay_by.swapped, home = T.stay_by.back, odd = absent() + (T.stay_by.split || 0);
     if (!S.plan.trash) { return odd ? t('照样没动过原片。', 'Still Moves has not touched the originals.') : t('原片没动。', 'The originals are untouched.'); }
     if (!n && !T.vanished && !cut && !back && !home && !odd) { return S.ended ? t('原片还没动，都会留着。', 'The originals are untouched, and all of them stay.') : t('原片还没动。全部转完、核对过，能移的才移。', 'The originals are untouched so far. Those that can be moved go only after everything is converted and checked.'); }
-    var parts = zh ? [n && '已经' + W.toTrash + ' ' + photos(n), doubts().map(function (k) { return doubt(k); }).join('，'), back && photos(back) + '移走了 MOV、原处又有了一个，就没再移', home && photos(home) + '放回原处了', cut && photos(cut) + '移的时候被打断，接着来会先核对'].filter(Boolean)
+    var parts = zh ? [n && '已经' + W.toTrash + ' ' + photos(n), doubts().map(function (k) { return doubt(k); }).join('，'), back && '有 ' + photos(back) + '移走了 MOV、原处又有了一个，就没再移', home && '有 ' + photos(home) + '放回原处了', cut && '有 ' + photos(cut) + '移到一半被打断了，接着来会先核对'].filter(Boolean)
       : [n && num(n) + ' in the ' + W.trash + ' already', doubts().map(function (k) { return doubt(k); }).join(', '), back && num(back) + ' left where ' + plural(back, 'it is because its', 'they are because their') + ' MOV was there again after it had moved', home && num(home) + ' back in place', cut && num(cut) + ' interrupted while moving, to be checked first when you go on'].filter(Boolean);
     return t('原片' + (parts.length ? parts.join('，') + '，' : '') + (odd ? '别的照样没有移，也不都在原处。' : '别的都在原处。'), 'Originals: ' + (parts.length ? parts.join(', ') + ', ' : '') + (odd ? 'the others were not moved by Still Moves, but not all are where they were.' : 'the others are where they were.'));
   }
@@ -204,8 +209,8 @@
     var T = S.tally; if (!T.keep) { return null; }
     var what = lossText(T.keep_by);
     return done
-      ? { icon: 'warn', tone: 'warning', title: t(photos(T.keep) + '丢了一点东西', photos(T.keep) + ' lost something'), meta: what + (S.plan.trash ? t('。原片里都还在，所以这些原片都留下了。', plural(T.keep, '. It is all still in the original, so that was not moved.', '. It is all still in the originals, so these were not moved.')) : t('。原片里都还在，建议留着原片。', plural(T.keep, '. It is all still in the original, so keep that.', '. It is all still in the originals, so keep them.'))), act: 'losses' }
-      : { icon: 'warn', tone: 'warning', title: t('其中 ' + photos(T.keep) + '会丢一点东西', photos(T.keep) + ' will lose something'), meta: what + t('，新文件里放不下。画面不受影响，' + (S.plan.trash ? '这些的原片一定留下。' : '建议留着原片。'), plural(T.keep, ': the new file has', ': the new files have') + ' no place for it. The picture is not affected. ' + (S.plan.trash ? plural(T.keep, 'Its original always stays.', 'Their originals always stay.') : plural(T.keep, 'Keep the original.', 'Keep the originals.'))), count: num(T.keep), unit: t('张', ''), act: 'losses' };
+      ? { icon: 'warn', tone: 'warning', title: t(photos(T.keep) + '丢了一点东西', photos(T.keep) + ' lost something'), meta: what + (S.plan.trash ? t('。原片里都还在，所以' + (T.keep === 1 ? '原片留下了。' : '这些原片都留下了。'), plural(T.keep, '. It is all still in the original, so that was not moved.', '. It is all still in the originals, so these were not moved.')) : t('。原片里都还在，建议留着原片。', plural(T.keep, '. It is all still in the original, so keep that.', '. It is all still in the originals, so keep them.'))), act: 'losses' }
+      : { icon: 'warn', tone: 'warning', title: t('其中 ' + photos(T.keep) + '会丢一点东西', photos(T.keep) + ' will lose something'), meta: what + t('，新文件里放不下。画面不受影响，' + (S.plan.trash ? (T.keep === 1 ? '它的原片一定留下。' : '这些的原片一定留下。') : '建议留着原片。'), plural(T.keep, ': the new file has', ': the new files have') + ' no place for it. The picture is not affected. ' + (S.plan.trash ? plural(T.keep, 'Its original always stays.', 'Their originals always stay.') : plural(T.keep, 'Keep the original.', 'Keep the originals.'))), count: num(T.keep), unit: t('张', ''), act: 'losses' };
   }
   /* 提示不是丢失，和上面分开说。安卓相册可能认不出的单独一行，其余的合在一起 */
   var ODD = 'android_mark_unusual';
@@ -254,7 +259,7 @@
     var left = T.total - T.done - T.failed, K = S.tally, p = S.plan;
     return list([
       { icon: 'ok', tone: 'success', title: t('转好', 'Converted'), meta: p.place === 'library' ? t('全部转完以后，再把给 iPhone 的放进“照片”。', 'Those for iPhone go into Photos after everything is converted.') : p.place === 'beside' ? t('已经在原片旁边，可以先用。', 'Next to the originals already, ready to use.') : t('已经在新文件夹里，可以先用。', 'In the new folder already, ready to use.'), count: num(T.done), live: 'done', unit: t('张', '') },
-      T.failed && { icon: 'bad', tone: 'danger', title: t('没转成', 'Not converted'), meta: t('这些的原片没动。转完可以只重试这些。', plural(T.failed, 'Its original is untouched. You can try just this one again afterwards.', 'Their originals are untouched. You can try just these again afterwards.')), count: num(T.failed), live: 'failed', unit: t('张', ''), act: 'problems' },
+      T.failed && { icon: 'bad', tone: 'danger', title: t('没转成', 'Not converted'), meta: t(T.failed === 1 ? '它的原片没动。转完可以只重试它。' : '这些的原片没动。转完可以只重试这些。', plural(T.failed, 'Its original is untouched. You can try just this one again afterwards.', 'Their originals are untouched. You can try just these again afterwards.')), count: num(T.failed), live: 'failed', unit: t('张', ''), act: 'problems' },
       left && { icon: 'clock', title: t('还没轮到', 'Still to do'), count: num(left), live: 'left', unit: t('张', '') },
       p.place === 'library' && K.done_iphone && { icon: 'library', tone: 'accent', title: t('已经在“照片”里', 'In Photos already'), count: num(K.imported), live: 'inphotos', unit: t('张', '') },
       p.trash && { icon: 'trash', tone: K.moved ? 'success' : '', title: t('原片已' + W.toTrash, 'Originals in the ' + W.trash), meta: S.ended ? t('你点过“到此为止”，没移的都留着。', 'You chose “Stop Here”, so those that have not moved stay.') : K.vanished || K.moved && !(K.pending + K.to_move + K.not_in_photos) ? '' : K.moved ? t('别的要全部转完、核对过，能移的才移。', 'Of the others, those that can be moved go only after everything is converted and checked.') : t('全部转完、核对过，能移的才移。', 'Those that can be moved go only after everything is converted and checked.'), count: num(K.moved), live: 'moved', unit: t('张', '') },
@@ -283,7 +288,7 @@
     if (T.total - T.done - T.failed) { return progress(T, tallyPct(), tone, text); }
     var rest = restText(x.n, x.move), n = num(x.n);
     return (x.n ? '<div class="zy-big"><span class="rn-figure">' + live('sum', n) + '</span><span class="rn-body">' + rest.slice(n.length).trim() + '</span></div>' : '') +
-      '<div class="zy-progress"><p class="rn-caption">' + live('note', (x.n ? t('都已经转完，停在' + (x.move ? '移原片' : '放进“照片”') + '这一步。', 'Everything is converted. It stopped while ' + (x.move ? 'moving originals' : 'adding to Photos') + '. ') : t('都已经转完，只差收尾。', 'Everything is converted; only the clearing up is left. ')) + (x.n && other ? t('另外还有 ', 'Also ') + restText(other, !x.move) + t('。', '. ') : '') + text) + '</p></div>';
+      '<div class="zy-progress"><p class="rn-caption">' + live('note', (x.n ? t((T.total === 1 ? '' : '都') + '已经转完，停在' + (x.move ? '移原片' : '放进“照片”') + '这一步。', 'Everything is converted. It stopped while ' + (x.move ? 'moving originals' : 'adding to Photos') + '. ') : t((T.total === 1 ? '' : '都') + '已经转完，只差收尾。', 'Everything is converted; only the clearing up is left. ')) + (x.n && other ? t('另外还有 ', 'Also ') + restText(other, !x.move) + t('。', '. ') : '') + text) + '</p></div>';
   }
 
   /* ---------- 每一步 ---------- */
@@ -362,7 +367,7 @@
     var T = S.tally, why = S.stop, at = tallyPct() + '%', left = toGo(), O = originals();
     var text = (left ? t(at + '，还剩 ' + photos(left) + '。', at + ', ' + photos(left) + ' left.') : '') + leftOut(), on = left ? '接着转' : '接着来', here = btn('', t('到此为止', 'Stop Here'), act('here')), go = left ? t('接着转', 'Go On') : t('接着来', 'Go On');
     var side = (T.vanished && why !== 'vanished' ? lostBanner() : '') + tornBanner() + h2(t('到现在', 'So far')) + soFar(T) + (S.plan.trash && T.to_move ? '<p class="rn-caption">' + t('点“到此为止”，还没移的原片就都留着。', 'If you stop here, originals that have not moved yet all stay.') + cutNote() + '</p>' : ''), dst = S.dests[S.dests.length - 1] || S.source;
-    var stop = left || T.left ? t('转到 ' + at + ' 停下了。', 'Stopped at ' + at + '.') : t('都转完了，后面的还没做完。', 'Everything is converted; what comes after is not finished.');
+    var stop = left || T.left ? t('转到 ' + at + ' 停下了。', 'Stopped at ' + at + '.') : t((T.total === 1 ? '' : '都') + '转完了，后面的还没做完。', 'Everything is converted; what comes after is not finished.');
     if (why === 'photos_denied') {
       return stage(kicker(stop) + h1(t('没能放进“照片”', 'Could not add to Photos')) + banner('danger', S.plan.album ? t('系统没给访问整个图库的权限', 'No access to the whole library') : t('系统没让照样往“照片”里放', 'Photos did not let Still Moves in'), t('在“系统设置 → 隐私与安全性 → 照片”里打开照样，再试。也可以就留在新建的文件夹里，以后自己拖进“照片”。', 'Allow Still Moves in System Settings → Privacy & Security → Photos, then try again. Or leave the files in the new folder and drag them into Photos yourself later. ') + O, 'alert') + well(t('新文件现在在', 'The new files are in'), dst) +
         actions(btn('primary', t('再试一次', 'Try Again'), act('start')), btn('outline', t('留在文件夹里', 'Leave Them in the Folder'), act('keep')), here), side);
@@ -371,9 +376,9 @@
       var x = {
         dest_denied: [t('新文件夹写不进去', 'The new folder cannot be written to'), t('新文件夹写不进去：没权限', 'No permission to write there'), O + t('没有留下半截的新文件。换个地方放，再接着转。', ' No half-written files are left. Choose another place and go on.'), t('换个地方再试', 'Choose Another Place…'), t('再试一次', 'Try Again')],
         dest_gone: [t('放新文件的地方不见了', 'The new folder is gone'), t('可能是盘拔掉了，或者文件夹被移走了', 'The disk may be unplugged, or the folder was moved'), O + t('把盘接回来接着转，或者换个地方放剩下的。', ' Connect the disk again, or put the rest somewhere else.'), t('换个地方接着转', 'Put the Rest Elsewhere…'), t('接好了，接着转', 'It Is Back, Go On')],
-        disk_full: [t('磁盘满了，先停一下', 'The disk is full'), t('新文件夹所在的盘没地方了', 'No space left where the new files go'), t('转好的 ' + photos(T.done) + '都在，没有留下半截的新文件。' + O + '腾出大约 ' + bytes(T.bytes_left) + '，或者换个地方放，再接着转。', photos(T.done) + plural(T.done, ' is', ' are') + ' safe and no half-written files are left. ' + O + ' Free about ' + bytes(T.bytes_left) + ', or put the rest elsewhere.'), t('换个地方接着转', 'Put the Rest Elsewhere…'), t('腾好了，接着转', 'Made Space, Go On')]
+        disk_full: [t('磁盘满了，先停一下', 'The disk is full'), t('新文件夹所在的盘没地方了', 'No space left where the new files go'), safe() + t('没有留下半截的新文件。' + O + '腾出大约 ' + bytes(T.bytes_left) + '，或者换个地方放，再接着转。', 'No half-written files are left. ' + O + ' Free about ' + bytes(T.bytes_left) + ', or put the rest elsewhere.'), t('换个地方接着转', 'Put the Rest Elsewhere…'), t('腾好了，接着转', 'Made Space, Go On')]
       }[why];
-      return stage(kicker(T.done ? stop : t(photos(T.total) + '，一张都还没转。', plural(T.total, 'The one photo is not converted yet.', 'None of the ' + photos(T.total) + ' yet.'))) + h1(x[0]) + (T.done ? reached('danger', text) : '') + banner('danger', x[1], x[2], 'alert') + well(t('放新文件的地方', 'Place for the new files'), dst) + actions(btn('primary', x[3], act('dest')), btn('outline', x[4], act('start')), here), side);
+      return stage(kicker(T.done ? stop : t(photos(T.total) + (T.total === 1 ? '，还没转。' : '，一张都还没转。'), plural(T.total, 'The one photo is not converted yet.', 'None of the ' + photos(T.total) + ' yet.'))) + h1(x[0]) + (T.done ? reached('danger', text) : '') + banner('danger', x[1], x[2], 'alert') + well(t('放新文件的地方', 'Place for the new files'), dst) + actions(btn('primary', x[3], act('dest')), btn('outline', x[4], act('start')), here), side);
     }
     if (why === 'vanished') {
       return stage(kicker(stop) + h1(S.tally.stay_by.vanished ? t('有原片下落不明，已经停下', 'Stopped: an original is not accounted for') : S.tally.stay_by.altered ? t('有原片变了样，已经停下', 'Stopped: an original is not the same any more') : t('有原片看不到还在不在，已经停下', 'Stopped: an original could not be looked at')) + lostBanner() + actions(btn('primary', t('看是哪几张', 'See Which'), act('stays:' + doubts()[0])), btn('outline', t('打开' + W.trash, 'Open the ' + W.trash), act('trash')), here), side);
@@ -387,10 +392,10 @@
         actions(btn('primary', t('腾好了，到此为止', 'Made Space, Stop Here'), act('here')), btn('outline', go, act('start')), T.cut ? '' : btn('', t('换一批', 'Choose Others'), act('reset'))), side);
     }
     if (why === 'source_gone' || why === 'source_denied' || why === 'journal') {
-      var y = why === 'journal' ? [t('记不了账，先停一下', 'Cannot keep notes'), t('这台电脑自己的盘可能满了', 'This computer’s own disk may be full'), t('照样要记下' + (left ? '转' : '做') + '到了哪一张。腾出一点地方，再' + on + '。转好的都在。' + O, 'Still Moves has to note how far it got. Free some space, then go on. ' + O), t('腾好了，' + on, 'Made Space, Go On')]
-        : why === 'source_denied' ? [t('原片现在看不了', 'The originals cannot be looked at'), t('可能没有权限打开那个文件夹，也可能是和那边的连接断了', 'Access to the folder may be denied, or the connection to it lost'), t('转好的 ' + photos(T.done) + '都在。看不了的原片没有再动。等那个文件夹能打开了，再' + on + '。', photos(T.done) + plural(T.done, ' is', ' are') + ' safe. Originals that cannot be looked at are left alone. Once that folder can be opened again, go on.'), t('能打开了，' + on, 'It Opens Again, Go On')]
-        : [t('原片所在的地方不见了', 'The originals are gone'), t('可能是盘拔掉了，或者文件夹被移走了', 'The disk may be unplugged, or the folder was moved'), t('转好的 ' + photos(T.done) + '都在。把盘接回来，再' + on + '。', photos(T.done) + plural(T.done, ' is', ' are') + ' safe. Connect the disk again, then go on.'), t('接好了，' + on, 'It Is Back, Go On')];
-      return stage(kicker(stop) + h1(y[0]) + reached('danger', text) + banner('danger', y[1], y[2], 'alert') + (why === 'journal' ? '' : well(t('原片在', 'Originals'), S.source)) + actions(btn('primary', y[3], act('start'), 'play'), here), side);
+      var y = why === 'journal' ? [t('记不了账，先停一下', 'Cannot keep notes'), t('这台电脑自己的盘可能满了', 'This computer’s own disk may be full'), t('照样要记下' + (left ? '转' : '做') + '到了哪一张。腾出一点地方，再' + on + '。' + safe() + O, 'Still Moves has to note how far it got. Free some space, then go on. ' + O), t('腾好了，' + on, 'Made Space, Go On')]
+        : why === 'source_denied' ? [t('原片现在看不了', 'The originals cannot be looked at'), t('可能没有权限打开那个文件夹，也可能是和那边的连接断了', 'Access to the folder may be denied, or the connection to it lost'), safe() + t('看不了的原片没有再动。等那个文件夹能打开了，再' + on + '。', 'Originals that cannot be looked at are left alone. Once that folder can be opened again, go on.'), t('能打开了，' + on, 'It Opens Again, Go On')]
+        : [t('原片所在的地方不见了', 'The originals are gone'), t('可能是盘拔掉了，或者文件夹被移走了', 'The disk may be unplugged, or the folder was moved'), safe() + t('把盘接回来，再' + on + '。', 'Connect the disk again, then go on.'), t('接好了，' + on, 'It Is Back, Go On')];
+      return stage(kicker(stop) + h1(y[0]) + reached('danger', text) + banner('danger', y[1], y[2], 'alert') + (why === 'journal' ? '' : why === 'source_denied' && S.shut ? well(t('看不了的是这个文件夹', 'This folder cannot be looked at'), S.shut) : well(t('原片在', 'Originals'), S.source)) + actions(btn('primary', y[3], act('start'), 'play'), here), side);
     }
     return stage(kicker(t('停在这里也没关系，转好的都能用。', 'It is fine to stop here. Everything converted so far can be used.')) + h1(t('已暂停', 'Paused')) + reached('', text) + actions(btn('primary', go, act('start'), 'play'), here, kbd(W.pause)), side);
   }
@@ -422,7 +427,7 @@
     if (m.error === 'denied') { out += banner('warning', t('系统没让照样往“照片”里放', 'Photos did not let Still Moves in'), t('在“系统设置 → 隐私与安全性 → 照片”里打开照样，再点一次。也可以', 'Allow it in System Settings → Privacy & Security → Photos and try again. Or: ') + drag, 'alert'); }
     else if (m.error === 'notes') { out += banner('danger', t('记不了账，先停下了', 'Cannot keep notes, so it stopped'), t('导过哪几张要先记下来，免得存两遍。这台电脑的盘可能满了，腾出一点地方再点一次。', 'What was imported has to be noted first, so that nothing is stored twice. This computer’s disk may be full. Free some space and try again.'), 'alert'); }
     else if (m.refused) { out += banner('danger', t('“照片”没收下 ' + photos(m.refused), 'Photos did not take ' + photos(m.refused)), t('收下的都记着，不会再导一遍。可以再点一次，只导没收下的。也可以', 'What it took is noted and not added again. Try again for the others. Or: ') + drag + ' <span class="rn-caption">' + esc(m.error || '') + '</span>', 'alert'); }
-    if (m.spoiled) { out += banner('danger', t('有 ' + photos(m.spoiled) + '的新文件坏了，没导入', photos(m.spoiled) + ' not imported: ' + plural(m.spoiled, 'the new file is damaged', 'the new files are damaged')), t('转好以后内容又变了，可能是盘有问题。它们的原片没有移走。把原来的文件夹再拖进来转一次，会另存一份好的。', 'The content changed after ' + plural(m.spoiled, 'it was', 'they were') + ' made; the disk may be failing. ' + plural(m.spoiled, 'The original was', 'The originals were') + ' not moved. Drop the original folder again and ' + plural(m.spoiled, 'a good one', 'good ones') + ' will be made.'), 'alert'); }
+    if (m.spoiled) { out += banner('danger', t('有 ' + photos(m.spoiled) + '的新文件坏了，没导入', photos(m.spoiled) + ' not imported: ' + plural(m.spoiled, 'the new file is damaged', 'the new files are damaged')), t('转好以后内容又变了，可能是盘有问题。' + (m.spoiled === 1 ? '它' : '它们') + '的原片没有移走。把原来的文件夹再拖进来转一次，会另存一份好的。', 'The content changed after ' + plural(m.spoiled, 'it was', 'they were') + ' made; the disk may be failing. ' + plural(m.spoiled, 'The original was', 'The originals were') + ' not moved. Drop the original folder again and ' + plural(m.spoiled, 'a good one', 'good ones') + ' will be made.'), 'alert'); }
     if (T.unsure) { out += banner('warning', t('有 ' + photos(T.unsure) + '说不准进没进“照片”', photos(T.unsure) + ' may or may not be in Photos'), t('导到一半程序断了。为了不存两遍，没有再导：', 'The program ended in the middle. To avoid storing it twice, it was not added again: ') + '<span class="rn-numeric">' + named(T.unsure_name || '') + '</span>' + t('。到“照片”里看一眼，没有就自己拖进去。', '. Have a look in Photos, and drag it in if it is missing.')); }
     return out;
   }
@@ -437,7 +442,9 @@
   }
   function whereDone() {
     var T = S.tally, p = S.plan, dir = S.dests.length ? '“' + named(last(S.dests[S.dests.length - 1])) + '”' : '';
-    var beside = t('新文件在每张原片旁边，名字后面有“' + esc(p.suffix) + '”。', 'Each new file is next to its original, with “' + esc(p.suffix) + '” in the name.');
+    /* 真的文件叫什么就说什么：以前转过、现在认出来的，结尾可能是另一种语言的 */
+    var ends = (T.endings || []).length ? T.endings : [p.suffix], quoted = ends.map(function (e) { return '“' + esc(e) + '”'; }).join(t('或', ' or '));
+    var beside = t('新文件在每张原片旁边，名字后面有' + quoted + '。', 'Each new file is next to its original, with ' + quoted + ' in the name.');
     if (p.place === 'library') {
       var album = p.album ? t('的“' + esc(p.album) + '”相簿', ', album “' + esc(p.album) + '”') : '', inside = T.done_iphone - T.not_in_photos;
       return (inside ? t('给 iPhone 的在“照片”图库' + album + '。', 'Those for iPhone are in Photos' + album + '. ') : '') + (T.done_samsung && dir ? t('给三星的在' + dir + '。', 'Those for Samsung are in ' + dir + '. ') : '') + (T.not_in_photos && dir ? t('没放进图库的在' + dir + '。', 'What Photos did not take is in ' + dir + '.') : '');
@@ -456,7 +463,7 @@
         return { icon: 'bad', tone: 'danger', title: stay(k)[0], meta: why + t('新文件都在。', ' The new files are all there.'), count: num(n), unit: t('张', ''), act: 'stays:' + k };
       }), [
       n && { icon: 'shield', tone: T.stay_by.split ? 'warning' : 'accent', title: t('留下', 'Kept'), meta: join(by) + t('。', '.'), count: num(n), unit: t('张', ''), act: 'stays' },
-      absent() && { icon: 'warn', tone: 'warning', title: t('早就不在原处', 'Gone before ' + plural(absent(), 'its', 'their') + ' turn'), meta: t('轮到它们的时候，照片或 MOV 已经不在那里了。不是照样移的。', 'The photo or its MOV was not there any more. Still Moves did not move it.'), count: num(absent()), unit: t('张', ''), act: 'stays' },
+      absent() && { icon: 'warn', tone: 'warning', title: t('早就不在原处', 'Gone before ' + plural(absent(), 'its', 'their') + ' turn'), meta: t('轮到' + (absent() === 1 ? '它' : '它们') + '的时候，照片或 MOV 已经不在那里了。不是照样移的。', 'The photo or its MOV was not there any more. Still Moves did not move it.'), count: num(absent()), unit: t('张', ''), act: 'stays' },
       { icon: 'skip', title: t('没碰', 'Not touched'), meta: t('跳过的、不用转的、有问题的，都在原处。', 'Everything skipped, not needing conversion or with a problem is where it was.') }
     ]);
   }
@@ -470,37 +477,38 @@
     var again = btn('', t('再转一批', 'Convert More'), act('reset')), show = function (p) { return has ? btn(p ? 'primary' : 'outline', W.reveal, act('new')) : ''; };
     var lede = '<p class="f2-lede">' + (trash ? t('原片' + W.toTrash + ' <strong>' + photos(T.moved) + '</strong>，留下 <strong>' + photos(kept()) + '</strong>' + doubts().map(function (k) { return '，' + doubt(k, true); }).join('') + (absent() ? '，早就不在原处 <strong>' + photos(absent()) + '</strong>' : '') + '。', '<strong>' + num(T.moved) + '</strong> ' + plural(T.moved, 'original', 'originals') + ' moved to the ' + W.trash + ', <strong>' + num(kept()) + '</strong> kept' + doubts().map(function (k) { return ', ' + doubt(k, true); }).join('') + (absent() ? ', <strong>' + num(absent()) + '</strong> gone before ' + plural(absent(), 'its', 'their') + ' turn' : '') + '. ') : absent() ? originals() + t('', ' ') : t('原片都在原处。', 'All originals are where they were. ')) + (skipped ? t('跳过 <strong>' + photos(skipped) + '</strong>，没动。', '<strong>' + num(skipped) + '</strong> skipped and untouched.') : '') + '</p>';
     var skipMeta = [T.skipped && (S.plan.which === 'iphone' ? t('已经是 iPhone 的 ' + pairs(T.skipped), num(T.skipped) + ' already for iPhone') : t('已经是三星的 ' + photos(T.skipped), num(T.skipped) + ' already for Samsung')), coming() && t('还不能转的 ' + photos(coming()), num(coming()) + ' not supported yet')];
-    var beforeText = join(troubles().map(function (k) { return problem(k)[0] + t(' ', ' (') + num(T.before_by[k]) + t(' 个', ')'); }));
     var bill = h2(t('原片', 'Originals')) + list(originalRows()) + h2(t('这一批的账', 'The bill')) + list([
       { icon: 'ok', tone: 'success', title: t('转好', 'Converted'), count: num(T.done), unit: t('张', '') },
       T.failed && { icon: 'bad', tone: 'danger', title: t('没转成', 'Not converted'), meta: kindsText(T.failed_by) + t('。', '.'), count: num(T.failed), unit: t('张', ''), act: 'problems' },
       skipped && { icon: 'skip', title: t('跳过', 'Skipped'), meta: join(skipMeta) + t('。', '.'), count: num(skipped), unit: t('张', ''), act: 'skips' },
       knownRow(), spoiledRow(), twinRow(),
       open && { icon: 'clock', title: t('还没转', 'Not tried yet'), meta: t('停下的时候还没轮到，照旧留着。', 'It was not their turn. They are still waiting.'), count: num(open), unit: t('张', '') },
-      bad && { icon: 'warn', tone: 'warning', title: t('查的时候就有问题，没去转', 'Left out from the start'), meta: beforeText + t('。', '.'), count: num(bad), unit: t('个', ''), act: 'problems' },
+      bad && { icon: 'warn', tone: 'warning', title: t('查的时候就有问题，没去转', 'Left out from the start'), meta: beforeText() + t('。', '.'), count: num(bad), unit: t('个', ''), act: 'problems' },
       plainRow()
     ]);
     if (!T.done) {
       var one = Object.keys(T.failed_by).length === 1;
-      return stage(kicker(one ? t(photos(T.failed) + '，都卡在同一个地方。', photos(T.failed) + plural(T.failed, ', for this reason.', ', all for the same reason.')) : t('用了 ' + used + '。', 'Took ' + used + '.')) + h1(T.failed ? t('一张都没转成', 'None were converted') : t('一张都还没转', 'None converted yet')) + (T.failed ? banner('danger', kindsText(T.failed_by), t('原片没动，也没有留下半截的新文件。', 'The originals are untouched and no half-written files are left. ') + (one ? problem(Object.keys(T.failed_by)[0])[2] : ''), 'alert') : '') + actions(movable() ? btn('primary', t('换个地方再试', 'Try Another Place…'), act('dest')) : '', T.failed ? btn(movable() ? 'outline' : 'primary', t('看问题清单', 'See the Problems'), act('problems')) : '', rest, btn('', t('换一批', 'Choose Others'), act('reset'))), bill);
+      return stage(kicker(one ? t(photos(T.failed) + (T.failed === 1 ? '，卡在这里。' : '，都卡在同一个地方。'), photos(T.failed) + plural(T.failed, ', for this reason.', ', all for the same reason.')) : t('用了 ' + used + '。', 'Took ' + used + '.')) + h1(T.failed ? t(T.failed === 1 && !open ? '这 1 张没转成' : '一张都没转成', T.failed === 1 && !open ? 'Not converted' : 'None were converted') : t('一张都还没转', 'None converted yet')) + (T.failed ? banner('danger', kindsText(T.failed_by), t('原片没动，也没有留下半截的新文件。', 'The originals are untouched and no half-written files are left. ') + (one ? problem(Object.keys(T.failed_by)[0])[2] : ''), 'alert') : '') + actions(movable() ? btn('primary', t('换个地方再试', 'Try Another Place…'), act('dest')) : '', T.failed ? btn(movable() ? 'outline' : 'primary', t('看问题清单', 'See the Problems'), act('problems')) : '', rest, btn('', t('换一批', 'Choose Others'), act('reset'))), bill);
     }
     var first = nextRows().filter(Boolean); first = first.length ? h2(t('接下来', 'What next')) + list(first) : '';
     /* 都转好了，但查的时候就挑出来的那些不能只写在下面的账里 */
-    var out = bad ? banner('warning', t('还有 ' + num(bad) + ' 个没去转', num(bad) + ' more ' + plural(bad, 'was', 'were') + ' left out'), t('查的时候就有问题：', 'Something was wrong with ' + plural(bad, 'it', 'them') + ' from the start: ') + beforeText + t('。这些都还在原处。', plural(bad, '. It is where it was.', '. They are all where they were.'))) : '';
+    var out = bad ? banner('warning', t('还有 ' + num(bad) + ' 个没去转', num(bad) + ' more ' + plural(bad, 'was', 'were') + ' left out'), t('查的时候就有问题：', 'Something was wrong with ' + plural(bad, 'it', 'them') + ' from the start: ') + beforeText() + t(bad === 1 ? '。它还在原处。' : '。这些都还在原处。', plural(bad, '. It is where it was.', '. They are all where they were.'))) : '';
     var torn = tornBanner();
     var lost = T.vanished ? lostBanner() : '';
     var no = S.plan.place === 'library' && T.not_in_photos;
     if (!T.failed && !open && !no && !split && !halted && !lost) {
-      return stage('<div class="rn-satin rn-has-hem"><div class="zy-satin-text"><h1 class="rn-display-compact" tabindex="-1">' + t(photos(T.done) + '都转好了', photos(T.done) + ' converted') + '</h1><p class="rn-body">' + t('用了 ' + used + '。', 'Took ' + used + '. ') + whereDone() + '</p>' + (dst.length ? '<div class="zy-paths">' + dst.map(path).join('') + '</div>' : '') + '</div><span class="rn-hem" aria-hidden="true"></span></div>' + lede + out + imp + actions(importButton(true), show(!importButton(true)), bad ? btn('outline', t('看问题清单', 'See the Problems'), act('problems')) : '', again), bill + first);
+      return stage('<div class="rn-satin rn-has-hem"><div class="zy-satin-text"><h1 class="rn-display-compact" tabindex="-1">' + allDone() + '</h1><p class="rn-body">' + t('用了 ' + used + '。', 'Took ' + used + '. ') + whereDone() + '</p>' + (dst.length ? '<div class="zy-paths">' + dst.map(path).join('') + '</div>' : '') + '</div><span class="rn-hem" aria-hidden="true"></span></div>' + lede + out + imp + actions(importButton(true), show(!importButton(true)), bad ? btn('outline', t('看问题清单', 'See the Problems'), act('problems')) : '', again), bill + first);
     }
-    var some = T.failed ? banner('warning', T.failed_by.missing ? t('没转成的 ' + photos(T.failed) + '，照样没动它们的原片', 'Still Moves has not touched the ' + plural(T.failed, 'original of the one', 'originals of the ' + num(T.failed)) + ' not converted') : t('没转成的 ' + photos(T.failed) + '，原片都留着', plural(T.failed, 'The original of the one not converted is kept', 'Originals of the ' + num(T.failed) + ' not converted are all kept')), kindsText(T.failed_by) + t('。处理好以后可以只重试这些。', '. Once solved, you can try just ' + plural(T.failed, 'this one', 'these') + ' again.')) : '';
-    var title = T.failed ? t('转好 ' + photos(T.done) + '，' + photos(T.failed) + '没转成', photos(T.done) + ' converted, ' + num(T.failed) + ' not') : no ? t('转好 ' + photos(T.done) + '，' + photos(no) + '没进“照片”', photos(T.done) + ' converted, ' + num(no) + ' not in Photos') : open || halted ? t('转好 ' + photos(T.done) + '，停在这里', photos(T.done) + ' converted, stopped here') : t(photos(T.done) + '都转好了', photos(T.done) + ' converted');
+    var some = T.failed ? banner('warning', T.failed_by.missing ? t('没转成的 ' + photos(T.failed) + '，照样没动' + (T.failed === 1 ? '它' : '它们') + '的原片', 'Still Moves has not touched the ' + plural(T.failed, 'original of the one', 'originals of the ' + num(T.failed)) + ' not converted') : t('没转成的 ' + photos(T.failed) + '，原片' + (T.failed === 1 ? '' : '都') + '留着', plural(T.failed, 'The original of the one not converted is kept', 'Originals of the ' + num(T.failed) + ' not converted are all kept')), kindsText(T.failed_by) + t('。处理好以后可以只重试' + (T.failed === 1 ? '它。' : '这些。'), '. Once solved, you can try just ' + plural(T.failed, 'this one', 'these') + ' again.')) : '';
+    var title = T.failed ? t('转好 ' + photos(T.done) + '，' + photos(T.failed) + '没转成', photos(T.done) + ' converted, ' + num(T.failed) + ' not') : no ? t('转好 ' + photos(T.done) + '，' + photos(no) + '没进“照片”', photos(T.done) + ' converted, ' + num(no) + ' not in Photos') : open || halted ? t('转好 ' + photos(T.done) + '，停在这里', photos(T.done) + ' converted, stopped here') : allDone();
     return stage(kicker(t('用了 ' + used + '。', 'Took ' + used + '. ') + whereDone()) + h1(title) + lede + lost + torn + some + imp +
       actions(T.failed ? btn('primary', t('看没转成的 ' + photos(T.failed), plural(T.failed, 'See Which One', 'See the ' + photos(T.failed))), act('problems')) : '', rest, importButton(!T.failed && !!no), show(false), again), bill + first);
   }
 
   /* ---------- 几张清单：问题、丢了什么、跳过的、留下的原片 ---------- */
   function mini(a, label, icon) { return '<button type="button" class="zy-mini" data-act="' + a + '" aria-label="' + label + '" title="' + label + '">' + ic(icon) + '</button>'; }
+  /* 清单里的路径各占一行，不和前后的话连在一起 */
+  function lines(a) { return a.map(function (p) { return '<span class="rn-caption zy-path zy-line">' + named(p) + '</span>'; }).join(''); }
   function item(r) {
     var kind, todo, x, at = [r.name, r.movie || '', r.folder].map(named);
     if (view === 'problems') {
@@ -510,7 +518,7 @@
     } else if (view === 'skips') {
       x = skip(r.why); kind = (r.why === 'coming' ? tag('', maker(r.maker)) : '') + tag('', x[0]); todo = x[1];
     } else if (view === 'stays') {
-      x = stay(r.why); kind = tag(x[1], x[0]); todo = x[2] + (r.detail ? ' <span class="rn-caption zy-path">' + named(r.detail) + '</span>' : '') + (r.went && r.went.length ? ' ' + t('已经移到' + W.trash + '的是下面这个，趁还没清空可以放回原处：', 'This one has moved to the ' + W.trash + ' and can be put back until that is emptied:') + ' <span class="rn-caption zy-path">' + named(r.went.join('\n')) + '</span>' : '') + (r.made && r.made.length ? ' ' + t('它的新文件：', 'Its new files:') + ' <span class="rn-caption zy-path">' + named(r.made.join('\n')) + '</span>' : '');
+      x = stay(r.why, r.pair === false); kind = tag(x[1], x[0]); todo = x[2] + (r.detail ? lines(r.detail.split('\n')) : '') + (r.went && r.went.length ? ' ' + t('已经移到' + W.trash + '的是下面这个，趁还没清空可以放回原处：', 'This one has moved to the ' + W.trash + ' and can be put back until that is emptied:') + lines(r.went) : '') + (r.made && r.made.length ? ' ' + t('它的新文件：', 'Its new files:') + lines(r.made) : '');
     } else if (view === 'hints') {
       kind = r.notes.map(function (n) { return tag('', hint(n.code)[0]); }).join('');
       todo = r.notes.map(function (n) { return hint(n.code)[1] || '<span class="rn-caption">' + esc(n.detail || n.code) + '</span>'; }).join(' ');
@@ -518,7 +526,8 @@
       var big = r.notes.filter(function (n) { return n.important || !r.keep || n.code === 'earlier_spoiled'; }), seen = {};
       var kinds = big.map(function (n) { return n.code; }).filter(function (c) { return seen[c] ? false : (seen[c] = true); });
       kind = kinds.map(function (c) { return tag(r.keep || c === 'earlier_spoiled' ? 'warning' : '', loss(c)[0]); }).join('');
-      todo = kinds.map(function (c) { return loss(c)[1]; }).join(' ') + ' <span class="rn-caption">' + esc(big.map(function (n) { return n.detail; }).join(zh ? '、' : ', ')) + '</span>';
+      var old = function (n) { return n.code === 'earlier_spoiled'; }, rest = big.filter(function (n) { return !old(n) && n.detail; });
+      todo = kinds.map(function (c) { return loss(c)[1] + (c === 'earlier_spoiled' ? lines(big.filter(old).map(function (n) { return n.detail; })) : ''); }).join(' ') + (rest.length ? ' <span class="rn-caption zy-line">' + esc(rest.map(function (n) { return n.detail; }).join(zh ? '、' : ', ')) + '</span>' : '');
     }
     if (/zy-gap/.test(at.join())) { todo += '<span class="rn-caption zy-line zy-gaps">' + t('名字里画了线的地方是空格，平时看不出来。', 'The underlined parts of the name are spaces, which are easy to miss.') + '</span>'; }
     return '<li data-row="' + r.i + '"><span class="rn-numeric zy-issue__name">' + at[0] + (r.movie ? ' + ' + at[1] : '') + '</span><span class="zy-issue__dir">' + at[2] + '</span><span class="zy-issue__kind">' + kind + '</span><span class="zy-issue__todo">' + todo + '</span><span class="zy-issue__acts">' + mini('copy:' + r.i, W.copy + t('路径', ' Path'), 'copy') + mini('reveal:' + r.i, W.reveal, 'reveal') + '</span></li>';
@@ -634,13 +643,14 @@
   /* 开始前对一次数：只有选了移走原片才有 */
   function confirmDialog() {
     var T = S.tally, sure = certain() ? { icon: 'shield', tone: 'accent', title: t('一定留下 ' + photos(certain()), photos(certain()) + (certain() === 1 ? ' always stays' : ' always stay')), meta: certainWhy() + t('。', '. ') + (T.keep ? t('会丢的是录音、景深或编辑记录这些，只有原片里有。', 'What is lost is sound, depth, edits or the like, which only the original has. ') : '') + (T.shared ? t('移走共用的 MOV 会伤到别的照片。', 'Moving a shared MOV would harm the other photo.') : '') } : null;
+    var bad = trouble(), out = bad ? { icon: 'warn', tone: 'warning', title: t((T.before_by.broken ? '没拷完或有别的问题的 ' : '有问题的 ') + num(bad) + ' 个，这次不转', num(bad) + (T.before_by.broken ? ' incomplete or with another problem, ' : ' with a problem, ') + 'not converted'), meta: beforeText() + t('。留在原处，不动。', plural(bad, '. It stays where it is.', '. They stay where they are.')) } : null;
     if (!T.movable) {
-      return dialog(t('这批的原片都会留下', 'All originals of this batch will stay'), t('没有能移走的，所以这次只转，原片都留着。', 'None of them can be moved, so this only converts and keeps the originals.'), list([sure]).replace('rn-list', 'rn-list f2-sum'),
+      return dialog(t('这批的原片都会留下', 'All originals of this batch will stay'), t('没有能移走的，所以这次只转，原片都留着。', 'None of them can be moved, so this only converts and keeps the originals.'), list([sure, out]).replace('rn-list', 'rn-list f2-sum'),
         MAC ? btn('', t('取消', 'Cancel'), act('close')) + btn('primary', t('开始转，原片留着', 'Convert, Keep Originals'), act('gokeep')) : btn('primary', t('开始转，原片留着', 'Convert, Keep Originals'), act('gokeep')) + btn('', t('取消', 'Cancel'), act('close'))).replace('rn-dialog__actions', 'rn-dialog__actions f2-dialog-actions');
     }
     var body = list([
       { icon: 'trash', tone: 'warning', title: t('最多移走 ' + photos(T.movable), 'At most ' + photos(T.movable) + ' moved'), meta: t('全部转完以后，新文件从头到尾再核对一遍，对得上才移它的原片。照片和 MOV 一起移。', 'After everything is converted, each new file is read back and checked. Only then does its original move, photo and MOV together.') + (MAC ? '' : spaceText()) },
-      sure,
+      sure, out,
       { icon: 'shield', tone: 'accent', title: t('没转成的、以前转过的也留下', 'Any that fail or were converted before stay too'), meta: t((skippedAll() ? '跳过的 ' + photos(skippedAll()) + '、' : '') + '不用转的，本来就不动。', (skippedAll() ? 'The ' + num(skippedAll()) + ' skipped and everything that needs no converting stay untouched.' : 'What needs no converting is not touched.')) }
     ]).replace('rn-list', 'rn-list f2-sum') + '<p class="zy-note">' + ic('info') + '<span>' + t('移走的先在' + W.trash + '里，能放回原处。你清空了，或者系统自动清理了，就找不回了。', 'They can be put back until the ' + W.trash + ' is emptied, by you or by the system.') + (S.bins === 'some' ? t('没有' + W.trash + '的盘上，原片留下。', ' On a disk without one, originals stay.') : '') + '</span></p>';
     var go = btn('primary', t('开始转，转好后移走', 'Convert, Then Move'), act('go')), stays = btn('outline', t('这次留着原片，只转', 'Convert, Keep Originals'), act('gokeep')), no = btn('', t('取消', 'Cancel'), act('close'));
@@ -669,7 +679,7 @@
   function titleOf() {
     var T = S.tally;
     return ({ empty: '', scanning: t('正在查', 'Looking'), review: T.total ? t('找到 ' + photos(T.from_samsung + T.from_iphone), photos(T.from_samsung + T.from_iphone) + ' found') : t('没有要转的', 'Nothing to convert'), working: ({ import: t('正在放进“照片” ', 'Adding to Photos '), move: t('正在移原片 ', 'Moving originals ') }[S.live.phase] || t('正在转 ', 'Converting ')) + pct() + '%', resume: t('上次没做完', 'Not finished last time'),
-      stopped: ({ paused: T.total - T.done - T.failed ? t('已暂停 ', 'Paused at ') + tallyPct() + '%' : t('已暂停', 'Paused') + (step().n ? t('，', ', ') + restText(step().n, step().move) : ''), disk_full: t('磁盘满了', 'Disk full'), photos_denied: t('没能放进“照片”', 'Not added to Photos') })[S.stop] || t('先停下了', 'Stopped'), finished: T.failed ? t(photos(T.failed) + '没转成', photos(T.failed) + ' not converted') : trouble() || T.left || T.not_in_photos ? t('转好 ' + photos(T.done), photos(T.done) + ' converted') : t('都转好了', 'All done') })[S.stage];
+      stopped: ({ paused: T.total - T.done - T.failed ? t('已暂停 ', 'Paused at ') + tallyPct() + '%' : t('已暂停', 'Paused') + (step().n ? t('，', ', ') + restText(step().n, step().move) : ''), disk_full: t('磁盘满了', 'Disk full'), photos_denied: t('没能放进“照片”', 'Not added to Photos') })[S.stop] || t('先停下了', 'Stopped'), finished: T.failed ? t(photos(T.failed) + '没转成', photos(T.failed) + ' not converted') : trouble() || T.left || T.not_in_photos ? t('转好 ' + photos(T.done), photos(T.done) + ' converted') : t(T.done === 1 ? '转好了' : '都转好了', 'All done') })[S.stage];
   }
   function html() {
     if (drag) { return dragView(); }

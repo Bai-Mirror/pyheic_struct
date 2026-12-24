@@ -112,9 +112,9 @@ function skip(code) {
     coming: [t('现在还不能转', 'Not supported yet'), t('以后支持了，再拖进来转。', 'Drop it in again once it is supported.')]
   })[code] || [t('跳过', 'Skipped'), t('原样不动。', 'Left as it is.')];
 }
-/* 选了移走，这张原片为什么还留着：叫什么、颜色、说明 */
-function stay(code) {
-  var bin = MAC ? t('废纸篓', 'Trash') : t('回收站', 'Recycle Bin');
+/* 选了移走，这张原片为什么还留着：叫什么、颜色、说明。single：这一张只有一个文件，没有另外的 MOV */
+function stay(code, single) {
+  var bin = MAC ? t('废纸篓', 'Trash') : t('回收站', 'Recycle Bin'), place = single ? t('它还在原处。', 'It is where it was.') : t('照片和 MOV 都在原处。', 'Photo and MOV are both where they were.');
   return ({
     lost: [t('新文件少了东西', 'New file lost something'), '', t('录音、景深这些新文件里放不下，只有原片里有，所以留着。', 'Sound, depth or the like exist only in the original, so it stays.')],
     known: [t('以前转过', 'Converted before'), '', t('这次只是认出来，没有重新转，也就没有当场核对，原片先留着。', 'It was only recognised this time, not converted and checked, so the original stays.')],
@@ -126,14 +126,14 @@ function stay(code) {
     stopped: [t('你停在了前面', 'You stopped before'), '', t('停下的时候还没轮到，照旧留着。', 'Its turn had not come when you stopped.')],
     failed: [t('没转成', 'Not converted'), 'danger', t('没有新文件，所以没有去移原片。', 'There is no new file, so the original was not moved.')],
     changed: [t('查过以后改动过', 'Changed since'), 'warning', t('大小或日期和查的时候不一样了，不敢移。', 'Size or date is not what it was when it was looked at.')],
-    gone: [t('已经不在原处', 'No longer there'), 'warning', t('轮到它的时候，照片或 MOV 已经不在那里了。没有去动剩下的。', 'When its turn came, the photo or its MOV was not there any more. Nothing was done to the rest.')],
+    gone: [t('已经不在原处', 'No longer there'), 'warning', single ? t('轮到它的时候，它已经不在那里了。不是照样移的。', 'When its turn came, it was not there any more. Still Moves did not move it.') : t('轮到它的时候，照片或 MOV 已经不在那里了。没有去动剩下的。', 'When its turn came, the photo or its MOV was not there any more. Nothing was done to the rest.')],
     unread: [t('新文件核对不上', 'New file not confirmed'), 'danger', t('把新文件重新读了一遍，和转好时不一样，或者读不出来。盘可能有问题，原片千万留着。', 'Reading the new file again gave something else, or failed. The disk may be failing. Do keep the original.')],
     no_trash: [t('那块盘没有' + bin, 'No ' + bin + ' there'), '', t('网络盘和有些外接盘没有' + bin + '。照样不会直接删，所以留着。', 'Network disks and some outer disks have none. Still Moves never deletes instead, so it stays.')],
-    refused: [t('系统没让移', 'The system refused'), 'warning', t('可能正被占用，或者没有权限。照片和 MOV 都在原处。', 'It may be in use or protected. Photo and MOV are both where they were.')],
+    refused: [t('系统没让移', 'The system refused'), 'warning', t('可能正被占用，或者没有权限。', 'It may be in use or protected. ') + place],
     split: [t('照片和 MOV 分开了', 'Photo and MOV apart'), 'danger', t('一个在' + bin + '里，另一个还在原处。趁' + bin + '还没清空，把那一个放回来。还在原处的是：', 'One is in the ' + bin + ', the other is still in place. Put back the one in the ' + bin + ' before that is emptied. Still in place:')],
     bin_off: [t(bin + '没开，或者看不清', bin + ' is off or unclear'), '', t('这块盘设成了直接删除，或者读不出' + bin + '是怎么设的。移过去可能就真的删了，所以留着。', 'This disk is set to delete at once, or how its ' + bin + ' is set could not be read. Moving might delete it for good, so it stays.')],
     bin_full: [t(bin + '放不下', 'No room in the ' + bin), '', t('这张太大，或者' + bin + '快满了。硬放的话，系统会把它或最早放进去的东西直接删掉，所以留着。想移，先清理' + bin + '，或者把它的上限调大。', 'It is too large, or the ' + bin + ' is nearly full. The system would then delete it or the oldest things in there for good, so it stays. To move it yourself, make room in the ' + bin + ' or raise its size limit.')],
-    path_long: [t('路径太长', 'Path too long'), '', t('连文件夹带名字太长了（260 个字符起），' + bin + '收不了。照片和 MOV 都在原处。想移的话，把文件夹的名字改短，再自己移。', 'With its folders, the name is too long for the ' + bin + ' (260 characters or more). Photo and MOV are both where they were. To move it yourself, shorten the folder names first.')],
+    path_long: [t('路径太长', 'Path too long'), '', t('连文件夹带名字太长了（260 个字符起），' + bin + '收不了。', 'With its folders, the name is too long for the ' + bin + ' (260 characters or more). ') + place + t('想移的话，把文件夹的名字改短，再自己移。', ' To move it yourself, shorten the folder names first.')],
     back: [t('放回原处了', 'Back in place'), '', t('移的时候断过，有一阵说不准它在哪。现在都在原处，内容和转的时候一样，所以留着，不再移。', 'The move was interrupted, and for a while it was not certain where it was. Now all of it is in its place, with the same content as when it was converted, so it stays and is not moved any more.')],
     vanished: [t('下落不明', 'Not accounted for'), 'danger', t('让系统移走的时候，它从原处不见了，但没法确认在' + bin + '里。到' + bin + '里找找看；如果它在外接盘上，先把盘接上。不见的是：', 'It disappeared from its place while the system was moving it, but could not be confirmed in the ' + bin + '. Look for it there; if it was on an external disk, connect that first. Missing:')],
     altered: [t('原处的文件变了', 'Different file there'), 'danger', t('开始移以后，原处的文件已经不是原来那个：可能被改过，也可能被换了。现在这个没有动。要是被换了，到' + bin + '里找找原来那个。变了的是：', 'Since the move began, the file in its place is not the same any more: it was edited, or replaced. What is there now was not touched. If it was replaced, look for the original in the ' + bin + '. Different now:')],

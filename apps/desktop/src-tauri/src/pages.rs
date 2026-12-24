@@ -220,12 +220,51 @@ fn runs() -> Vec<(String, Make)> {
             Run::new(p, before, End::Ran(j, stop), Some(bin))
         }),
     );
+    add(
+        "beside, and an earlier batch was made in the other language",
+        Box::new(|n| {
+            let p = Place::new(n);
+            fill(&p);
+            let before = p.originals();
+            let first = p.job(Plan {
+                suffix: "-照样".into(),
+                ..beside()
+            });
+            assert_eq!(
+                work(&first, &Shelf::default(), &Bin::new(&p)),
+                Stop::Finished
+            );
+            drop(first);
+            let bin = Bin::new(&p);
+            let j = p.job(Plan {
+                suffix: "-stillmoves".into(),
+                ..beside()
+            });
+            let stop = work(&j, &Shelf::default(), &bin);
+            assert!(j.tally().known > 0);
+            // what is said of the names is what they are
+            let made: Vec<String> = p
+                .originals()
+                .into_iter()
+                .filter(|f| !before.contains(f))
+                .collect();
+            for e in ["-照样", "-stillmoves"] {
+                assert_eq!(
+                    j.tally().endings.contains(e),
+                    made.iter().any(|f| f.contains(e)),
+                    "{e}: {made:?}"
+                );
+            }
+            Run::new(p, before, End::Ran(j, stop), Some(bin))
+        }),
+    );
     // ---- while originals move ----
     let change: Vec<(&str, fn(&mut Bin))> = vec![
         ("no trash", |b| b.none = true),
         ("bin off", |b| b.off = true),
         ("bin full", |b| b.limit = 0),
         ("path too long", |b| b.long = "b.MOV"),
+        ("path of a single file too long", |b| b.long = "a.heic"),
         ("one refused", |b| b.refuses = "a.heic"),
         ("photo refused, movie comes back", |b| b.refuses = "b.HEIC"),
         ("lost, first", |b| b.eats = "a.heic"),

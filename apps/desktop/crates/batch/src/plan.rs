@@ -71,6 +71,16 @@ pub(crate) fn suffixed(stem: &OsStr, suffix: &str) -> OsString {
     s
 }
 
+/// What was added to the name of an original for the result beside it.
+pub(crate) fn ending(original: &OsStr, stem: &OsStr, chosen: &str) -> Option<String> {
+    let plain = Path::new(original).file_stem().unwrap_or_default();
+    let stem = stem.to_string_lossy();
+    let all = std::iter::once(chosen).chain(SUFFIXES);
+    let mut all = all.filter(|s| !s.is_empty());
+    let has = |s: &&str| stem.starts_with(&*suffixed(plain, s).to_string_lossy());
+    all.find(has).map(String::from)
+}
+
 /// Was a file with this name made by this program beside an original? Such files are never converted back only
 /// because their folder is looked through again.
 pub(crate) fn made_beside(name: &OsStr) -> bool {
