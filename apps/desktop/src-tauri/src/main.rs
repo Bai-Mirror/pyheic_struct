@@ -2,6 +2,7 @@
 //! The window around `stillmoves-batch`. The page in `ui/` shows what [`app::App`] says and sends back clicks.
 mod app;
 mod gate;
+mod leaving;
 #[cfg(target_os = "macos")]
 mod mac;
 mod menu;
@@ -11,11 +12,13 @@ mod settings;
 mod system;
 
 use app::{App, Change, Choice, List, Place, Snapshot, lock};
+use leaving::Lock;
 use settings::Settings;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::channel;
+use std::time::Duration;
 use stillmoves_batch::{Filter, HintRow, LossRow, Page, Row, SkipRow, StayRow, Where};
 use tauri::{
     AppHandle, DragDropEvent, Emitter, Manager, RunEvent, State, Theme, WebviewUrl,
@@ -434,12 +437,28 @@ fn events(a: &Arc<App>, e: &WindowEvent) {
         }
         WindowEvent::CloseRequested { api, .. } => {
             keep_size(a);
-            if !a.leave() {
+            if a.leave() {
+                not_the_one(&a.handle);
+            } else {
                 // ends by itself once the files in progress are finished
                 api.prevent_close();
             }
         }
         _ => {}
+    }
+}
+
+/// There is no window any more to bring to the front: whoever opens the program now is not sent here.
+fn not_the_one(_h: &AppHandle) {
+    #[cfg(not(target_os = "macos"))]
+    tauri_plugin_single_instance::destroy(_h);
+}
+
+/// The last thing this program does. What still waits for a disk may keep it in memory, but not the next one out.
+fn gone(h: &AppHandle) {
+    not_the_one(h);
+    if let Some(l) = h.try_state::<Lock>() {
+        l.give_away(Duration::from_secs(1));
     }
 }
 
@@ -505,13 +524,13 @@ fn main() {
                 None => h.path().app_local_data_dir()?,
             };
             std::fs::create_dir_all(&dir)?;
-            // Two programs writing one journal would spoil it. Released by the system when this one ends.
-            let guard = std::fs::File::create(dir.join("lock"))?;
-            if !matches!(fs4::fs_std::FileExt::try_lock_exclusive(&guard), Ok(true)) {
-                std::process::exit(0);
-            }
-            t.manage(guard);
             let s = Settings::load(&dir);
+            // longer than `gone` takes
+            let Some(mine) = Lock::take(&dir, Duration::from_secs(2))? else {
+                leaving::say_still_there(s.chinese());
+                std::process::exit(0);
+            };
+            t.manage(mine);
             #[cfg(target_os = "macos")]
             menu::build(&h, s.chinese())?;
             t.manage(App::new(h.clone(), dir, s.clone()));
@@ -523,12 +542,13 @@ fn main() {
         .build(tauri::generate_context!());
     match app {
         Ok(a) => a.run(|h, e| {
-            if let RunEvent::ExitRequested {
-                api, code: None, ..
-            } = e
-                && !h.state::<Arc<App>>().leave()
-            {
-                api.prevent_exit();
+            match e {
+                RunEvent::ExitRequested {
+                    api, code: None, ..
+                } if !h.state::<Arc<App>>().leave() => api.prevent_exit(),
+                // on the Mac the system may end it without asking
+                RunEvent::ExitRequested { .. } | RunEvent::Exit => gone(h),
+                _ => {}
             }
         }),
         Err(e) => {
@@ -581,6 +601,50 @@ mod tests {
             open.contains("beside(&self.looking,move||{last_time("),
             "{open}"
         );
+    }
+
+    /// Every way out makes room for the next program, and that one never ends without a word.
+    #[test]
+    fn the_next_program_gets_its_turn_or_an_answer() {
+        let main = include_str!("main.rs");
+        let close = between(main, "WindowEvent::CloseRequested", "fn not_the_one(");
+        assert!(
+            close.contains("ifa.leave(){not_the_one(&a.handle);}else{api.prevent_close();}"),
+            "{close}"
+        );
+        let gone = between(main, "fn gone(", "fn main()");
+        // the other way round, somebody could still be sent here meanwhile
+        assert!(
+            gone.contains("not_the_one(h);ifletSome(l)=h.try_state::<Lock>(){l.give_away("),
+            "{gone}"
+        );
+        let end = between(main, "Ok(a) => a.run(", "Err(e) =>");
+        assert!(
+            end.contains("RunEvent::ExitRequested{..}|RunEvent::Exit=>gone(h),"),
+            "{end}"
+        );
+        let setup = between(main, ".setup(|t| {", ".build(");
+        assert!(
+            setup.contains(
+                "else{leaving::say_still_there(s.chinese());std::process::exit(0);};t.manage(mine);"
+            ),
+            "{setup}"
+        );
+        let app = include_str!("app.rs");
+        let leave = between(app, "pub fn leave(", "\n    }\n");
+        assert!(
+            leave.contains("Stage::Scanning(_)=>(false,true),"),
+            "{leave}"
+        );
+        for (file, f, end) in [
+            (app, "fn writable(", "\n}\n"),
+            (include_str!("settings.rs"), "pub fn save(", "\n    }\n"),
+        ] {
+            assert!(
+                between(file, f, end).contains("stillmoves_batch::pen()"),
+                "{f}"
+            );
+        }
     }
 
     #[test]

@@ -10,7 +10,7 @@
     clippy::type_complexity
 )]
 #[path = "../../crates/batch/tests/util/mod.rs"]
-mod util;
+pub mod util;
 use crate::app::{Snapshot, Stage, halted, left, news, onward, reopened as opened};
 use crate::settings::Settings;
 use serde_json::{Value, json};

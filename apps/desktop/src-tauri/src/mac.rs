@@ -2,7 +2,7 @@
 use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2::runtime::Bool;
-use objc2_app_kit::{NSModalResponseOK, NSOpenPanel, NSWorkspace};
+use objc2_app_kit::{NSAlert, NSApplication, NSModalResponseOK, NSOpenPanel, NSWorkspace};
 use objc2_foundation::{NSArray, NSBundle, NSError, NSString, NSURL};
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest,
@@ -37,6 +37,21 @@ pub fn open(a: &Ask) -> Option<Vec<PathBuf>> {
             .filter_map(|u| Some(u.path()?.to_string().into()))
             .collect(),
     )
+}
+
+/// A message with one button. Has to run on the main thread.
+pub fn say(title: &str, more: &str, button: &str) {
+    let Some(m) = MainThreadMarker::new() else {
+        return;
+    };
+    let a = NSAlert::new(m);
+    a.setMessageText(&NSString::from_str(title));
+    a.setInformativeText(&NSString::from_str(more));
+    a.addButtonWithTitle(&NSString::from_str(button));
+    // there is no window yet that could bring it to the front; what replaces this needs macOS 14
+    #[allow(deprecated)]
+    NSApplication::sharedApplication(m).activateIgnoringOtherApps(true);
+    a.runModal();
 }
 
 pub fn reveal(list: &[PathBuf]) -> bool {

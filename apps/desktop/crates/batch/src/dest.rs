@@ -104,7 +104,10 @@ pub(crate) fn remove_if_unused(folder: &Path) {
     };
     let names: Vec<_> = list.map(|e| e.map(|e| e.file_name())).collect();
     let mine = |n: &std::io::Result<OsString>| matches!(n, Ok(n) if own.iter().any(|o| n == *o));
-    if is_marked(folder) && names.iter().all(mine) {
+    if is_marked(folder)
+        && names.iter().all(mine)
+        && let Ok(_pen) = crate::pen()
+    {
         // the marker last: whatever is left is still known as this program's
         for n in own.iter().rev() {
             let _ = fs::remove_file(folder.join(n));
@@ -116,6 +119,7 @@ pub(crate) fn remove_if_unused(folder: &Path) {
 /// Make the folder and its marker. The folder above it has to exist, so an unplugged disk is not replaced by
 /// an ordinary folder of the same name.
 pub(crate) fn prepare(folder: &Path, source: &Path) -> Result<(), Fault> {
+    let _pen = crate::pen().map_err(|e| fault(&e))?;
     match fs::create_dir(folder) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}

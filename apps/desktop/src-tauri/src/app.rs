@@ -1329,10 +1329,16 @@ impl App {
 
     /// Stop first if something is going on. True if the program may end right away.
     pub fn leave(&self) -> bool {
-        let busy = matches!(&*lock(&self.stage), Stage::Working(_) | Stage::Scanning(_))
-            || lock(&self.handed).running;
+        let (busy, scans) = match &*lock(&self.stage) {
+            Stage::Working(_) => (true, false),
+            // only reads, and its disk may not answer for a long time
+            Stage::Scanning(_) => (false, true),
+            _ => (lock(&self.handed).running, false),
+        };
         if busy {
             self.closing.store(true, Ordering::SeqCst);
+        }
+        if busy || scans {
             self.control.stop();
             self.told();
         }
@@ -1383,7 +1389,8 @@ fn writable(p: &Path) -> bool {
     #[cfg(not(unix))]
     {
         let t = p.join(format!(".stillmoves-test-{}", std::process::id()));
-        std::fs::create_dir(&t).is_ok() && std::fs::remove_dir(&t).is_ok()
+        let pen = stillmoves_batch::pen();
+        pen.is_ok() && std::fs::create_dir(&t).is_ok() && std::fs::remove_dir(&t).is_ok()
     }
 }
 

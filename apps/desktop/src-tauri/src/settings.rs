@@ -64,6 +64,9 @@ impl Settings {
         serde_json::from_value(v).unwrap_or_default()
     }
     pub fn save(&self, dir: &Path) {
+        let Ok(_pen) = stillmoves_batch::pen() else {
+            return;
+        };
         let _ = std::fs::create_dir_all(dir);
         let Ok(text) = serde_json::to_vec_pretty(self) else {
             return;

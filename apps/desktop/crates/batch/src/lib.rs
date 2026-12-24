@@ -6,6 +6,7 @@
 //!   complete. No original is ever deleted or replaced.
 //! - The only files ever deleted are ones this program has just made itself.
 //! - Nothing is ever replaced; a taken name means another name.
+//! - Whoever writes, moves or deletes has a [`pen`]; once the program ends there is none.
 //! - Whatever happens to a file has a [`Code`], and every file is accounted for in the totals.
 #![forbid(unsafe_code)]
 
@@ -16,6 +17,7 @@ mod disk;
 mod job;
 mod names;
 mod pace;
+mod pen;
 mod plan;
 mod run;
 mod scan;
@@ -37,6 +39,7 @@ pub use job::{
     StayRow, Tally, Way,
 };
 pub use pace::Pace;
+pub use pen::{Pen, pen, put_down};
 pub use plan::{Plan, SUFFIXES, Where, Which};
 pub use run::{Live, Phase, Stop};
 pub use scan::{Counts, Found, Progress, ScanEnd, scan};

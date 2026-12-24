@@ -93,6 +93,10 @@ impl Job {
     /// Work until everything has been tried, something stops the whole batch, or `control` says stop. Files in
     /// progress are always finished. `told` is called a few times per second.
     pub fn run(&self, control: &Control, told: &mut dyn FnMut(&Live)) -> Stop {
+        // the files of one photo belong together, so all of it is one thing
+        let Ok(_pen) = crate::pen() else {
+            return Stop::Journal;
+        };
         let began = Instant::now();
         let (to, source, d) = {
             let g = lock(&self.inner);

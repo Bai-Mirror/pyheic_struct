@@ -259,6 +259,9 @@ impl Job {
         trash: &dyn Trash,
         told: &mut dyn FnMut(&Live, &Handed),
     ) -> Stop {
+        let Ok(_pen) = crate::pen() else {
+            return Stop::Journal;
+        };
         let mut handed = Handed::default();
         let stop = self.run(control, &mut |l| told(l, &handed));
         if stop != Stop::Finished {
@@ -321,6 +324,10 @@ impl Job {
             return h;
         }
         let plan = self.plan();
+        let Ok(_pen) = crate::pen() else {
+            h.error = Some("notes".into());
+            return h;
+        };
         // an album is something the user chose for this way of saving, not for a click afterwards
         let album = plan.album.filter(|_| plan.place == Where::Library);
         if !photos.allowed(album.is_some()) {
@@ -623,6 +630,10 @@ impl Job {
                 continue;
             };
             told(n as u64, all, files.first().map_or(Path::new(""), |f| &f.0));
+            // Until it is noted how it ended. What was cut off is only looked at.
+            let Ok(_pen) = (!only_torn).then(crate::pen).transpose() else {
+                return Some(Stop::Journal);
+            };
             let shared = files.iter().any(|f| uses.get(&f.0).is_some_and(|n| *n > 1));
             let moved = self.move_one(i, &e, &files, &made, shared, &roots, trash);
             if moved.as_ref().is_err_and(|s| *s == Stop::SourceDenied) {
@@ -838,13 +849,16 @@ impl Job {
             let files = e.results(&folder, &e.stem);
             // from last to first, so that a movie without its photo is the worst that is left
             for (f, s) in files.iter().zip(&e.sums).rev() {
-                if books::intact(&[f], std::slice::from_ref(s)) {
+                if books::intact(&[f], std::slice::from_ref(s))
+                    && let Ok(_pen) = crate::pen()
+                {
                     let _ = fs::remove_file(f);
                 }
             }
             if files.iter().any(|f| f.symlink_metadata().is_ok()) {
                 continue;
             }
+            let _pen = crate::pen()?;
             self.record(Line::Cleared { i })?;
             // only empty ones can be removed this way
             for p in folder

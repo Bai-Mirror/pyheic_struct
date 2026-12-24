@@ -48,6 +48,7 @@ pub(crate) fn intact(files: &[&Path], sums: &[String]) -> bool {
 }
 
 fn append(path: &Path, line: &str, durable: bool) -> std::io::Result<()> {
+    let _pen = crate::pen()?;
     let mut f = OpenOptions::new().append(true).create(true).open(path)?;
     let len = f.metadata()?.len();
     // A newline first, too: a line that a crash cut off must not swallow this one.

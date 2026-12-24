@@ -392,6 +392,7 @@ struct Journal {
 impl Journal {
     /// All of the line or nothing: a full disk must not leave half a line that later ones are glued to.
     fn put(&mut self, line: &[u8]) -> std::io::Result<()> {
+        let _pen = crate::pen()?;
         #[cfg(any(test, feature = "testing"))]
         if line.len() > self.room {
             return Err(std::io::ErrorKind::StorageFull.into());
@@ -601,6 +602,7 @@ impl Job {
             ..Inner::default()
         };
         inner.name_all();
+        let pen = crate::pen()?;
         fs::create_dir_all(state)?;
         let path = state.join("batch.jsonl");
         let temp = state.join("batch.new");
@@ -635,6 +637,7 @@ impl Job {
         fs::rename(&temp, &path)?;
         let mut file = OpenOptions::new().write(true).open(&path)?;
         let len = file.seek(SeekFrom::End(0))?;
+        drop(pen);
         Ok(Self {
             inner: Mutex::new(inner),
             journal: Mutex::new(Journal {
@@ -689,7 +692,9 @@ impl Job {
         if !ready || inner.dests.is_empty() {
             return Ok(None);
         }
+        let pen = crate::pen()?;
         f.set_len(good)?;
+        drop(pen);
         f.seek(SeekFrom::End(0))?;
         inner.taken = inner
             .entries
@@ -729,7 +734,9 @@ impl Job {
     pub fn forget(self) {
         let Self { path, journal, .. } = self;
         drop(journal);
-        let _ = fs::remove_file(path);
+        if let Ok(_pen) = crate::pen() {
+            let _ = fs::remove_file(path);
+        }
     }
 
     /// The disk with the notes is full: from now on only lines of up to so many bytes fit.
@@ -928,6 +935,9 @@ impl Job {
     /// Remove what a killed run left behind: temporary files, and movies whose photo was never written. Only
     /// looks into folders of its own where work had begun and was not finished.
     pub fn tidy(&self) {
+        let Ok(_pen) = crate::pen() else {
+            return;
+        };
         let g = lock(&self.inner);
         let mut seen = BTreeSet::new();
         for e in g

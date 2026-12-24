@@ -28,7 +28,7 @@ stillmoves-photos = { path = "../crates/photos" }
 objc2 = "0.6"
 block2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSArray", "NSBundle", "NSError", "NSLocale", "NSString", "NSURL"] }
-objc2-app-kit = { version = "0.3", features = ["NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSWorkspace", "NSApplication"] }
+objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSButton", "NSControl", "NSView", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSWorkspace", "NSApplication"] }
 objc2-user-notifications = { version = "0.3", features = ["UNUserNotificationCenter", "UNNotificationContent", "UNNotificationRequest", "UNNotificationTrigger", "block2"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
