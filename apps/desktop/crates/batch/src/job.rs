@@ -20,6 +20,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -357,6 +358,9 @@ pub struct Job {
     pub(crate) imported: Mutex<Imported>,
     /// The folder that could not be looked into when the batch stopped for that.
     pub(crate) shut: Mutex<Option<PathBuf>>,
+    /// How often anybody has begun to look at originals, and the latest of those looks that was told.
+    pub(crate) looks: AtomicU64,
+    pub(crate) told: Mutex<u64>,
 }
 
 /// A new Live Photo for the Photos app.
@@ -639,11 +643,17 @@ impl Job {
             path,
             imported: Mutex::new(Imported::load(state.join(BOOK))),
             shut: Mutex::default(),
+            looks: AtomicU64::default(),
+            told: Mutex::default(),
         }
         .remember())
     }
 
     /// The batch from last time, if there is one.
+    /// Are there notes of a batch? Looks nowhere else.
+    pub fn noted(state: &Path) -> bool {
+        state.join("batch.jsonl").exists()
+    }
     pub fn open(state: &Path) -> std::io::Result<Option<Self>> {
         let path = state.join("batch.jsonl");
         let mut f = match OpenOptions::new().read(true).write(true).open(&path) {
@@ -696,6 +706,8 @@ impl Job {
                 path,
                 imported: Mutex::new(Imported::load(state.join(BOOK))),
                 shut: Mutex::default(),
+                looks: AtomicU64::default(),
+                told: Mutex::default(),
             }
             .remember(),
         ))

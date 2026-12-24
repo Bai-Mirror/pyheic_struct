@@ -14,6 +14,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 /// The Photos library, or something that stands in for it in tests.
@@ -227,10 +228,19 @@ fn ended(i: u32, e: &Entry, files: &[File], states: &[Now]) -> Option<Line> {
         .then_some(Line::Moved { i })
 }
 
-/// What is known now of an original of which it was not certain what had become of it. See [`Job::look_again`].
-pub struct Seen {
+/// What a look at originals found. A disk may take long to answer, so an earlier look can come to its end after a
+/// later one; then [`Job::tell`] does not take it.
+pub struct Look {
+    turn: u64,
+    seen: Vec<Seen>,
+}
+
+/// What is known now of an original of which it was not certain what had become of it.
+struct Seen {
     i: u32,
     was: Fate,
+    /// How many of its files had gone by then.
+    went: usize,
     now: Line,
 }
 
@@ -384,6 +394,12 @@ impl Job {
     /// After the program was killed: how did the move end that was going on? Only looks and writes that down;
     /// nothing is moved. What cannot be told yet (its disk is away) or still has a file to move waits.
     pub fn check(&self) {
+        self.tell(self.look_at_moves());
+    }
+
+    /// The first half of [`Job::check`], which may take long. Nothing is locked meanwhile, and nothing is noted.
+    pub fn look_at_moves(&self) -> Look {
+        let turn = self.turn();
         let (list, roots) = {
             let g = lock(&self.inner);
             let all = g.entries.iter().enumerate();
@@ -391,25 +407,34 @@ impl Job {
             let begun: Vec<u32> = begun.map(|(i, _)| i as u32).collect();
             (begun, g.roots.clone())
         };
-        for i in list {
-            let Some((e, files, _)) = self.originals(i) else {
-                continue;
-            };
+        let new = |i: u32| {
+            let (e, files, _) = self.originals(i)?;
             let look = |f: &File| {
                 looking();
                 seen(f, &roots)
             };
             let states: Vec<Now> = files.iter().map(look).collect();
-            if let Some(l) = ended(i, &e, &files, &states) {
-                let _ = self.record(l);
-            }
-        }
+            let now = ended(i, &e, &files, &states)?;
+            Some(Seen {
+                i,
+                was: e.fate,
+                went: e.went.len(),
+                now,
+            })
+        };
+        let seen = list.into_iter().filter_map(new).collect();
+        Look { turn, seen }
+    }
+
+    fn turn(&self) -> u64 {
+        self.looks.fetch_add(1, Ordering::SeqCst) + 1
     }
 
     /// Originals that are not accounted for, or apart from their movie: the user may have put them back since.
     /// Only looks and reads; that may take long, and nothing is locked meanwhile. What is new has to be
     /// [told](Job::tell).
-    pub fn look_again(&self) -> Vec<Seen> {
+    pub fn look_again(&self) -> Look {
+        let turn = self.turn();
         let (list, roots) = {
             let g = lock(&self.inner);
             let open = |e: &Entry| matches!(&e.fate, Fate::Stayed { why, .. } if is_lost(why) || why == SPLIT || why == SWAPPED);
@@ -420,25 +445,32 @@ impl Job {
         let new = |i: u32| {
             let (e, files, _) = self.originals(i)?;
             let (why, detail) = self.found_again(&e, &files, &roots)?;
-            let was = e.fate;
+            let (was, went) = (e.fate, e.went.len());
             let same =
                 matches!(&was, Fate::Stayed { why: w, detail: d } if w == why && *d == detail);
             let why = why.into();
             (!same).then_some(Seen {
                 i,
                 was,
+                went,
                 now: Line::Stay { i, why, detail },
             })
         };
-        list.into_iter().filter_map(new).collect()
+        let seen = list.into_iter().filter_map(new).collect();
+        Look { turn, seen }
     }
 
-    /// Writes down what [`Job::look_again`] found, unless something else has become of it meanwhile. True if
-    /// anything is different now.
-    pub fn tell(&self, seen: Vec<Seen>) -> bool {
+    /// Writes down what a look found, unless a later one was told already, or something else has become of an
+    /// original meanwhile. True if anything is different now.
+    pub fn tell(&self, look: Look) -> bool {
+        let mut told = lock(&self.told);
+        if look.turn < *told {
+            return false;
+        }
+        *told = look.turn;
         let mut any = false;
-        for s in seen {
-            let still = |e: &Entry| e.fate == s.was;
+        for s in look.seen {
+            let still = |e: &Entry| e.fate == s.was && e.went.len() == s.went;
             if lock(&self.inner)
                 .entries
                 .get(s.i as usize)

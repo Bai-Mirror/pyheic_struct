@@ -11,7 +11,7 @@
 )]
 #[path = "../../crates/batch/tests/util/mod.rs"]
 mod util;
-use crate::app::{Snapshot, Stage, halted, left, news, onward, opened};
+use crate::app::{Snapshot, Stage, halted, left, news, onward, reopened as opened};
 use crate::settings::Settings;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -778,6 +778,21 @@ pub fn put_back_since(n: &str, last: &'static str) -> (Stage, Place) {
     let stage = opened(&p.top.join("frozen"));
     put_back(&p, last, true);
     (stage, p)
+}
+
+/// The same, and no window has been opened since: where its notes are.
+pub fn put_back_unopened(n: &str, last: &'static str) -> (PathBuf, Place) {
+    let (p, ..) = missing(n, last);
+    put_back(&p, last, true);
+    (p.top.join("frozen"), p)
+}
+/// Killed right after this one had gone; nobody has looked how that ended.
+pub fn cut_off(n: &str, last: &'static str) -> (PathBuf, Place) {
+    let p = Place::new(n);
+    fill(&p);
+    let bin = die_after(&p, last);
+    let r = killed(p, folder(true), bin);
+    (r.p.top.join("frozen"), r.p)
 }
 
 /// What is in a file that has come to be where an original was.

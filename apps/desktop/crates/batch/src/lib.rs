@@ -30,7 +30,7 @@ mod util;
 
 #[cfg(any(test, feature = "testing"))]
 pub use after::LOOKING;
-pub use after::{Handed, NO_TRASH, Photos, Room, STAYS, Trash};
+pub use after::{Handed, Look, NO_TRASH, Photos, Room, STAYS, Trash};
 pub use disk::{Code, free_space};
 pub use job::{
     Entry, Fate, Filter, HintRow, Import, Job, LossRow, Note, Page, Row, SkipRow, Src, State,

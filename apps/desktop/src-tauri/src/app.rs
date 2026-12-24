@@ -9,15 +9,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use stillmoves_batch::{
-    Control, Counts, Filter, Found, Handed, HintRow, Job, Live, LossRow, Page, Phase, Photos, Plan,
-    Progress, Row, SUFFIXES, ScanEnd, SkipRow, StayRow, Stop, Tally, Trash, Where, Which, dest,
-    free_space, scan, shown,
+    Control, Counts, Filter, Found, Handed, HintRow, Job, Live, Look, LossRow, Page, Phase, Photos,
+    Plan, Progress, Row, SUFFIXES, ScanEnd, SkipRow, StayRow, Stop, Tally, Trash, Where, Which,
+    dest, free_space, scan, shown,
 };
 use stillmoves_trash::Space;
 use tauri::{AppHandle, Emitter, Manager};
 
 pub enum Stage {
     Empty,
+    /// There is a batch of last time, and it is not open yet: the disk with its new files may take long to answer.
+    Opening,
     /// The unfinished batch before it and why it stopped, in case the user changes their mind.
     Scanning(Option<(Arc<Job>, Stop)>),
     Review(Arc<Found>),
@@ -32,6 +34,7 @@ impl Stage {
     pub fn name(&self) -> &'static str {
         match self {
             Stage::Empty => "empty",
+            Stage::Opening => "opening",
             Stage::Scanning(_) => "scanning",
             Stage::Review(_) => "review",
             Stage::Working(_) => "working",
@@ -185,9 +188,17 @@ impl Snapshot {
     }
 }
 
-/// What the window begins with. If the program was killed while an original was being moved, it is found out first
-/// how that ended, so that nothing untrue is said about it.
-pub fn opened(dir: &Path) -> Stage {
+/// What the window begins with. That may ask no disk but the one with the program's own notes, so that the window
+/// always appears; [`last_time`] does the rest.
+fn begins(dir: &Path) -> Stage {
+    match Job::noted(dir) {
+        true => Stage::Opening,
+        false => Stage::Empty,
+    }
+}
+
+/// The batch of last time, as its notes say it is. Looks at no original.
+fn opened(dir: &Path) -> Stage {
     let Ok(Some(j)) = Job::open(dir) else {
         return Stage::Empty;
     };
@@ -195,15 +206,58 @@ pub fn opened(dir: &Path) -> Stage {
         j.forget();
         return Stage::Empty;
     }
-    j.check();
-    j.recheck();
-    let j = Arc::new(j);
-    if j.closed() {
-        // that was all that was missing, and nobody has seen the result yet
-        let _ = j.clear_out();
-        return Stage::Finished(j);
+    Stage::Resume(Arc::new(j))
+}
+
+/// Opens the batch of last time and shows it. Then, if the program was killed while an original was being moved, it
+/// is found out how that ended, and whether what was missing is back. Any of this may take long, so it runs beside
+/// the window, and the user may go on meanwhile: what is seen then counts only as in [`look_again`].
+fn last_time(dir: &Path, stage: &Mutex<Stage>, changed: &dyn Fn(), told: &dyn Fn()) {
+    let s = opened(dir);
+    {
+        let mut g = lock(stage);
+        if !matches!(&*g, Stage::Opening) {
+            return;
+        }
+        *g = s;
+        changed();
     }
-    Stage::Resume(j)
+    told();
+    for find in [Job::look_at_moves, Job::look_again] {
+        if look(stage, changed, find) {
+            told();
+        }
+    }
+}
+
+/// The window of last time once all of that is done.
+#[cfg(test)]
+pub fn reopened(dir: &Path) -> Stage {
+    let stage = Mutex::new(begins(dir));
+    last_time(dir, &stage, &|| {}, &|| {});
+    std::mem::replace(&mut *lock(&stage), Stage::Empty)
+}
+
+/// Runs beside the window, unless something like it still does.
+fn beside(busy: &Arc<AtomicBool>, work: impl FnOnce() + Send + 'static) {
+    if !busy.swap(true, Ordering::SeqCst) {
+        let busy = busy.clone();
+        std::thread::spawn(move || {
+            work();
+            busy.store(false, Ordering::SeqCst);
+        });
+    }
+}
+
+/// The stage, for a click on the page of this round. `None` if that page is out of date: going on may move other
+/// originals than it said, once something that was missing is back.
+fn current<'a>(
+    stage: &'a Mutex<Stage>,
+    round: &AtomicU64,
+    asked: u64,
+) -> Option<MutexGuard<'a, Stage>> {
+    let g = lock(stage);
+    (asked == round.load(Ordering::SeqCst)).then_some(g)
 }
 
 /// The disk of an original may take long to answer, and until then the window has to go on and to close. So the stage
@@ -216,7 +270,7 @@ fn stays(stage: &Mutex<Stage>, f: &Filter, from: usize) -> Option<Page<StayRow>>
 /// It was open what had become of an original, and now it is not any more: what the window shows then. `None`: the same
 /// as before.
 fn cleared(s: &Stage) -> Option<Stage> {
-    let (Stage::Stopped(j, Stop::Vanished) | Stage::Resume(j)) = s else {
+    let (Stage::Stopped(j, Stop::Vanished | Stop::Paused) | Stage::Resume(j)) = s else {
         return None;
     };
     if j.closed() {
@@ -230,6 +284,9 @@ fn cleared(s: &Stage) -> Option<Stage> {
 /// the batch still rests: if it goes on, that is because of what the user has seen, and that must not change what it
 /// moves. True if the window has something new to show.
 fn look_again(stage: &Mutex<Stage>, changed: &dyn Fn()) -> bool {
+    look(stage, changed, Job::look_again)
+}
+fn look(stage: &Mutex<Stage>, changed: &dyn Fn(), find: fn(&Job) -> Look) -> bool {
     let rests = |s: &Stage| match s {
         Stage::Working(_) | Stage::Scanning(_) => None,
         s => s.job().cloned(),
@@ -237,10 +294,7 @@ fn look_again(stage: &Mutex<Stage>, changed: &dyn Fn()) -> bool {
     let Some(job) = rests(&lock(stage)) else {
         return false;
     };
-    let seen = job.look_again();
-    if seen.is_empty() {
-        return false;
-    }
+    let seen = find(&job);
     let mut g = lock(stage);
     if !rests(&g).is_some_and(|j| Arc::ptr_eq(&j, &job)) || !job.tell(seen) {
         return false;
@@ -406,8 +460,8 @@ pub struct App {
     /// See `Snapshot`. Only changed while `stage` is locked.
     round: AtomicU64,
     bins: Mutex<Bins>,
-    /// A thread is looking whether something was put back.
-    looking: AtomicBool,
+    /// The batch of last time is being opened, or a thread is looking whether something was put back.
+    looking: Arc<AtomicBool>,
     /// The system is asking the user about Photos.
     asking: AtomicBool,
     handed: Mutex<Handed>,
@@ -426,7 +480,7 @@ type Shared = Arc<App>;
 
 impl App {
     pub fn new(handle: AppHandle, dir: PathBuf, settings: Settings) -> Shared {
-        let stage = opened(&dir);
+        let stage = begins(&dir);
         Arc::new(Self {
             handle,
             dir,
@@ -439,7 +493,7 @@ impl App {
             last: AtomicBool::new(false),
             round: AtomicU64::new(0),
             bins: Mutex::default(),
-            looking: AtomicBool::new(false),
+            looking: Arc::default(),
             asking: AtomicBool::new(false),
             handed: Mutex::default(),
             control: Control::default(),
@@ -554,7 +608,7 @@ impl App {
         }
         {
             let mut g = lock(&self.stage);
-            if matches!(&*g, Stage::Working(_) | Stage::Scanning(_)) {
+            if matches!(&*g, Stage::Working(_) | Stage::Scanning(_) | Stage::Opening) {
                 return;
             }
             let before = aside(&g);
@@ -629,7 +683,8 @@ impl App {
     /// Back to the empty window, or to the result if there is something to tell. Files that were made stay.
     pub fn reset(&self) {
         let fits = |s: &Stage| {
-            !matches!(s, Stage::Working(_) | Stage::Scanning(_)) && !lock(&self.handed).running
+            !matches!(s, Stage::Working(_) | Stage::Scanning(_) | Stage::Opening)
+                && !lock(&self.handed).running
         };
         if !self.leave_with(&fits, &|s| left(s, &SystemTrash)) {
             return;
@@ -747,15 +802,18 @@ impl App {
             me.told();
         });
     }
+    /// Right after the program has begun.
+    pub fn open(self: &Arc<Self>) {
+        let me = self.clone();
+        beside(&self.looking, move || {
+            last_time(&me.dir, &me.stage, &|| me.changed(), &|| me.told());
+        });
+    }
+
     /// The user may have been in the system's settings meanwhile, or in the trash.
     pub fn back(self: &Arc<Self>) {
-        if !self.looking.swap(true, Ordering::SeqCst) {
-            let me = self.clone();
-            std::thread::spawn(move || {
-                me.look_again();
-                me.looking.store(false, Ordering::SeqCst);
-            });
-        }
+        let me = self.clone();
+        beside(&self.looking, move || me.look_again());
         let photos = matches!(&*lock(&self.stage), Stage::Review(_))
             && lock(&self.plan).place == Where::Library;
         if photos {
@@ -976,10 +1034,9 @@ impl App {
 
     /// Go on with what was left when the user stopped, or tried others only.
     pub fn rest(self: &Arc<Self>, round: u64) -> bool {
-        let mut g = lock(&self.stage);
-        if self.stale(round) {
+        let Some(mut g) = current(&self.stage, &self.round, round) else {
             return false;
-        }
+        };
         let job = match &*g {
             Stage::Finished(j) if !lock(&self.handed).running => j.clone(),
             _ => return true,
@@ -997,19 +1054,10 @@ impl App {
         true
     }
 
-    /// Is the page that the user clicked in out of date? Going on may move other originals than it said, once
-    /// something that was missing is back. Only while `stage` is locked.
-    fn stale(&self, round: u64) -> bool {
-        round != self.round.load(Ordering::SeqCst)
-    }
-
     /// `None`: not now. Otherwise how many are solved; the work on them has begun.
     pub fn retry(self: &Arc<Self>, f: &Filter, round: u64) -> Option<u64> {
         let (job, back) = {
-            let mut g = lock(&self.stage);
-            if self.stale(round) {
-                return None;
-            }
+            let mut g = current(&self.stage, &self.round, round)?;
             let (j, back) = match &*g {
                 Stage::Finished(j) => (j.clone(), Stage::Finished(j.clone())),
                 Stage::Stopped(j, s) => (j.clone(), Stage::Stopped(j.clone(), *s)),
@@ -1219,9 +1267,10 @@ impl App {
         if cfg!(not(target_os = "macos")) {
             return;
         }
-        let mut g = lock(&self.stage);
+        let Some(mut g) = current(&self.stage, &self.round, round) else {
+            return;
+        };
         let job = match &*g {
-            _ if self.stale(round) => return,
             Stage::Finished(j) if !lock(&self.handed).running => j.clone(),
             _ => return,
         };
@@ -1259,9 +1308,10 @@ impl App {
 
     /// Photos is out of the question after all: what was made for it stays in the new folder.
     pub fn keep_files(self: &Arc<Self>, round: u64) {
-        let mut g = lock(&self.stage);
+        let Some(mut g) = current(&self.stage, &self.round, round) else {
+            return;
+        };
         let job = match &*g {
-            _ if self.stale(round) => return,
             Stage::Stopped(j, _) => j.clone(),
             Stage::Finished(j) if !lock(&self.handed).running => j.clone(),
             _ => return,
@@ -1355,6 +1405,7 @@ pub struct Change {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc::channel;
 
     #[test]
     fn a_new_step_is_shown_at_once() {
@@ -1506,6 +1557,157 @@ mod tests {
         assert!(p.originals().contains(&"a.heic".into()));
         let end = rested(job, Stop::DiskFull);
         assert!(matches!(end, Stage::Stopped(_, Stop::DiskFull)));
+    }
+
+    /// Two looks at once, and the one that began first ends last: what it saw is not true any more.
+    #[test]
+    fn an_earlier_look_does_not_undo_a_later_one() {
+        let (s, p) = crate::pages::put_back_since("turns", "a.heic");
+        let job = s.job().unwrap();
+        let early = job.look_again();
+        // the user takes it away once more; a later look finds nothing new, as it was missing before
+        std::fs::remove_file(p.src.join("a.heic")).unwrap();
+        assert!(!job.tell(job.look_again()));
+        assert!(!job.tell(early));
+        assert_eq!(missing(&Mutex::new(s)), (1, None));
+    }
+
+    /// Runs `last_time` beside this thread while the first look at an original waits for a word from here. Says what
+    /// the window has meanwhile, lets `f` do something, and then how it ends. The other number: how often it was told.
+    fn slow(dir: &Path, f: &dyn Fn(&Mutex<Stage>)) -> (Stage, u64) {
+        let (stage, round, told) = (
+            Mutex::new(begins(dir)),
+            AtomicU64::new(0),
+            AtomicU64::new(0),
+        );
+        let (reached, wait) = channel();
+        let (go, gate) = channel::<()>();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                stillmoves_batch::LOOKING.set(Some(Box::new(move || {
+                    let _ = reached.send(());
+                    // after the first word the other end is gone, and nothing waits any more
+                    let _ = gate.recv_timeout(Duration::from_secs(20));
+                })));
+                let up = |n: &AtomicU64| {
+                    n.fetch_add(1, Ordering::SeqCst);
+                };
+                last_time(dir, &stage, &|| up(&round), &|| up(&told));
+            });
+            wait.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert_eq!(told.load(Ordering::SeqCst), 1, "shown before it looks");
+            f(&stage);
+            drop(go);
+        });
+        (stage.into_inner().unwrap(), told.into_inner())
+    }
+
+    /// The disk of the originals does not answer: the window has the batch of last time all the same, as its notes
+    /// say it is, and changes when the answer comes.
+    #[test]
+    fn the_window_does_not_wait_for_the_originals() {
+        let (dir, _p) = crate::pages::put_back_unopened("slow-back", "b.MOV");
+        assert!(matches!(begins(&dir), Stage::Opening));
+        let (end, told) = slow(&dir, &|s| {
+            assert!(matches!(&*s.try_lock().unwrap(), Stage::Resume(_)));
+            assert_eq!(missing(s), (1, None));
+        });
+        assert!(matches!(end, Stage::Resume(_)));
+        assert_eq!((missing(&Mutex::new(end)), told), ((0, Some(1)), 2));
+
+        // how the last move ended is found out beside the window as well
+        let (dir, _p) = crate::pages::cut_off("slow-cut", "a.heic");
+        let cut = |s: &Mutex<Stage>| lock(s).job().unwrap().tally().cut;
+        let (end, told) = slow(&dir, &|s| assert_eq!((cut(s), missing(s)), (1, (0, None))));
+        let end = Mutex::new(end);
+        assert_eq!((cut(&end), missing(&end), told), (0, (1, None), 2));
+    }
+
+    /// The user went on before the answer came: it is not taken any more.
+    #[test]
+    fn a_late_answer_changes_nothing_at_work() {
+        let (dir, _p) = crate::pages::put_back_unopened("slow-late", "a.heic");
+        let (end, told) = slow(&dir, &|s| {
+            let mut g = lock(s);
+            let j = g.job().unwrap().clone();
+            *g = Stage::Working(j);
+        });
+        assert!(matches!(end, Stage::Working(_)));
+        assert_eq!((missing(&Mutex::new(end)), told), ((1, None), 1));
+    }
+
+    /// The disk with the new files does not even let the batch be opened. A pipe that nobody writes to is as slow.
+    #[cfg(unix)]
+    #[test]
+    fn the_window_does_not_wait_for_the_new_files() {
+        let (dir, p) = crate::pages::put_back_unopened("slow-open", "a.heic");
+        let book = p.out().join(".stillmoves-imported");
+        let _ = std::fs::remove_file(&book);
+        let made = std::process::Command::new("mkfifo").arg(&book).status();
+        assert!(made.unwrap().success());
+        let stage = Mutex::new(begins(&dir));
+        let done = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                last_time(&dir, &stage, &|| {}, &|| {});
+                done.store(true, Ordering::SeqCst);
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(matches!(&*stage.try_lock().unwrap(), Stage::Opening));
+            assert!(!done.load(Ordering::SeqCst));
+            // both ends, so that this does not wait either; then it is closed, and that is the end of the file
+            let open = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&book);
+            std::thread::sleep(Duration::from_millis(100));
+            drop(open.unwrap());
+        });
+        assert!(matches!(&*lock(&stage), Stage::Resume(_)));
+        let _ = std::fs::remove_file(&book);
+        assert!(matches!(begins(&p.top.join("nothing")), Stage::Empty));
+    }
+
+    #[test]
+    fn what_runs_beside_the_window_holds_nobody_up_and_runs_once() {
+        let busy = Arc::new(AtomicBool::new(false));
+        let (go, gate) = channel::<()>();
+        let (tell, told) = channel();
+        let end = tell.clone();
+        beside(&busy, move || {
+            let let_go = gate.recv_timeout(Duration::from_secs(5)).is_ok();
+            let _ = end.send(let_go);
+        });
+        beside(&busy, move || {
+            let _ = tell.send(false);
+        });
+        go.send(()).expect("it was waited for");
+        assert_eq!(told.recv(), Ok(true));
+        assert!(told.recv().is_err(), "the second one ran too");
+        for _ in 0..500 {
+            if !busy.load(Ordering::SeqCst) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("busy for ever");
+    }
+
+    /// A click on a page that is out of date does nothing: its number is not the one of now.
+    #[test]
+    fn a_click_on_an_old_page_does_not_count() {
+        let (stage, round) = (Mutex::new(Stage::Empty), AtomicU64::new(7));
+        for (asked, counts) in [(6, false), (7, true), (8, false)] {
+            assert_eq!(current(&stage, &round, asked).is_some(), counts, "{asked}");
+        }
+        // something was put back, and with that the page of before is an old one
+        let (s, _p) = crate::pages::put_back_since("old-page", "a.heic");
+        let stage = Mutex::new(s);
+        let changed = || {
+            round.fetch_add(1, Ordering::SeqCst);
+        };
+        assert!(look_again(&stage, &changed));
+        assert!(current(&stage, &round, 7).is_none() && current(&stage, &round, 8).is_some());
     }
 
     #[test]

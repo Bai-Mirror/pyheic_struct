@@ -515,6 +515,7 @@ fn main() {
             #[cfg(target_os = "macos")]
             menu::build(&h, s.chinese())?;
             t.manage(App::new(h.clone(), dir, s.clone()));
+            h.state::<Arc<App>>().open();
             window(&h, &s)?;
             h.state::<Arc<App>>().told();
             Ok(())
@@ -540,6 +541,47 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::link;
+
+    /// The lines of this program from one mark to the next, without remarks and without spaces.
+    fn between(file: &str, from: &str, to: &str) -> String {
+        let (code, _) = file.split_once("\n#[cfg(test)]\nmod tests {").unwrap();
+        let (_, rest) = code.split_once(from).expect(from);
+        let (part, _) = rest.split_once(to).expect(to);
+        let lines = part.lines().filter(|l| !l.trim_start().starts_with("//"));
+        lines.flat_map(str::split_whitespace).collect()
+    }
+
+    /// No test can bring a real window to the front, or start the program. So these look at how that is written.
+    #[test]
+    fn the_window_looks_again_when_it_comes_to_the_front() {
+        let main = include_str!("main.rs");
+        let front = between(
+            main,
+            "WindowEvent::Focused(f) =>",
+            "WindowEvent::CloseRequested",
+        );
+        assert!(front.contains("if*f{a.back();}"), "{front}");
+        let app = include_str!("app.rs");
+        let back = between(app, "pub fn back(", "\n    }\n");
+        assert!(
+            back.contains("beside(&self.looking,move||me.look_again());"),
+            "{back}"
+        );
+    }
+    #[test]
+    fn the_program_begins_without_looking_at_originals() {
+        let main = include_str!("main.rs");
+        let setup = between(main, ".setup(|t| {", ".build(");
+        assert!(setup.contains(".open();window(&h,&s)?;"), "{setup}");
+        let app = include_str!("app.rs");
+        let new = between(app, "pub fn new(", "\n    }\n");
+        assert!(new.contains("letstage=begins(&dir);"), "{new}");
+        let open = between(app, "pub fn open(", "\n    }\n");
+        assert!(
+            open.contains("beside(&self.looking,move||{last_time("),
+            "{open}"
+        );
+    }
 
     #[test]
     fn only_three_addresses() {

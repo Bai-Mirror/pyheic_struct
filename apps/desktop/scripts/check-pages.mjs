@@ -444,6 +444,29 @@ async function comesBack(sessionId) {
   }
 }
 
+/** The batch of last time takes long to open: the window says so and offers nothing. Then it shows the batch, and what was sent earlier and comes later does not undo that. */
+async function opens(sessionId) {
+  const s = (m, p) => send(m, p, sessionId), rest = pages.find(p => p.state.stage === 'resume').state;
+  for (const zh of [true, false]) for (const os of ['mac', 'win']) {
+    const me = ++turn, early = { ...rest, stage: 'opening', zh, os, round: 0, tally: Object.fromEntries(Object.entries(rest.tally).map(([k, v]) => [k, typeof v === 'number' ? 0 : Array.isArray(v) ? [] : v && typeof v === 'object' ? {} : v])), source: '', dests: [] }, late = { ...rest, zh, os, round: 1 };
+    const { identifier } = await s('Page.addScriptToEvaluateOnNewDocument', { source: `(${program})(${JSON.stringify({ state: early, lists: {}, os, zh, me })})` });
+    await s('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/index.html` });
+    const run = async expression => { const r = await s('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
+    for (let i = 0; !await run(`window.__ready === ${me}`).catch(() => false); i++) { if (i > 1500) throw new Error('the batch of last time: never ready'); await new Promise(r => setTimeout(r, 20)); }
+    const [a, b, c] = await run(`(${async (early, late) => {
+      const main = document.querySelector('#main'), nap = async () => { for (let i = 0; i < 6; i++) await new Promise(r => setTimeout(r, 0)); };
+      const see = () => ({ text: main.innerText, acts: main.querySelectorAll('[data-act]').length }), all = [see()];
+      for (const p of [late, early]) { window.__take({ payload: p }); await nap(); all.push(see()); }
+      return all;
+    }})(${JSON.stringify(early)}, ${JSON.stringify(late)})`);
+    await s('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+    if (process.env.STILLMOVES_SHOT) { await run(`window.__take({ payload: ${JSON.stringify({ ...early, round: 2 })} })`); fs.writeFileSync(`${process.env.STILLMOVES_SHOT}-opening-${zh}-${os}.png`, Buffer.from((await s('Page.captureScreenshot')).data, 'base64')); }
+    if (!(zh ? /正在打开上次那批/ : /Opening the last batch/).test(a.text) || a.acts || /undefined|null/.test(a.text)) bad.push(`while the last batch is opened: ${JSON.stringify(a)}`);
+    if (!b.acts || b.text === a.text) bad.push(`the last batch is open: ${JSON.stringify(b)}`);
+    if (c.text !== b.text) bad.push(`an old word came late: ${JSON.stringify(c)}`);
+  }
+}
+
 /** English that does not go with its number: “1 photos”, “2 photo”, “1 photo stay”, “the 1 that lose”. */
 function numbers(text) {
   const nouns = 'photo|original|file|pair|folder|link|movie|path|disk', verbs = 'are|were|have|stay|lose|lack|share|go|need|do';
@@ -521,6 +544,7 @@ try {
   words = await grammar(await tab(), false) + await grammar(await tab(), true);
   await spaces(await tab());
   await comesBack(await tab());
+  await opens(await tab());
   await Promise.all(Array.from({ length: 4 }, async () => { const t = await tab(); for (let j; (j = todo.shift());) { await look(t, ...j); count++; } }));
 } finally {
   const over = new Promise(ok => browser.on('exit', ok));
