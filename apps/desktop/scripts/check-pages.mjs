@@ -48,8 +48,10 @@ function program({ state, lists, os, zh, me }) {
   const mark = () => { const e = document.documentElement; if (e) { e.dataset.os = os; e.lang = zh ? 'zh-CN' : 'en'; } return !!e; };
   if (!mark()) new MutationObserver((_, m) => { if (mark()) m.disconnect(); }).observe(document, { childList: true });
   const codes = r => [r.why ?? r.code].concat((r.notes ?? []).map(n => n.code), r.keep ? 'keep' : 'minor');
+  // what the batch has come to later on
+  window.__later = l => { lists = l; };
   window.__TAURI__ = {
-    event: { listen: async () => {} },
+    event: { listen: async (n, f) => { if (n === 'state') window.__take = f; } },
     core: {
       invoke: async (n, a) => {
         if (n === 'state') return structuredClone(state);
@@ -176,6 +178,13 @@ async function look(sessionId, { name, state, lists, truth, then, again, goes, t
     // what is known to be in the trash is named, and that it can be put back
     if (there?.went.length && l) { seen[`${k}, and its movie went`] = 1; if (!there.went.every(f => l.includes(f)) || !(zh ? /已经移到.*可以放回原处/ : /has moved to .* can be put back/).test(l)) wrong(`${k}: does not say that ${there.went} can be put back`); }
     if (l && !there.went.length && (zh ? /可以放回原处/ : /can be put back/).test(l)) wrong(`${k}: says that something can be put back`);
+  }
+  // one that was missing and is there again: that is said wherever it counts, and what is in the list agrees
+  if (T.stay_by.back && !busy) {
+    seen[`${state.stage} says back`] = 1;
+    if (state.stage !== 'finished' && !(zh ? /放回原处了/ : /back in place/i).test(text)) wrong('not a word about the one that is back');
+    if (state.stage === 'finished' && !(zh ? /放回原处了/ : /back in place/i).test(text)) wrong('the bill does not say that one is back');
+    if (lists.stays.filter(r => r.why === 'back').length !== T.stay_by.back) wrong('the list does not have the one that is back');
   }
   if (T.stay_by.swapped && !busy) { seen.swapped = 1; if (!away && !(zh ? /又有了/ : /there again/).test(text)) wrong('not a word about the MOV that is there again'); }
   if (away && T.cut && (!(zh ? /就说不准它怎么样了/ : /it stays uncertain/).test(text) || (zh ? /也会跟着移/ : /the other follows/).test(text))) wrong('promises something about the one that cannot be looked at');
@@ -333,8 +342,8 @@ async function layout(sessionId) {
   const at = (i, o) => ({ i, name: `20261224_${100000 + i}.heic`, folder: 'DCIM/Camera/2026 New Zealand', detail: '', retry: true, ...o });
   const by = l => Object.fromEntries(l.map(c => [c, 1])), base = pages.find(p => p.state.stage === 'finished' && p.state.plan.trash).state;
   const [problems, stays, losses, hints] = ['problem', 'stay', 'loss', 'hint'].map(codes);
-  if (problems.length < 15 || stays.length < 22 || losses.length < 16 || hints.length < 4) bad.push('the reasons were not found in text.js');
-  const T = { ...base.tally, total: 60, done: 40, failed: 20, before: 0, before_by: {}, failed_by: by(problems.filter(c => c !== 'coming')), stayed: 22, stay_by: by(stays), keep: 9, keep_by: by(losses), hinted: 4, hint_by: by(hints), skipped: 1, vanished: 1, minor: 1, to_move: 0 };
+  if (problems.length < 15 || stays.length < 23 || losses.length < 16 || hints.length < 4) bad.push('the reasons were not found in text.js');
+  const T = { ...base.tally, total: 60, done: 40, failed: 20, before: 0, before_by: {}, failed_by: by(problems.filter(c => c !== 'coming')), stayed: 23, stay_by: by(stays), keep: 9, keep_by: by(losses), hinted: 4, hint_by: by(hints), skipped: 1, vanished: 1, minor: 1, to_move: 0 };
   const lists = {
     problems: problems.map((code, i) => at(i, { code })), stays: stays.map((why, i) => at(i, { why, made: [] })),
     losses: losses.map((code, i) => at(i, { keep: true, notes: [{ code, important: true, detail: 'x' }] })), hints: hints.map((code, i) => at(i, { notes: [{ code, detail: 'x' }] })),
@@ -358,6 +367,31 @@ async function layout(sessionId) {
   }
   await send('Emulation.clearDeviceMetricsOverride', {}, sessionId);
   return tags;
+}
+
+/** The list of what is missing is open while the user puts it back: title, rows and choices follow. */
+async function comesBack(sessionId) {
+  const s = (m, p) => send(m, p, sessionId), of = n => pages.find(p => p.name === n && p.state.stage === 'resume');
+  const was = of('killed right after b.MOV / opened again'), now = of('killed right after b.MOV, seen, then put back, new window / opened again');
+  for (const zh of [true, false]) {
+    const me = ++turn, book = p => Object.fromEntries(Object.entries(p.lists).map(([k, rows]) => [k, { rows }])), st = p => ({ ...p.state, zh, os: 'mac' });
+    const { identifier } = await s('Page.addScriptToEvaluateOnNewDocument', { source: `(${program})(${JSON.stringify({ state: st(was), lists: book(was), os: 'mac', zh, me })})` });
+    await s('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/index.html` });
+    const run = async expression => { const r = await s('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
+    for (let i = 0; !await run(`window.__ready === ${me}`).catch(() => false); i++) { if (i > 1500) throw new Error('the list: never ready'); await new Promise(r => setTimeout(r, 20)); }
+    const [a, b] = await run(`(${async (book, state) => {
+      const main = document.querySelector('#main'), nap = async () => { for (let i = 0; i < 6; i++) await new Promise(r => setTimeout(r, 0)); };
+      const see = () => ({ text: main.innerText, rows: main.querySelectorAll('[data-row]').length, pressed: main.querySelectorAll('.rn-chip[aria-pressed="true"]').length, list: !!main.querySelector('#list:not([hidden])') });
+      main.querySelector('[data-act="stays:vanished"]').click(); await nap();
+      const first = see();
+      window.__later(book); window.__take({ payload: state }); await nap();
+      return [first, see()];
+    }})(${JSON.stringify(book(now))}, ${JSON.stringify(st(now))})`);
+    await s('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+    const lost = zh ? /下落不明/ : /Not accounted for/, back = zh ? /放回原处了/ : /Back in place/;
+    if (a.rows !== 1 || !a.list || !lost.test(a.text)) bad.push(`the list of what is missing: ${JSON.stringify(a)}`);
+    if (b.rows !== now.lists.stays.length || !b.list || b.pressed || lost.test(b.text) || !back.test(b.text)) bad.push(`the list after it came back: ${JSON.stringify(b)}`);
+  }
 }
 
 /** English that does not go with its number: “1 photos”, “2 photo”, “1 photo stay”, “the 1 that lose”. */
@@ -391,7 +425,7 @@ async function grammar(sessionId) {
       want[stage]++;
     }
   }
-  const me = ++turn, { identifier } = await s('Page.addScriptToEvaluateOnNewDocument', { source: `(${program})(${JSON.stringify({ state: todo[0], lists: {}, os: 'mac', zh: false, me })}); window.__TAURI__.event.listen = async (n, f) => { if (n === 'state') window.__take = f; };` });
+  const me = ++turn, { identifier } = await s('Page.addScriptToEvaluateOnNewDocument', { source: `(${program})(${JSON.stringify({ state: todo[0], lists: {}, os: 'mac', zh: false, me })})` });
   await s('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/index.html` });
   const run = async expression => { const r = await s('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
   for (let i = 0; !await run(`window.__ready === ${me}`).catch(() => false); i++) { if (i > 1500) throw new Error('the numbers: never ready'); await new Promise(r => setTimeout(r, 20)); }
@@ -429,6 +463,7 @@ const todo = jobs.filter(([p, , win]) => !win || p.state.plan.place !== 'library
 try {
   tags = await layout(await tab());
   words = await grammar(await tab());
+  await comesBack(await tab());
   await Promise.all(Array.from({ length: 4 }, async () => { const t = await tab(); for (let j; (j = todo.shift());) { await look(t, ...j); count++; } }));
 } finally {
   const over = new Promise(ok => browser.on('exit', ok));
@@ -437,6 +472,6 @@ try {
 }
 
 // what has to have been tried, or the checks above mean nothing
-for (const need of ['source_denied', 'swapped', 'finished says vanished', 'resume says vanished', 'finished says altered', 'resume says altered', 'finished says unseen', 'stopped says altered', 'stopped says unseen', 'altered, and its movie went', 'unseen, and its movie went', 'before', 'stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal', 'finished, tried again: moves', 'finished, tried again: stays', 'finished, tried again: others', 'stopped, tried again: others', 'stopped after converting', 'resume after converting', 'stopped, stopped here', 'resume, stopped here', 'working convert, stopped here', 'working import, stopped here', 'stopped, moves', 'resume, moves', 'working convert, moves', 'working import, moves', 'working move, moves', 'stopped, moves nothing', 'resume, moves nothing', 'stopped, some wait', 'resume, some wait', 'losses, stopped here', 'unnoted', 'unnoted, stopped here before', 'unnoted, one is lost', 'Photos first, others left']) if (!seen[need]) bad.push(`never tried: ${need}`);
+for (const need of ['source_denied', 'resume says back', 'stopped says back', 'finished says back', 'swapped', 'finished says vanished', 'resume says vanished', 'finished says altered', 'resume says altered', 'finished says unseen', 'stopped says altered', 'stopped says unseen', 'altered, and its movie went', 'unseen, and its movie went', 'before', 'stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal', 'finished, tried again: moves', 'finished, tried again: stays', 'finished, tried again: others', 'stopped, tried again: others', 'stopped after converting', 'resume after converting', 'stopped, stopped here', 'resume, stopped here', 'working convert, stopped here', 'working import, stopped here', 'stopped, moves', 'resume, moves', 'working convert, moves', 'working import, moves', 'working move, moves', 'stopped, moves nothing', 'resume, moves nothing', 'stopped, some wait', 'resume, some wait', 'losses, stopped here', 'unnoted', 'unnoted, stopped here before', 'unnoted, one is lost', 'Photos first, others left']) if (!seen[need]) bad.push(`never tried: ${need}`);
 console.log(`${pages.length} endings, ${count} pages, ${tags} labels measured, ${words} texts with numbers, lists opened: ${Object.entries(seen).map(x => x.join(' ')).join(', ')}`);
 if (bad.length) { console.error(bad.join('\n')); process.exit(1); }

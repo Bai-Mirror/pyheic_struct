@@ -192,6 +192,7 @@ pub fn opened(dir: &Path) -> Stage {
         return Stage::Empty;
     }
     j.check();
+    j.recheck();
     let j = Arc::new(j);
     if j.closed() {
         // that was all that was missing, and nobody has seen the result yet
@@ -206,6 +207,91 @@ pub fn opened(dir: &Path) -> Stage {
 fn stays(stage: &Mutex<Stage>, f: &Filter, from: usize) -> Option<Page<StayRow>> {
     let job = lock(stage).job()?.clone();
     Some(job.stays(f, from, PAGE))
+}
+
+/// It was open what had become of an original, and now it is not any more: what the window shows then. `None`: the same
+/// as before.
+fn cleared(s: &Stage) -> Option<Stage> {
+    let (Stage::Stopped(j, Stop::Vanished) | Stage::Resume(j)) = s else {
+        return None;
+    };
+    if j.closed() {
+        return Some(Stage::Finished(j.clone()));
+    }
+    let still = matches!(s, Stage::Resume(_)) || j.tally().vanished > 0;
+    (!still).then(|| Stage::Stopped(j.clone(), Stop::Paused))
+}
+
+/// The user may have put back what was missing. Looks and reads while nothing is locked, and says what is new only if
+/// the batch still rests: if it goes on, that is because of what the user has seen, and that must not change what it
+/// moves. True if the window has something new to show.
+fn look_again(stage: &Mutex<Stage>, changed: &dyn Fn()) -> bool {
+    let rests = |s: &Stage| match s {
+        Stage::Working(_) | Stage::Scanning(_) => None,
+        s => s.job().cloned(),
+    };
+    let Some(job) = rests(&lock(stage)) else {
+        return false;
+    };
+    let seen = job.look_again();
+    if seen.is_empty() {
+        return false;
+    }
+    let mut g = lock(stage);
+    if !rests(&g).is_some_and(|j| Arc::ptr_eq(&j, &job)) || !job.tell(seen) {
+        return false;
+    }
+    let new = cleared(&g);
+    let over = new.is_some() && job.closed();
+    if let Some(s) = new {
+        *g = s;
+    }
+    changed();
+    drop(g);
+    if over {
+        let _ = job.clear_out();
+    }
+    true
+}
+
+/// What the window shows when the work has come to an end. What is missing may be back by then.
+fn rested(j: &Arc<Job>, stop: Stop) -> Stage {
+    let s = match stop {
+        Stop::Finished => return Stage::Finished(j.clone()),
+        s => Stage::Stopped(j.clone(), s),
+    };
+    if stop != Stop::Vanished || !j.recheck() {
+        return s;
+    }
+    let new = cleared(&s).unwrap_or(s);
+    if matches!(new, Stage::Finished(_)) {
+        let _ = j.clear_out();
+    }
+    new
+}
+
+/// The user is done with a batch. That looks at originals and may take long, so the stage is not locked meanwhile, but
+/// nothing else may happen to the batch either. False if it is not the time for it.
+fn leave_with(
+    stage: &Mutex<Stage>,
+    changed: &dyn Fn(),
+    fits: &dyn Fn(&Stage) -> bool,
+    next: &dyn Fn(&Stage) -> Stage,
+) -> bool {
+    let old = {
+        let mut g = lock(stage);
+        if !fits(&g) {
+            return false;
+        }
+        changed();
+        let busy = g.job().map_or(Stage::Empty, |j| Stage::Working(j.clone()));
+        std::mem::replace(&mut *g, busy)
+    };
+    let new = next(&old);
+    let mut g = lock(stage);
+    *g = new;
+    changed();
+    true
 }
 
 /// What is known of an original of which nobody can say where it is, for the notification.
@@ -309,6 +395,8 @@ pub struct App {
     /// See `Snapshot`. Only changed while `stage` is locked.
     round: AtomicU64,
     bins: Mutex<Bins>,
+    /// A thread is looking whether something was put back.
+    looking: AtomicBool,
     /// The system is asking the user about Photos.
     asking: AtomicBool,
     handed: Mutex<Handed>,
@@ -340,6 +428,7 @@ impl App {
             last: AtomicBool::new(false),
             round: AtomicU64::new(0),
             bins: Mutex::default(),
+            looking: AtomicBool::new(false),
             asking: AtomicBool::new(false),
             handed: Mutex::default(),
             control: Control::default(),
@@ -528,17 +617,21 @@ impl App {
 
     /// Back to the empty window, or to the result if there is something to tell. Files that were made stay.
     pub fn reset(&self) {
-        {
-            let mut g = lock(&self.stage);
-            if matches!(&*g, Stage::Working(_) | Stage::Scanning(_)) || lock(&self.handed).running {
-                return;
-            }
-            let next = left(&g, &SystemTrash);
-            *g = next;
-            self.changed();
+        let fits = |s: &Stage| {
+            !matches!(s, Stage::Working(_) | Stage::Scanning(_)) && !lock(&self.handed).running
+        };
+        if !self.leave_with(&fits, &|s| left(s, &SystemTrash)) {
+            return;
         }
         *lock(&self.handed) = Handed::default();
         self.told();
+        self.leave_if_closing();
+    }
+
+    fn leave_with(&self, fits: &dyn Fn(&Stage) -> bool, next: &dyn Fn(&Stage) -> Stage) -> bool {
+        // in case the window is drawn meanwhile
+        *lock(&self.live) = Live::default();
+        leave_with(&self.stage, &|| self.changed(), fits, next)
     }
 
     // ---- what, where to, and what about the originals ----
@@ -643,8 +736,15 @@ impl App {
             me.told();
         });
     }
-    /// The user may have been in the system's settings meanwhile.
-    pub fn back(&self) {
+    /// The user may have been in the system's settings meanwhile, or in the trash.
+    pub fn back(self: &Arc<Self>) {
+        if !self.looking.swap(true, Ordering::SeqCst) {
+            let me = self.clone();
+            std::thread::spawn(move || {
+                me.look_again();
+                me.looking.store(false, Ordering::SeqCst);
+            });
+        }
         let photos = matches!(&*lock(&self.stage), Stage::Review(_))
             && lock(&self.plan).place == Where::Library;
         if photos {
@@ -826,16 +926,17 @@ impl App {
             };
             let stop = job.work(&me.control, &SystemPhotos, &SystemTrash, &mut told);
             lock(&me.handed).running = false;
-            let end = match stop {
-                Stop::Finished => Stage::Finished(job.clone()),
-                s => Stage::Stopped(job.clone(), s),
+            let end = rested(&job, stop);
+            let now = match &end {
+                Stage::Stopped(_, s) => *s,
+                _ => Stop::Finished,
             };
             me.set(end);
             if me.leave_if_closing() {
                 return;
             }
             if stop != Stop::Paused {
-                me.call_user(stop, &job);
+                me.call_user(now, &job);
             }
         });
     }
@@ -848,41 +949,56 @@ impl App {
 
     /// Show the result as it is now. False if it could not be noted that the user stopped here.
     pub fn stop_here(&self) -> bool {
-        let mut g = lock(&self.stage);
-        let job = match &*g {
-            Stage::Stopped(j, _) | Stage::Resume(j) => j.clone(),
-            _ => return true,
+        let fits = |s: &Stage| matches!(s, Stage::Stopped(..) | Stage::Resume(_));
+        let next = |s: &Stage| {
+            s.job()
+                .map_or(Stage::Empty, |j| halted(j.clone(), &SystemTrash))
         };
-        *g = halted(job, &SystemTrash);
-        let noted = !matches!(&*g, Stage::Stopped(..));
-        drop(g);
+        if !self.leave_with(&fits, &next) {
+            return true;
+        }
+        let noted = !matches!(&*lock(&self.stage), Stage::Stopped(..));
         self.told();
+        self.leave_if_closing();
         noted
     }
 
     /// Go on with what was left when the user stopped, or tried others only.
-    pub fn rest(self: &Arc<Self>) {
+    pub fn rest(self: &Arc<Self>, round: u64) -> bool {
         let mut g = lock(&self.stage);
+        if self.stale(round) {
+            return false;
+        }
         let job = match &*g {
             Stage::Finished(j) if !lock(&self.handed).running => j.clone(),
-            _ => return,
+            _ => return true,
         };
         let t = job.tally();
         if t.left == 0 && !t.stay_by.contains_key("stopped") {
-            return;
+            return true;
         }
         if job.take().is_err() {
-            return;
+            return true;
         }
         *g = Stage::Working(job.clone());
         drop(g);
         self.work(job);
+        true
+    }
+
+    /// Is the page that the user clicked in out of date? Going on may move other originals than it said, once
+    /// something that was missing is back. Only while `stage` is locked.
+    fn stale(&self, round: u64) -> bool {
+        round != self.round.load(Ordering::SeqCst)
     }
 
     /// `None`: not now. Otherwise how many are solved; the work on them has begun.
-    pub fn retry(self: &Arc<Self>, f: &Filter) -> Option<u64> {
+    pub fn retry(self: &Arc<Self>, f: &Filter, round: u64) -> Option<u64> {
         let (job, back) = {
             let mut g = lock(&self.stage);
+            if self.stale(round) {
+                return None;
+            }
             let (j, back) = match &*g {
                 Stage::Finished(j) => (j.clone(), Stage::Finished(j.clone())),
                 Stage::Stopped(j, s) => (j.clone(), Stage::Stopped(j.clone(), *s)),
@@ -993,6 +1109,12 @@ impl App {
         }
     }
 
+    fn look_again(&self) {
+        if look_again(&self.stage, &|| self.changed()) {
+            self.told();
+        }
+    }
+
     // ---- lists ----
 
     pub fn problems(&self, f: &Filter, from: usize) -> Option<Page<Row>> {
@@ -1024,6 +1146,9 @@ impl App {
         }
     }
     pub fn stays(&self, f: &Filter, from: usize) -> Option<Page<StayRow>> {
+        if from == 0 {
+            self.look_again();
+        }
         stays(&self.stage, f, from)
     }
     pub fn path_of(&self, i: u32) -> Option<PathBuf> {
@@ -1072,12 +1197,13 @@ impl App {
     /// What was not handed to Photos yet, once more. After a batch that went into a folder, this only adds to
     /// Photos and changes nothing else. After one that was meant for Photos, it finishes that: clears out what
     /// Photos took, and moves originals if they were to be moved.
-    pub fn import(self: &Arc<Self>) {
+    pub fn import(self: &Arc<Self>, round: u64) {
         if cfg!(not(target_os = "macos")) {
             return;
         }
         let mut g = lock(&self.stage);
         let job = match &*g {
+            _ if self.stale(round) => return,
             Stage::Finished(j) if !lock(&self.handed).running => j.clone(),
             _ => return,
         };
@@ -1114,9 +1240,10 @@ impl App {
     }
 
     /// Photos is out of the question after all: what was made for it stays in the new folder.
-    pub fn keep_files(self: &Arc<Self>) {
+    pub fn keep_files(self: &Arc<Self>, round: u64) {
         let mut g = lock(&self.stage);
         let job = match &*g {
+            _ if self.stale(round) => return,
             Stage::Stopped(j, _) => j.clone(),
             Stage::Finished(j) if !lock(&self.handed).running => j.clone(),
             _ => return,
@@ -1245,6 +1372,122 @@ mod tests {
         let ids = lock(&stage).job().unwrap().stay_ids(&all);
         assert_eq!((ids, looked.load(Ordering::SeqCst)), (vec![rows[0].i], 1));
         stillmoves_batch::LOOKING.set(None);
+    }
+
+    /// Whoever looks at an original now fails if the window or the batch is locked. Counts how often.
+    fn nothing_locked(stage: &Arc<Mutex<Stage>>) -> Arc<AtomicU64> {
+        let looked = Arc::new(AtomicU64::new(0));
+        let (s, n) = (stage.clone(), looked.clone());
+        stillmoves_batch::LOOKING.set(Some(Box::new(move || {
+            n.fetch_add(1, Ordering::SeqCst);
+            let job = s.try_lock().expect("the window waits").job().cloned();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || tx.send(job.unwrap().tally().total));
+            let answer = rx.recv_timeout(Duration::from_secs(5));
+            answer.expect("the batch waits");
+        })));
+        looked
+    }
+    fn missing(s: &Mutex<Stage>) -> (u64, Option<u64>) {
+        let t = lock(s).job().unwrap().tally();
+        (t.vanished, t.stay_by.get("back").copied())
+    }
+
+    /// The user puts a missing original back: the window finds out by itself, waits for nothing meanwhile, and moves
+    /// nothing because of it.
+    #[test]
+    fn what_is_back_is_seen_while_nothing_waits() {
+        for (k, last) in ["a.heic", "b.MOV"].into_iter().enumerate() {
+            for stopped in [false, true] {
+                let (s, p) = crate::pages::put_back_since(&format!("seen-{k}-{stopped}"), last);
+                let job = s.job().unwrap().clone();
+                let s = match stopped {
+                    true => Stage::Stopped(job.clone(), Stop::Vanished),
+                    false => s,
+                };
+                let files = p.originals();
+                let stage = Arc::new(Mutex::new(s));
+                assert_eq!(missing(&stage), (1, None));
+                let told = AtomicU64::new(0);
+                let changed = || {
+                    told.fetch_add(1, Ordering::SeqCst);
+                };
+
+                // while the work goes on, what the user has read stays true
+                let rests = std::mem::replace(&mut *lock(&stage), Stage::Working(job.clone()));
+                assert!(!look_again(&stage, &changed) && missing(&stage) == (1, None));
+                *lock(&stage) = rests;
+
+                let looked = nothing_locked(&stage);
+                assert!(look_again(&stage, &changed), "{last}");
+                assert!(looked.load(Ordering::SeqCst) > 0);
+                assert_eq!(
+                    (missing(&stage), told.load(Ordering::SeqCst)),
+                    ((0, Some(1)), 1)
+                );
+                let now = match &*lock(&stage) {
+                    Stage::Stopped(_, s) => Some(*s),
+                    Stage::Resume(_) => None,
+                    s => panic!("{}", s.name()),
+                };
+                assert_eq!(now, stopped.then_some(Stop::Paused));
+                assert!(!look_again(&stage, &changed), "said twice");
+                assert_eq!(p.originals(), files);
+                stillmoves_batch::LOOKING.set(None);
+            }
+        }
+    }
+
+    /// “Stop Here” and “Choose Others” look as well, and see it, too.
+    #[test]
+    fn leaving_looks_again_while_nothing_waits() {
+        for here in [true, false] {
+            let (s, p) = crate::pages::put_back_since(&format!("leave-{here}"), "b.MOV");
+            let job = s.job().unwrap().clone();
+            let files = p.originals();
+            let stage = Arc::new(Mutex::new(s));
+            let looked = nothing_locked(&stage);
+            let bin = crate::pages::bin(&p);
+            let fits = |s: &Stage| matches!(s, Stage::Resume(_));
+            let next = |s: &Stage| {
+                // nothing else can be done to it meanwhile
+                assert!(matches!(&*lock(&stage), Stage::Working(_)));
+                match here {
+                    true => halted(job.clone(), &bin),
+                    false => left(s, &bin),
+                }
+            };
+            assert!(leave_with(&stage, &|| {}, &fits, &next));
+            assert!(looked.load(Ordering::SeqCst) > 0);
+            let t = job.tally();
+            assert_eq!((t.vanished, t.stay_by.get("back")), (0, Some(&1)));
+            assert!(job.ended() && p.originals() == files);
+            assert!(!leave_with(&stage, &|| {}, &fits, &next), "twice");
+            stillmoves_batch::LOOKING.set(None);
+        }
+    }
+
+    /// Two have looked at the same time: only the first one's word counts, as something may have happened since.
+    #[test]
+    fn what_was_seen_too_early_is_not_written_down() {
+        let (s, _p) = crate::pages::put_back_since("early", "a.heic");
+        let job = s.job().unwrap();
+        let (first, second) = (job.look_again(), job.look_again());
+        assert!(job.tell(first));
+        assert!(!job.tell(second));
+    }
+
+    /// The work stops because an original is missing, and by then it is back.
+    #[test]
+    fn work_ends_with_what_is_true_then() {
+        let (s, p) = crate::pages::put_back_since("rested", "a.heic");
+        let job = s.job().unwrap();
+        let end = rested(job, Stop::Vanished);
+        assert!(matches!(end, Stage::Stopped(_, Stop::Paused)));
+        assert_eq!(job.tally().stay_by.get("back"), Some(&1));
+        assert!(p.originals().contains(&"a.heic".into()));
+        let end = rested(job, Stop::DiskFull);
+        assert!(matches!(end, Stage::Stopped(_, Stop::DiskFull)));
     }
 
     #[test]

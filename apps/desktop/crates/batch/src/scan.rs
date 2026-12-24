@@ -758,7 +758,8 @@ impl Collect {
             let movie = e.movie.as_ref().and_then(path);
             let files: Vec<PathBuf> = path(&e.file).into_iter().chain(movie).collect();
             let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-            books::key(&files).ok()
+            let sums: std::io::Result<Vec<_>> = files.iter().map(|f| books::sum(f)).collect();
+            sums.ok().map(|s| books::key(&s))
         });
         let (mut seen, mut twins) = (HashSet::new(), HashSet::new());
         for (i, k) in list.into_iter().zip(keys) {

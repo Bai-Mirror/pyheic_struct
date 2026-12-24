@@ -154,12 +154,12 @@ fn stop_here(a: S) -> bool {
     a.stop_here()
 }
 #[tauri::command(async)]
-fn rest(a: S) {
-    a.rest();
+fn rest(a: S, round: u64) -> bool {
+    a.rest(round)
 }
 #[tauri::command(async)]
-fn retry(a: S, filter: Filter) -> Option<u64> {
-    a.retry(&filter)
+fn retry(a: S, filter: Filter, round: u64) -> Option<u64> {
+    a.retry(&filter, round)
 }
 #[tauri::command(async)]
 fn problems(a: S, filter: Filter, from: usize) -> Option<Page<Row>> {
@@ -284,12 +284,12 @@ fn open_link(name: String) -> bool {
 }
 
 #[tauri::command(async)]
-fn import(a: S) {
-    a.import();
+fn import(a: S, round: u64) {
+    a.import(round);
 }
 #[tauri::command(async)]
-fn keep_files(a: S) {
-    a.keep_files();
+fn keep_files(a: S, round: u64) {
+    a.keep_files(round);
 }
 
 #[tauri::command(async)]

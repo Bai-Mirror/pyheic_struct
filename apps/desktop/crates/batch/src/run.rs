@@ -309,7 +309,9 @@ impl Run<'_> {
         }
         let files = std::iter::once(&t.file).chain(&t.movie);
         let files: Vec<&Path> = files.map(PathBuf::as_path).collect();
-        let key = books::key(&files).map_err(|e| self.source_trouble(fault(&e), e.to_string()))?;
+        let from: std::io::Result<Vec<_>> = files.iter().map(|f| books::sum(f)).collect();
+        let from = from.map_err(|e| self.source_trouble(fault(&e), e.to_string()))?;
+        let key = books::key(&from);
         let claim = self.results.claim(&key);
         let place = |folder: &Path, stem: &OsStr| t.e.results(&self.to.join(folder), stem);
         // the same content has a result already, under whatever name
@@ -320,6 +322,7 @@ impl Run<'_> {
                     pair: m.pair,
                     known: !self.ours(t),
                     sums: m.sums,
+                    from,
                     lost: m.lost,
                     // notes of an older version have no hints; those depend on the original alone
                     hints: if m.hints.is_empty() {
@@ -346,6 +349,7 @@ impl Run<'_> {
             let r = self.dest_trouble(fault(&e), e.to_string());
             r.unwrap_or_else(|()| One(Code::Other, e.to_string()))
         })?;
+        made.from = from;
         claim.note(&stem, &made);
         // The spoiled ones stay where they are; this one has another name. Said once, for this batch.
         made.lost.extend(spoiled.iter().map(|f| Note {
@@ -459,6 +463,7 @@ impl Run<'_> {
             pair: saved.content_id,
             known: saved.outcome == Outcome::AlreadyDone && !self.ours(t),
             sums: vec![],
+            from: vec![],
             lost,
             hints,
         };

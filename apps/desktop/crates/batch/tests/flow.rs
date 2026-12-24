@@ -1075,7 +1075,10 @@ fn gone_without_a_trace_stops_everything() {
 
 /// Killed right after `last` went, before anybody noted where. The trash is emptied then.
 fn killed_after(p: &Place, last: &'static str) -> Job {
-    let j = p.job(trash());
+    killed_with(p, last, trash())
+}
+fn killed_with(p: &Place, last: &'static str, plan: Plan) -> Job {
+    let j = p.job(plan);
     let mut bin = Bin::new(p);
     bin.after = Some(Box::new({
         let freeze = p.freeze();
@@ -1720,4 +1723,192 @@ fn what_cannot_be_looked_at_is_not_judged() {
         assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
         assert_eq!((j.tally().moved, p.originals().len()), (1, 0));
     }
+}
+
+/// The user puts back what the trash took last.
+fn put_back(p: &Place, f: &str) {
+    let from = p.top.join("trash");
+    let mut all = fs::read_dir(&from).unwrap().map(|f| f.unwrap().path());
+    let it = all.find(|x| name(x).ends_with(f)).unwrap();
+    fs::rename(it, p.src.join(f)).unwrap();
+}
+/// Another file with the size and the date of this one.
+fn forge(f: &Path) {
+    let time = fs::metadata(f).unwrap().modified().unwrap();
+    let mut d = fs::read(f).unwrap();
+    *d.last_mut().unwrap() ^= 1;
+    fs::write(f, d).unwrap();
+    let f = fs::File::options().write(true).open(f).unwrap();
+    f.set_modified(time).unwrap();
+}
+/// Why the first original stays, and how many are not accounted for.
+fn said(j: &Job) -> (String, u64) {
+    let r = j.stays(&all(), 0, 9).rows.remove(0);
+    (r.why, j.tally().vanished)
+}
+/// Notes as 1.1.0 wrote them.
+fn as_1_1_0(p: &Place) {
+    let log = p.top.join("frozen").join("batch.jsonl");
+    let text = fs::read_to_string(&log).unwrap();
+    let lines = text.lines().map(|l| {
+        let mut l: serde_json::Value = serde_json::from_str(l).unwrap();
+        l.as_object_mut().unwrap().remove("from");
+        if let Some(e) = l.get_mut("e").and_then(|e| e.as_object_mut()) {
+            e.remove("from");
+        }
+        format!("{l}\n")
+    });
+    let new: String = lines.collect();
+    assert!(text.contains("\"from\"") && !new.contains("\"from\""));
+    fs::write(&log, new).unwrap();
+}
+
+/// Killed right after a file went, before that was noted, and then the user put it back: that is what is said, and
+/// nothing moves because of it.
+#[test]
+fn what_was_put_back_is_not_missing_any_more() {
+    let plans = [
+        trash(),
+        Plan {
+            trash: true,
+            ..beside()
+        },
+    ];
+    for (k, last) in ["a.heic", "b.MOV"].into_iter().enumerate() {
+        for (n, plan) in plans.iter().enumerate() {
+            for old in [false, true] {
+                let p = Place::new(&format!("back-{k}-{n}-{old}"));
+                match last {
+                    "a.heic" => drop(p.put("a.heic", &samsung(1))),
+                    _ => live(&p, "b", 2),
+                }
+                p.put("c.heic", &samsung(3));
+                let before = p.originals();
+                drop(killed_with(&p, last, plan.clone()));
+                if old {
+                    as_1_1_0(&p);
+                }
+                let j = p.thawed();
+                j.check();
+                assert_eq!(said(&j), ("vanished".into(), 1), "{last}");
+                assert!(!j.recheck(), "nothing is new");
+                put_back(&p, last);
+                // beside originals, 1.1.0 noted nothing that the content could be compared with
+                if old && n == 1 {
+                    assert!(!j.recheck());
+                    assert_eq!(said(&j), ("vanished".into(), 1));
+                    continue;
+                }
+                assert!(j.recheck());
+                assert_eq!(said(&j), ("back".into(), 0), "{last}");
+                assert_eq!((j.tally().stayed, j.tally().to_move), (2, 1));
+                assert!(
+                    p.originals()
+                        .iter()
+                        .filter(|f| before.contains(f))
+                        .eq(&before)
+                );
+                // nothing more to say, and it is still known in the next window
+                assert!(!j.recheck());
+                drop(j);
+                let j = p.thawed();
+                assert_eq!(said(&j), ("back".into(), 0));
+                // when the user goes on, the others move, but never this one
+                let bin = Bin::new(&p);
+                assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
+                assert_eq!(bin.names(), ["c.heic"]);
+                assert!(p.src.join(last).is_file() && j.closed());
+            }
+        }
+    }
+}
+
+/// Something is there again, but it is not what went, or nobody can tell.
+#[test]
+fn it_is_not_called_back_unless_it_is_the_same() {
+    let gone = |n: &str| {
+        let p = Place::new(n);
+        live(&p, "b", 2);
+        let j = killed_after(&p, "b.MOV");
+        j.check();
+        (p, j)
+    };
+    let (p, j) = gone("not-back-other");
+    fs::write(p.src.join("b.MOV"), "another").unwrap();
+    assert!(j.recheck());
+    assert_eq!(said(&j), ("altered".into(), 1));
+    // the right one after all
+    fs::remove_file(p.src.join("b.MOV")).unwrap();
+    assert!(j.recheck());
+    assert_eq!(said(&j), ("vanished".into(), 1));
+    put_back(&p, "b.MOV");
+    assert!(j.recheck());
+    assert_eq!(said(&j), ("back".into(), 0));
+
+    // size and date are right, the content is not
+    let (p, j) = gone("not-back-forged");
+    put_back(&p, "b.MOV");
+    forge(&p.src.join("b.MOV"));
+    assert!(j.recheck());
+    assert_eq!(said(&j), ("altered".into(), 1));
+    assert!(!j.recheck());
+    // the same, and only the notes of 1.1.0: then nothing new is said
+    let p = Place::new("not-back-forged-old");
+    live(&p, "b", 2);
+    drop(killed_after(&p, "b.MOV"));
+    as_1_1_0(&p);
+    let j = p.thawed();
+    j.check();
+    put_back(&p, "b.MOV");
+    forge(&p.src.join("b.MOV"));
+    assert!(!j.recheck());
+    assert_eq!(said(&j), ("vanished".into(), 1));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let (p, j) = gone("not-back-shut");
+        put_back(&p, "b.MOV");
+        // it can be seen, but not read
+        let f = p.src.join("b.MOV");
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(!j.recheck());
+        assert_eq!(said(&j), ("vanished".into(), 1));
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o644)).unwrap();
+        // it cannot even be seen
+        p.shut(true);
+        assert!(!j.recheck());
+        assert_eq!(said(&j), ("vanished".into(), 1));
+        p.shut(false);
+        assert!(j.recheck());
+        assert_eq!(said(&j), ("back".into(), 0));
+    }
+}
+
+/// One of the two is known to be in the trash: it is back only when both are.
+#[test]
+fn a_pair_is_back_only_when_both_are() {
+    let p = Place::new("back-half");
+    live(&p, "b", 2);
+    let j = killed_after(&p, "b.HEIC");
+    j.check();
+    assert_eq!(said(&j), ("vanished".into(), 1));
+    put_back(&p, "b.HEIC");
+    assert!(j.recheck());
+    let r = &j.stays(&all(), 0, 9).rows[0];
+    assert!(r.why == "split" && r.detail.ends_with("b.HEIC"), "{r:?}");
+    assert!(!r.detail.contains("b.MOV") && j.tally().vanished == 0);
+    put_back(&p, "b.MOV");
+    assert!(j.recheck());
+    assert_eq!(said(&j), ("back".into(), 0));
+
+    // both are there, but the movie is not the one that went
+    let p = Place::new("back-half-other");
+    live(&p, "b", 2);
+    let j = killed_after(&p, "b.HEIC");
+    j.check();
+    put_back(&p, "b.HEIC");
+    fs::write(p.src.join("b.MOV"), "another").unwrap();
+    assert!(j.recheck());
+    assert_eq!(said(&j), ("swapped".into(), 0));
 }

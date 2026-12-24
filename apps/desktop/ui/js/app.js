@@ -114,11 +114,11 @@
   function stayRows() { return S.plan.trash ? S.tally.stayed + S.tally.failed + S.tally.vanished : 0; }
   /* 说原片的话只从这里出，跟着选择和账走 */
   function originals() {
-    var T = S.tally, n = T.moved, cut = T.cut, back = T.stay_by.swapped, odd = absent() + (T.stay_by.split || 0);
+    var T = S.tally, n = T.moved, cut = T.cut, back = T.stay_by.swapped, home = T.stay_by.back, odd = absent() + (T.stay_by.split || 0);
     if (!S.plan.trash) { return odd ? t('照样没动过原片。', 'Still Moves has not touched the originals.') : t('原片没动。', 'The originals are untouched.'); }
-    if (!n && !T.vanished && !cut && !back && !odd) { return S.ended ? t('原片还没动，都会留着。', 'The originals are untouched, and all of them stay.') : t('原片还没动。全部转完、核对过，能移的才移。', 'The originals are untouched so far. Those that can be moved go only after everything is converted and checked.'); }
-    var parts = zh ? [n && '已经' + W.toTrash + ' ' + photos(n), doubts().map(function (k) { return doubt(k); }).join('，'), back && photos(back) + '移走了 MOV、原处又有了一个，就没再移', cut && photos(cut) + '移的时候被打断，接着来会先核对'].filter(Boolean)
-      : [n && num(n) + ' in the ' + W.trash + ' already', doubts().map(function (k) { return doubt(k); }).join(', '), back && num(back) + ' left where ' + plural(back, 'it is because its', 'they are because their') + ' MOV was there again after it had moved', cut && num(cut) + ' interrupted while moving, to be checked first when you go on'].filter(Boolean);
+    if (!n && !T.vanished && !cut && !back && !home && !odd) { return S.ended ? t('原片还没动，都会留着。', 'The originals are untouched, and all of them stay.') : t('原片还没动。全部转完、核对过，能移的才移。', 'The originals are untouched so far. Those that can be moved go only after everything is converted and checked.'); }
+    var parts = zh ? [n && '已经' + W.toTrash + ' ' + photos(n), doubts().map(function (k) { return doubt(k); }).join('，'), back && photos(back) + '移走了 MOV、原处又有了一个，就没再移', home && photos(home) + '放回原处了', cut && photos(cut) + '移的时候被打断，接着来会先核对'].filter(Boolean)
+      : [n && num(n) + ' in the ' + W.trash + ' already', doubts().map(function (k) { return doubt(k); }).join(', '), back && num(back) + ' left where ' + plural(back, 'it is because its', 'they are because their') + ' MOV was there again after it had moved', home && num(home) + ' back in place', cut && num(cut) + ' interrupted while moving, to be checked first when you go on'].filter(Boolean);
     return t('原片' + (parts.length ? parts.join('，') + '，' : '') + (odd ? '别的照样没有移，也不都在原处。' : '别的都在原处。'), 'Originals: ' + (parts.length ? parts.join(', ') + ', ' : '') + (odd ? 'the others were not moved by Still Moves, but not all are where they were.' : 'the others are where they were.'));
   }
   /* 移到一半的那张：两个文件总要在一起 */
@@ -257,7 +257,8 @@
       T.failed && { icon: 'bad', tone: 'danger', title: t('没转成', 'Not converted'), meta: t('这些的原片没动。转完可以只重试这些。', plural(T.failed, 'Its original is untouched. You can try just this one again afterwards.', 'Their originals are untouched. You can try just these again afterwards.')), count: num(T.failed), live: 'failed', unit: t('张', ''), act: 'problems' },
       left && { icon: 'clock', title: t('还没轮到', 'Still to do'), count: num(left), live: 'left', unit: t('张', '') },
       p.place === 'library' && K.done_iphone && { icon: 'library', tone: 'accent', title: t('已经在“照片”里', 'In Photos already'), count: num(K.imported), live: 'inphotos', unit: t('张', '') },
-      p.trash && { icon: 'trash', tone: K.moved ? 'success' : '', title: t('原片已' + W.toTrash, 'Originals in the ' + W.trash), meta: S.ended ? t('你点过“到此为止”，没移的都留着。', 'You chose “Stop Here”, so those that have not moved stay.') : K.vanished || K.moved && !(K.pending + K.to_move + K.not_in_photos) ? '' : K.moved ? t('别的要全部转完、核对过，能移的才移。', 'Of the others, those that can be moved go only after everything is converted and checked.') : t('全部转完、核对过，能移的才移。', 'Those that can be moved go only after everything is converted and checked.'), count: num(K.moved), live: 'moved', unit: t('张', '') }
+      p.trash && { icon: 'trash', tone: K.moved ? 'success' : '', title: t('原片已' + W.toTrash, 'Originals in the ' + W.trash), meta: S.ended ? t('你点过“到此为止”，没移的都留着。', 'You chose “Stop Here”, so those that have not moved stay.') : K.vanished || K.moved && !(K.pending + K.to_move + K.not_in_photos) ? '' : K.moved ? t('别的要全部转完、核对过，能移的才移。', 'Of the others, those that can be moved go only after everything is converted and checked.') : t('全部转完、核对过，能移的才移。', 'Those that can be moved go only after everything is converted and checked.'), count: num(K.moved), live: 'moved', unit: t('张', '') },
+      p.trash && K.stay_by.back && { icon: 'shield', tone: 'accent', title: stay('back')[0], meta: t('内容没变过，所以留着，不再移。', plural(K.stay_by.back, 'Its content is unchanged, so it stays and is not moved any more.', 'Their content is unchanged, so they stay and are not moved any more.')), count: num(K.stay_by.back), unit: t('张', ''), act: 'stays:back' }
     ]);
   }
   function progress(T, p, tone, text) {
@@ -674,23 +675,29 @@
     if (view !== 'main') { return listView(); }
     return ({ empty: emptyView, scanning: scanningView, review: reviewView, working: workingView, stopped: stoppedView, resume: resumeView, finished: finishedView })[S.stage]();
   }
-  var frame = '', place = '';
+  var frame = '', place = '', known = '';
+  /* 停着的时候，“留下的原片”那张清单也会变：用户把不见的放回来了。连标题带每一行都要跟着改 */
+  function news() {
+    if (view !== 'stays' || S.stage === 'working') { return ''; }
+    P.kinds = P.kinds.filter(function (k) { return k === 'failed' ? S.tally.failed : S.tally.stay_by[k]; });
+    return JSON.stringify(S.tally.stay_by);
+  }
   function draw() {
     if (!S) { return; }
     if (view !== 'main') { var T = S.tally, any = view === 'problems' ? T.failed + trouble() : view === 'skips' ? skippedAll() : view === 'stays' ? stayRows() : view === 'hints' ? T.hinted : T.keep + T.minor + T.spoiled; if (!any || /^(empty|scanning)$/.test(S.stage)) { view = 'main'; } }
-    var x = html(), bones = x.replace(/(<span data-live="[^"]*">)[^<]*/g, '$1'), here = [!!drag, view, S.stage, S.stop].join();
+    var now = news(), x = html(), bones = x.replace(/(<span data-live="[^"]*">)[^<]*/g, '$1'), here = [!!drag, view, S.stage, S.stop].join();
     if (here === place && bones === frame) {
       var fresh = document.createElement('template'); fresh.innerHTML = x;
       $$('[data-live]', fresh.content).forEach(function (n) { var old = $('[data-live="' + n.dataset.live + '"]', main); if (old && old.textContent !== n.textContent) { old.textContent = n.textContent; } });
     } else {
       var moved = here !== place, was = main.contains(document.activeElement) ? focusName(document.activeElement) : '', top = main.scrollTop;
-      if (!moved && view !== 'main') { $('#chips').innerHTML = chips(); refocus(was, main); }
+      if (!moved && view !== 'main' && now === known) { $('#chips').innerHTML = chips(); refocus(was, main); }
       else {
         main.innerHTML = x; main.scrollTop = moved ? 0 : top;
         if (view !== 'main') { $('#q').value = P.text; load(); }
         if (moved && !dlg) { if (!drag) { focusTitle(); $('#live').textContent = titleOf() || W.app; } } else if (!moved) { refocus(was, main); }
       }
-      frame = bones; place = here;
+      frame = bones; place = here; known = now;
     }
     loosen();
     var bar = $('[data-bar]', main); if (bar) { var p = S.stage === 'working' ? pct() : tallyPct(); bar.style.setProperty('--rn-value', p + '%'); bar.setAttribute('aria-valuenow', p); }
@@ -775,6 +782,8 @@
   }
   function refilter() { $('#chips').innerHTML = chips(); load(); }
   function CHANGED() { return t('刚才选的变过了，没有开始。再看一眼，再点开始。', 'Something changed meanwhile, so nothing was started. Have another look, then start again.'); }
+  /* 用户点的那一刻，这一批刚好变了：比如下落不明的那张放回来了。先让他看见，再点一次 */
+  function AGAIN() { return t('这一批刚才变过了，没有开始。再看一眼，再点一次。', 'This batch has just changed, so nothing was started. Have another look, then click once more.'); }
   function choose(c) { return call('set_plan', { choice: c }); }
   /* 只按用户眼前这一版的选择开始：数和选择变过，就回来重新看一遍 */
   function goOn(moves, round) { call('start', { moves: !!moves, round: round || S.round }).catch(function (e) { if (e === 'confirm') { open('confirm'); return; } toast(e === 'changed' ? CHANGED() : e === 'place' ? t('那里写不进去，换个地方。', 'Nothing can be written there. Choose another place.') : e === 'photos' ? t('系统没让照样进“照片”，换个地方存，或者去系统设置里打开。', 'Photos does not let Still Moves in. Save somewhere else, or allow it in System Settings.') : t('开始不了：', 'Could not start: ') + esc(e), 'danger'); }); }
@@ -794,11 +803,11 @@
       case 'plan': choose(x === 'trash' ? { trash: a[2] === 'move' } : x === 'which' ? { which: a[2] } : { place: a[2] }); break;
       case 'album': choose({ album: !S.plan.album }); break;
       case 'defaults': choose({ which: 'both', place: 'folder', album: true, trash: false }); break;
-      case 'keep': call('keep_files'); break;
+      case 'keep': call('keep_files', { round: S.round }); break;
       case 'trash': call('open_trash').then(function (ok) { if (!ok) { toast(t('没能打开' + W.trash, 'Could not open the ' + W.trash), 'danger'); } }); break;
       case 'pause': acting = true; call('pause'); draw(); break;
       case 'here': var tried = S.stop === 'unnoted'; call('stop_here').then(function (ok) { if (ok === false && tried) { toast(t('还是没能记下，再腾一点地方。', 'It still could not be noted. Free some more space.'), 'danger'); } }); break;
-      case 'rest': call('rest'); break;
+      case 'rest': call('rest', { round: S.round }).then(function (ok) { if (ok === false) { toast(AGAIN(), 'warning'); } }); break;
       case 'problems': show('problems', x ? [x] : []); break;
       case 'losses': show('losses', [x || 'keep']); break;
       case 'skips': show('skips', x ? [x] : []); break;
@@ -812,14 +821,14 @@
       case 'copyall': call('copy_paths', { list: view, filter: filter() }).then(function (n) { toast(n ? t(num(n) + ' 条路径已' + W.copy + '，一行一条', plural(n, '1 path copied', num(n) + ' paths copied, one per line')) : t('没能' + W.copy, 'Could not copy'), n ? '' : 'danger'); }); break;
       case 'reveal': call('reveal', { i: +x }).then(function (r) { if (r !== 'yes') { toast(r === 'gone' ? t('那个地方已经不在了，可能是盘拔掉了', 'That place is gone. The disk may be unplugged.') : t('那个地方还在，只是' + W.finder + '没能打开它。可以' + W.copy + '路径，自己去看', 'That place is still there, but ' + W.finder + ' could not open it. You can copy the path and look for yourself.'), 'danger'); } }); break;
       case 'new': call('reveal_new').then(function (r) { if (r !== 'yes') { toast(r === 'gone' ? t('新文件夹不在了，可能是盘拔掉了', 'The new folder is gone. The disk may be unplugged.') : t('新文件夹还在，只是' + W.finder + '没能打开它。可以自己去那里看', 'The new folder is still there, but ' + W.finder + ' could not open it. You can go there yourself.'), 'danger'); } }); break;
-      case 'import': call('import'); break;
+      case 'import': call('import', { round: S.round }); break;
       case 'link': call('open_link', { name: x }).then(function (ok) { if (!ok) { toast(x === 'mail' ? t('没找到邮件程序，地址写在上面，可以自己拷贝', 'No mail program was found. The address above can be copied.') : t('没能打开浏览器', 'Could not open the browser'), 'danger'); } }); break;
-      case 'retry': var f = filter(); view = 'main'; call('retry', { filter: f }).then(function (n) { if (n === 0) { show('problems', f.kinds); toast(t('重新看过了，还是老样子', 'Looked again, but nothing has changed'), 'warning'); } }); break;
+      case 'retry': var f = filter(); view = 'main'; call('retry', { filter: f, round: S.round }).then(function (n) { if (n === null) { toast(AGAIN(), 'warning'); } if (n === 0) { show('problems', f.kinds); toast(t('重新看过了，还是老样子', 'Looked again, but nothing has changed'), 'warning'); } }); break;
       case 'dest': askDest(); break;
       case 'usual': dest.mine = false; drawDialog(); break;
       case 'mine': dest.mine = true; drawDialog(); if (!dest.picked) { run('choose'); } break;
       case 'choose': call('pick_dest', { near: dest.picked ? dest.picked.parent : null }).then(function (p) { if (p && dlg === 'dest') { dest.picked = p; dest.mine = true; } if (dlg === 'dest') { drawDialog(); } }); break;
-      case 'place': var stopped = S.stage === 'stopped', over = S.stage === 'finished'; call('set_dest', { parent: dest.mine ? dest.picked.parent : null }).then(function (ok) { if (!ok) { askDest(); return; } close(); if (stopped) { goOn(false, ok); } if (over) { view = 'main'; call('retry', { filter: { kinds: MOVE, text: '' } }); } }); break;
+      case 'place': var stopped = S.stage === 'stopped', over = S.stage === 'finished'; call('set_dest', { parent: dest.mine ? dest.picked.parent : null }).then(function (ok) { if (!ok) { askDest(); return; } close(); if (stopped) { goOn(false, ok); } if (over) { view = 'main'; call('retry', { filter: { kinds: MOVE, text: '' }, round: ok }).then(function (n) { if (n === null) { toast(AGAIN(), 'warning'); } }); } }); break;
       case 'close': close(); break;
       case 'seg': var c = {}; c[x] = a[2]; set(c); break;
       case 'flip': set({ theme: root.dataset.theme === 'night' ? 'day' : 'night' }); break;

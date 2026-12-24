@@ -140,6 +140,9 @@ pub struct Entry {
     /// Content of the result's files, movie first.
     #[serde(default)]
     pub sums: Vec<String>,
+    /// Content of the original when it was converted, photo first. Not in the notes of 1.1.0 and before.
+    #[serde(default)]
+    pub from: Vec<String>,
     /// One of its files belongs to another photo as well.
     #[serde(default)]
     pub shared: bool,
@@ -177,6 +180,7 @@ impl Entry {
             pair: None,
             known: false,
             sums: Vec::new(),
+            from: Vec::new(),
             shared: false,
             asked: false,
             cleared: false,
@@ -315,6 +319,8 @@ pub(crate) struct Finished {
     pub known: bool,
     #[serde(default)]
     pub sums: Vec<String>,
+    #[serde(default)]
+    pub from: Vec<String>,
     pub lost: Vec<Note>,
     #[serde(default)]
     pub hints: Vec<Note>,
@@ -1436,7 +1442,7 @@ impl Inner {
                 (e.stem, e.dest) = (n.clone(), d);
                 (e.lost, e.hints) = (made.lost.clone(), made.hints.clone());
                 (e.made, e.pair, e.known) = (made.folder.clone(), made.pair.clone(), made.known);
-                e.sums = made.sums.clone();
+                (e.sums, e.from) = (made.sums.clone(), made.from.clone());
                 e.begun = None;
             }),
             Line::Fail { i, c, m } => set(&mut self.entries, i, &mut |e| {

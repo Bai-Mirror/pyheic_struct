@@ -32,13 +32,13 @@ pub(crate) fn sum(p: &Path) -> std::io::Result<String> {
     }
 }
 
-/// The content of an original, whatever it is called: of the photo, or of photo and movie.
-pub(crate) fn key(files: &[&Path]) -> std::io::Result<String> {
+/// The content of an original, whatever it is called, from the sum of the photo, or those of photo and movie.
+pub(crate) fn key(sums: &[String]) -> String {
     let mut all = Sha256::new();
-    for p in files {
-        all.update(sum(p)?);
+    for s in sums {
+        all.update(s);
     }
-    Ok(hex(all.finalize()))
+    hex(all.finalize())
 }
 
 /// Are these files, in this order, still what they were when they were written?
@@ -109,6 +109,14 @@ impl Results {
             state: Mutex::new((map, HashSet::new())),
             changed: Condvar::new(),
         }
+    }
+
+    /// The key of the original that this result was made from.
+    pub fn source(&self, folder: &Path, stem: &std::ffi::OsStr, sums: &[String]) -> Option<String> {
+        let s = lock(&self.state);
+        let mut all = s.0.values();
+        let m = all.find(|m| m.folder == folder && m.stem == stem && m.sums == sums)?;
+        Some(m.k.clone())
     }
 
     /// Waits while another worker converts the same content.

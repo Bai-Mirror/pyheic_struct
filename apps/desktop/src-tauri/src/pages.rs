@@ -593,6 +593,38 @@ fn runs() -> Vec<(String, Make)> {
             }),
         );
     }
+    // the window has said that it is not accounted for, and then the user puts it back, or something else
+    for last in ["a.heic", "b.MOV"] {
+        for same in [true, false] {
+            let what = if same { "put back" } else { "another there" };
+            add(
+                &format!("killed right after {last}, seen, then {what}, new window"),
+                Box::new(move |n| {
+                    let (p, before, bin) = missing(n, last);
+                    drop(p.thawed());
+                    put_back(&p, last, same);
+                    let end = End::Killed(p.top.join("frozen"));
+                    Run::new(p, before, end, Some(bin))
+                }),
+            );
+            add(
+                &format!("killed right after {last}, seen, then {what}, same window"),
+                Box::new(move |n| {
+                    let (p, before, bin) = missing(n, last);
+                    let j = p.thawed();
+                    put_back(&p, last, same);
+                    assert!(j.recheck());
+                    // later windows look where this one keeps its notes
+                    fs::remove_dir_all(p.state()).unwrap();
+                    drop(j);
+                    fs::rename(p.top.join("frozen"), p.state()).unwrap();
+                    let j = Job::open(&p.state()).unwrap().unwrap();
+                    let stop = if same { Stop::Paused } else { Stop::Vanished };
+                    Run::new(p, before, End::Ran(j, stop), Some(bin))
+                }),
+            );
+        }
+    }
     #[cfg(unix)]
     for next in ["a.heic", "b.HEIC"] {
         add(
@@ -675,6 +707,38 @@ fn runs() -> Vec<(String, Make)> {
         }),
     );
     all
+}
+
+/// Killed right after this one had gone, and the next window has found out that it is not accounted for.
+fn missing(n: &str, last: &'static str) -> (Place, Vec<String>, Bin) {
+    let p = Place::new(n);
+    fill(&p);
+    let bin = die_after(&p, last);
+    let r = killed(p, folder(true), bin);
+    let seen = opened(&r.p.top.join("frozen"));
+    assert_eq!(seen.job().unwrap().tally().vanished, 1);
+    let bin = Bin::new(&r.p);
+    *bin.got.lock().unwrap() = r.took;
+    (r.p, r.before, bin)
+}
+/// Out of the trash and back to where it was; or something else comes there.
+fn put_back(p: &Place, f: &str, same: bool) {
+    if !same {
+        return fs::write(p.src.join(f), OTHER).unwrap();
+    }
+    let mut all = fs::read_dir(p.top.join("trash")).unwrap();
+    let it = all.find_map(|x| Some(x.unwrap().path()).filter(|x| name(x).ends_with(f)));
+    fs::rename(it.unwrap(), p.src.join(f)).unwrap();
+}
+pub fn bin(p: &Place) -> Bin {
+    Bin::new(p)
+}
+/// A window that says that an original is not accounted for, and the user has just put that back.
+pub fn put_back_since(n: &str, last: &'static str) -> (Stage, Place) {
+    let (p, ..) = missing(n, last);
+    let stage = opened(&p.top.join("frozen"));
+    put_back(&p, last, true);
+    (stage, p)
 }
 
 /// What is in a file that has come to be where an original was.

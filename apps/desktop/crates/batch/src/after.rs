@@ -68,7 +68,7 @@ pub struct Handed {
 
 /// Why an original stayed although the user wanted it moved. Stable words, used by the windows. The first group
 /// is known beforehand, the second is found out when its turn comes.
-pub const STAYS: [&str; 22] = [
+pub const STAYS: [&str; 23] = [
     "lost",
     "known",
     "shared",
@@ -90,6 +90,8 @@ pub const STAYS: [&str; 22] = [
     "path_long",
     // its movie went, and then there was one again that is not the same file: nothing more is done to either
     "swapped",
+    // it was not certain what had become of it, and then all of it was in its place again, with the same content
+    "back",
     // nobody can say where these are, so they must never be counted as kept
     "vanished",
     "altered",
@@ -103,6 +105,10 @@ pub(crate) const VANISHED: &str = "vanished";
 pub(crate) const ALTERED: &str = "altered";
 /// The user did not want to wait until its place could be looked at again.
 pub(crate) const UNSEEN: &str = "unseen";
+
+/// All of it is where it was again, and what it was. It is not moved any more.
+pub(crate) const BACK: &str = "back";
+const SPLIT: &str = "split";
 
 /// Is it open what became of the original? Once this has happened, the batch moves nothing more.
 pub(crate) fn is_lost(why: &str) -> bool {
@@ -141,14 +147,19 @@ thread_local! {
     pub static LOOKING: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Is the original where it was, just as it was? A disk in the network may take long to answer.
-pub(crate) fn is_here(f: &File) -> bool {
+/// A disk in the network may take long to answer: whoever looks at an original must not hold a lock.
+fn looking() {
     #[cfg(any(test, feature = "testing"))]
     LOOKING.with_borrow(|h| {
         if let Some(h) = h {
             h()
         }
     });
+}
+
+/// Is the original where it was, just as it was? A disk in the network may take long to answer.
+pub(crate) fn is_here(f: &File) -> bool {
+    looking();
     matches!(now(&f.0, f.1), Now::Here)
 }
 
@@ -203,6 +214,13 @@ fn ended(i: u32, e: &Entry, files: &[File], states: &[Now]) -> Option<Line> {
     let mut all = states.iter();
     all.all(|s| matches!(s, Now::Gone | Now::Changed))
         .then_some(Line::Moved { i })
+}
+
+/// What is known now of an original of which it was not certain what had become of it. See [`Job::look_again`].
+pub struct Seen {
+    i: u32,
+    was: Fate,
+    now: Line,
 }
 
 impl Job {
@@ -344,8 +362,9 @@ impl Job {
         let bad = || {
             let t = self.tally();
             let by = |why: &str| t.stay_by.get(why).copied().unwrap_or(0);
-            t.vanished + by("split") + by(SWAPPED)
+            t.vanished + by(SPLIT) + by(SWAPPED)
         };
+        self.recheck();
         let before = bad();
         self.tidy();
         self.settle(trash).then(|| bad() == before)
@@ -365,11 +384,152 @@ impl Job {
             let Some((e, files, _)) = self.originals(i) else {
                 continue;
             };
-            let states: Vec<Now> = files.iter().map(|f| seen(f, &roots)).collect();
+            let look = |f: &File| {
+                looking();
+                seen(f, &roots)
+            };
+            let states: Vec<Now> = files.iter().map(look).collect();
             if let Some(l) = ended(i, &e, &files, &states) {
                 let _ = self.record(l);
             }
         }
+    }
+
+    /// Originals that are not accounted for, or apart from their movie: the user may have put them back since.
+    /// Only looks and reads; that may take long, and nothing is locked meanwhile. What is new has to be
+    /// [told](Job::tell).
+    pub fn look_again(&self) -> Vec<Seen> {
+        let (list, roots) = {
+            let g = lock(&self.inner);
+            let open = |e: &Entry| matches!(&e.fate, Fate::Stayed { why, .. } if is_lost(why) || why == SPLIT || why == SWAPPED);
+            let list = g.entries.iter().enumerate().filter(|(_, e)| open(e));
+            let list: Vec<u32> = list.map(|(i, _)| i as u32).collect();
+            (list, g.roots.clone())
+        };
+        let new = |i: u32| {
+            let (e, files, _) = self.originals(i)?;
+            let (why, detail) = self.found_again(&e, &files, &roots)?;
+            let was = e.fate;
+            let same =
+                matches!(&was, Fate::Stayed { why: w, detail: d } if w == why && *d == detail);
+            let why = why.into();
+            (!same).then_some(Seen {
+                i,
+                was,
+                now: Line::Stay { i, why, detail },
+            })
+        };
+        list.into_iter().filter_map(new).collect()
+    }
+
+    /// Writes down what [`Job::look_again`] found, unless something else has become of it meanwhile. True if
+    /// anything is different now.
+    pub fn tell(&self, seen: Vec<Seen>) -> bool {
+        let mut any = false;
+        for s in seen {
+            let still = |e: &Entry| e.fate == s.was;
+            if lock(&self.inner)
+                .entries
+                .get(s.i as usize)
+                .is_some_and(still)
+            {
+                any |= self.record(s.now).is_ok();
+            }
+        }
+        any
+    }
+
+    /// Both at once, for whoever holds no lock.
+    pub fn recheck(&self) -> bool {
+        self.tell(self.look_again())
+    }
+
+    /// Why this original stays, by what is in its place now. `None`: that cannot be told, so what was said before
+    /// has to do. It is back only if every file has the size, the date and the content that it had.
+    fn found_again(
+        &self,
+        e: &Entry,
+        files: &[File],
+        roots: &[PathBuf],
+    ) -> Option<(&'static str, String)> {
+        let names = |is: &dyn Fn(usize) -> bool| {
+            let some = files.iter().enumerate().filter(|(k, _)| is(*k));
+            some.map(|(_, f)| shown(&f.0))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let look = |f: &File| {
+            looking();
+            seen(f, roots)
+        };
+        let states: Vec<Now> = files.iter().map(look).collect();
+        if states.iter().any(|s| matches!(s, Now::Hidden | Now::Away)) {
+            return None;
+        }
+        let is = |k: usize, f: fn(&Now) -> bool| states.get(k).is_some_and(f);
+        let lost = matches!(&e.fate, Fate::Stayed { why, .. } if is_lost(why));
+        // nobody knows where these went; what went before them is noted
+        let unknown = |k: usize| k >= e.went.len();
+        let gone = names(&|k| unknown(k) && is(k, |s| matches!(s, Now::Gone)));
+        let other = names(&|k| unknown(k) && is(k, |s| matches!(s, Now::Changed)));
+        let all = states.iter().all(|s| matches!(s, Now::Here));
+        match (gone.is_empty(), other.is_empty()) {
+            _ if !lost && !all => return None,
+            (false, _) => return Some((VANISHED, gone)),
+            (_, false) => return Some((ALTERED, other)),
+            _ => {}
+        }
+        let here = |k: usize| is(k, |s| matches!(s, Now::Here));
+        let same = self.same_content(e, files, &here)?;
+        if !same.iter().all(|s| *s) {
+            // the size and the date are as they were, but it is another file
+            let other = |k: usize| same.get(k) == Some(&false);
+            return lost.then(|| (ALTERED, names(&other)));
+        }
+        if all {
+            return Some((BACK, String::new()));
+        }
+        let other = names(&|k| is(k, |s| matches!(s, Now::Changed)));
+        Some(match other.is_empty() {
+            true => (SPLIT, names(&here)),
+            false => (SWAPPED, other),
+        })
+    }
+
+    /// Reads the files that are there again: are they what was converted? `None` if that is not known, or they
+    /// cannot be read.
+    fn same_content(
+        &self,
+        e: &Entry,
+        files: &[File],
+        here: &dyn Fn(usize) -> bool,
+    ) -> Option<Vec<bool>> {
+        let read = |k: usize, f: &File| match here(k) {
+            true => books::sum(&f.0).ok().map(Some),
+            false => Some(None),
+        };
+        let sums: Option<Vec<Option<String>>> =
+            files.iter().enumerate().map(|(k, f)| read(k, f)).collect();
+        let sums = sums?;
+        // it may have been written to while it was read
+        let still = |(k, f): (usize, &File)| !here(k) || matches!(now(&f.0, f.1), Now::Here);
+        if !files.iter().enumerate().all(still) {
+            return None;
+        }
+        if e.from.len() == files.len() {
+            // the photo is first there, and last here
+            let pairs = sums.iter().zip(e.from.iter().rev());
+            return Some(
+                pairs
+                    .map(|(s, w)| s.as_ref().is_none_or(|s| s == w))
+                    .collect(),
+            );
+        }
+        // Notes of 1.1.0 say nothing of it, but the book in the new folder does, for photo and movie together.
+        let root = lock(&self.inner).dests.get(e.dest as usize)?.clone();
+        let key = books::Results::load(&root).source(&e.made, &e.stem, &e.sums)?;
+        let all: Option<Vec<String>> = sums.into_iter().rev().collect();
+        (books::key(&all?) == key).then(|| vec![true; files.len()])
     }
 
     fn moves(
