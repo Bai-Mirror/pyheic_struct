@@ -190,9 +190,25 @@ async function look(sessionId, { name, state, lists, truth, then, again, goes, t
     if (lists.stays.filter(r => r.why === 'back').length !== T.stay_by.back) wrong('the list does not have the one that is back');
   }
   if (T.stay_by.swapped && !busy) { seen.swapped = 1; if (!away && !(zh ? /又有了/ : /there again/).test(text)) wrong('not a word about the MOV that is there again'); }
-  if (away && T.cut && (!(zh ? /就说不准它怎么样了/ : /it stays uncertain/).test(text) || (zh ? /也会跟着移/ : /the other follows/).test(text))) wrong('promises something about the one that cannot be looked at');
+  // its move was cut off, and it was in its place: why it stays is said on every page and in the list
+  if (T.stay_by.unclear && !busy) {
+    seen[`${state.stage} says unclear`] = 1;
+    if (!away && !(zh ? /分不清是没移成，还是你放回来的.*自己移/ : /cannot be told whether .* put (it|them) back.* yourself/).test(text)) wrong('does not say why the one that was interrupted stays');
+    if (lists.stays.filter(r => r.why === 'unclear').length !== T.stay_by.unclear) wrong('the list does not have the one that was interrupted');
+  }
+  // before the user goes on: it will stay, and that is said on the page and in the list
+  if (T.cut && !away && /^(stopped|resume)$/.test(state.stage)) {
+    seen[`${state.stage}, one is cut off`] = 1;
+    if (!(zh ? /被打断了，接着来会先看一看，还在原处的就留下、不再移|接着来还是停下，都不会再移：还在原处的就留在原处，因为分不清/ : /interrupted while moving \(when you go on, what is still in its place stays there\)|whether you go on or stop: what is still in its place stays there, because it cannot be told/).test(text)) wrong('does not say that the one that was interrupted will stay');
+    const rows = lists.stays.filter(r => r.cut), l = p.lists.stays;
+    if (!rows.length) wrong('the list does not know which one was interrupted');
+    if (l && !(zh ? /还在原处的就留下，不再移/ : /what is still in its place stays there/).test(l.text)) wrong('the list does not say that the one that was interrupted will stay');
+    if (state.stage === 'resume' && T.to_move === T.cut && !turns && !T.not_in_photos && !T.vanished && !state.ended) { seen['only the one that is cut off'] = 1; if (!(zh ? /接着来不会再移原片/ : /No more originals move/).test(text)) wrong('says that more originals move'); }
+  }
+  if ((zh ? /跟着移/ : /other follows/).test(text)) wrong('says that the other one follows');
+  if (away && T.cut && !(zh ? /就说不准它怎么样了/ : /it stays uncertain/).test(text)) wrong('promises something about the one that cannot be looked at');
   // nothing is stopped yet: when the user leaves, the disk may still be away
-  if (!away && T.cut && (zh ? /也会跟着移/ : /the other follows/).test(text) && !(zh ? /就说不准它怎么样了/ : /it stays uncertain/).test(text)) wrong('promises that the other follows, whether it can be looked at or not');
+  if (!away && T.cut && (zh ? /都不会再移/ : /whether you go on or stop/).test(text) && !(zh ? /就说不准它怎么样了/ : /it stays uncertain/).test(text)) wrong('promises what becomes of it, whether it can be looked at or not');
   if (state.stop === 'source_denied') { seen.source_denied = 1; if (!(zh ? /看不了/ : /cannot be looked at/).test(text) || (zh ? /拔掉|不见了/ : /unplugged|are gone/).test(text) || !p.acts.includes('here')) wrong('does not say that the originals cannot be looked at, or no way out'); if (!text.includes(st.shut ?? st.source)) wrong(`does not say where: ${st.shut}`); if (st.shut) seen['source_denied, which folder'] = 1; }
   // what is said before starting, and what then happened
   if (then) {
@@ -553,6 +569,6 @@ try {
 }
 
 // what has to have been tried, or the checks above mean nothing
-for (const need of ['source_denied', 'source_denied, which folder', 'before, some with a problem', 'names in the other language', 'places', 'refused, single', 'path_long, single', 'gone, single', 'resume says back', 'stopped says back', 'finished says back', 'swapped', 'finished says vanished', 'resume says vanished', 'finished says altered', 'resume says altered', 'finished says unseen', 'stopped says altered', 'stopped says unseen', 'altered, and its movie went', 'unseen, and its movie went', 'before', 'stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal', 'finished, tried again: moves', 'finished, tried again: stays', 'finished, tried again: others', 'stopped, tried again: others', 'stopped after converting', 'resume after converting', 'stopped, stopped here', 'resume, stopped here', 'working convert, stopped here', 'working import, stopped here', 'stopped, moves', 'resume, moves', 'working convert, moves', 'working import, moves', 'working move, moves', 'stopped, moves nothing', 'resume, moves nothing', 'stopped, some wait', 'resume, some wait', 'losses, stopped here', 'unnoted', 'unnoted, stopped here before', 'unnoted, one is lost', 'Photos first, others left']) if (!seen[need]) bad.push(`never tried: ${need}`);
+for (const need of ['source_denied', 'source_denied, which folder', 'before, some with a problem', 'names in the other language', 'places', 'refused, single', 'path_long, single', 'gone, single', 'resume says back', 'stopped says back', 'finished says back', 'resume says unclear', 'finished says unclear', 'resume, one is cut off', 'stopped, one is cut off', 'only the one that is cut off', 'swapped', 'finished says vanished', 'resume says vanished', 'finished says altered', 'resume says altered', 'finished says unseen', 'stopped says altered', 'stopped says unseen', 'altered, and its movie went', 'unseen, and its movie went', 'before', 'stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal', 'finished, tried again: moves', 'finished, tried again: stays', 'finished, tried again: others', 'stopped, tried again: others', 'stopped after converting', 'resume after converting', 'stopped, stopped here', 'resume, stopped here', 'working convert, stopped here', 'working import, stopped here', 'stopped, moves', 'resume, moves', 'working convert, moves', 'working import, moves', 'working move, moves', 'stopped, moves nothing', 'resume, moves nothing', 'stopped, some wait', 'resume, some wait', 'losses, stopped here', 'unnoted', 'unnoted, stopped here before', 'unnoted, one is lost', 'Photos first, others left']) if (!seen[need]) bad.push(`never tried: ${need}`);
 console.log(`${pages.length} endings, ${count} pages, ${tags} labels measured, ${words} texts with numbers, lists opened: ${Object.entries(seen).map(x => x.join(' ')).join(', ')}`);
 if (bad.length) { console.error(bad.join('\n')); process.exit(1); }

@@ -28,7 +28,7 @@ const after = read('crates/batch/src/after.rs'), listed = after.slice(after.inde
 const stays = [...listed.slice(0, listed.indexOf('];')).matchAll(/"([a-z_]+)"/g)].map(m => m[1]);
 
 const bad = [];
-if (stays.length < 23) bad.push('the reasons for an original to stay were not found: ' + stays);
+if (stays.length < 24) bad.push('the reasons for an original to stay were not found: ' + stays);
 if (!['movie_location', 'movie_time', 'movie_device', 'movie_lens', 'samsung_edit', 'maker_note', 'hdr_index', 'movie_layout'].every(c => losses.has(c))) bad.push('the list of codes was not found in the core: ' + [...losses]);
 if (problems.length < 14) bad.push('the list of problems was not found: ' + problems);
 if (!['no_capture_time', 'time_from_samsung_data', 'hdr_index_corrected', 'android_mark_unusual'].every(c => hints.has(c))) bad.push('the list of hints was not found in the core: ' + [...hints]);
@@ -46,6 +46,8 @@ for (const lang of ['zh-CN', 'en']) for (const os of ['mac', 'win']) {
   // it is looked at once, and may be changed or gone again: so that is told, and not what is there now. And it may
   // never have been away
   for (const one of [true, false]) { const x = box.stay('back', one).join(' | '); if (!/后来看|looked again/.test(x) || /现在|放回|\bnow\b|put back|back in/i.test(x)) bad.push(`${lang} stay back: speaks of now, or says that the user put it back: ${x}`); }
+  // it looks the same whether it never moved or was put back: neither is claimed, and nothing of what is there now
+  for (const one of [true, false]) { const x = box.stay('unclear', one).join(' | '); if (!/后来看过.*分不清.*没移成.*放回来.*自己移/.test(x) && !/looked again.*may never have moved.*put (it|them) back.*cannot be told.*yourself/.test(x) || /现在|\bnow\b/i.test(x)) bad.push(`${lang} stay unclear: does not say that it cannot be told, or speaks of now: ${x}`); }
   // what can happen to a single file is told without a MOV
   const two = ['shared', 'split', 'swapped'];
   for (const c of stays) if (!two.includes(c) && /MOV/.test(box.stay(c, true).join())) bad.push(`${lang} stay ${c}: speaks of a MOV where there is none`);

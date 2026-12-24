@@ -69,7 +69,7 @@ pub struct Handed {
 
 /// Why an original stayed although the user wanted it moved. Stable words, used by the windows. The first group
 /// is known beforehand, the second is found out when its turn comes.
-pub const STAYS: [&str; 23] = [
+pub const STAYS: [&str; 24] = [
     "lost",
     "known",
     "shared",
@@ -93,6 +93,8 @@ pub const STAYS: [&str; 23] = [
     "swapped",
     // it was not certain what had become of it, and then all of it was in its place again, with the same content
     "back",
+    // its move was cut off, and all of it is in its place: it never went, or the user put it back
+    "unclear",
     // nobody can say where these are, so they must never be counted as kept
     "vanished",
     "altered",
@@ -109,7 +111,10 @@ pub(crate) const UNSEEN: &str = "unseen";
 
 /// All of it is where it was again, and what it was. It is not moved any more.
 pub(crate) const BACK: &str = "back";
-const SPLIT: &str = "split";
+pub(crate) const SPLIT: &str = "split";
+/// The program ended, or the disk was pulled out, while it was to go, and what was there then is in its place now. It
+/// never went, or it went and the user put it back: that looks the same, so it stays.
+const UNCLEAR: &str = "unclear";
 
 /// Is it open what became of the original? Once this has happened, the batch moves nothing more.
 pub(crate) fn is_lost(why: &str) -> bool {
@@ -369,9 +374,8 @@ impl Job {
         self.moves(control, trash, false, told)
     }
 
-    /// The user is done with this batch. If the program was killed between photo and movie, that pair is still
-    /// brought back together; an original that is whole is not touched any more, even if its turn had come.
-    /// False if the notes cannot be written: then it is still open how that ended.
+    /// The user is done with this batch. If a move was cut off, it is written down how that ended. Nothing moves any
+    /// more. False if the notes cannot be written: then it is still open.
     pub fn settle(&self, trash: &dyn Trash) -> bool {
         self.moves(&Control::default(), trash, true, &mut |_, _, _| {}) != Some(Stop::Journal)
     }
@@ -392,7 +396,8 @@ impl Job {
     }
 
     /// After the program was killed: how did the move end that was going on? Only looks and writes that down;
-    /// nothing is moved. What cannot be told yet (its disk is away) or still has a file to move waits.
+    /// nothing is moved. What cannot be told yet (its disk is away) waits, and so does what still has a file in its
+    /// place: it is said beforehand that it will stay, and that is written down when the user goes on or stops.
     pub fn check(&self) {
         self.tell(self.look_at_moves());
     }
@@ -617,11 +622,6 @@ impl Job {
             let Some((e, files, made)) = self.originals(i) else {
                 continue;
             };
-            // nothing of it has gone
-            let whole = |f: &File| matches!(now(&f.0, f.1), Now::Here);
-            if only_torn && files.iter().all(whole) {
-                continue;
-            }
             told(n as u64, all, files.first().map_or(Path::new(""), |f| &f.0));
             let shared = files.iter().any(|f| uses.get(&f.0).is_some_and(|n| *n > 1));
             let moved = self.move_one(i, &e, &files, &made, shared, &roots, trash);
@@ -719,21 +719,18 @@ impl Job {
         if begun && let Some(f) = with(|s| matches!(s, Now::Changed)).first() {
             return stay(SWAPPED, shown(&f.0));
         }
-        let left = with(|s| !matches!(s, Now::Gone));
-        // killed between photo and movie: this program moved one of them, so the other has to follow
-        let half = begun && left.len() < files.len();
-        let still = || {
-            let names = left.iter().map(|f| shown(&f.0));
-            names.collect::<Vec<_>>().join("\n")
-        };
-        let no = |why: &str| {
-            if half {
-                stay("split", still())
-            } else {
-                stay(why, String::new())
+        // What was to go when it was cut off is in its place. It may have gone, and the user has put it back: then it
+        // must not go again, and nothing tells that from one that never went. So it stays, whatever it was.
+        if begun {
+            let left = with(|s| matches!(s, Now::Here));
+            if left.len() == files.len() {
+                return stay(UNCLEAR, String::new());
             }
-        };
-        if !half && any(|s| matches!(s, Now::Gone)) {
+            let names = left.iter().map(|f| shown(&f.0));
+            return stay(SPLIT, names.collect::<Vec<_>>().join("\n"));
+        }
+        let no = |why: &str| stay(why, String::new());
+        if any(|s| matches!(s, Now::Gone)) {
             return no("gone");
         }
         if any(|s| matches!(s, Now::Changed)) {
@@ -742,7 +739,7 @@ impl Job {
         if shared {
             return no("shared");
         }
-        let room = || trash.room(&left.iter().map(|f| f.0.as_path()).collect::<Vec<_>>());
+        let room = || trash.room(&files.iter().map(|f| f.0.as_path()).collect::<Vec<_>>());
         match room() {
             Room::Yes => {}
             Room::None => return no("no_trash"),
@@ -755,10 +752,9 @@ impl Job {
         if !made.is_empty() && !books::intact(&made, &e.sums) {
             return no("unread");
         }
-        self.moving(i, files.len() - left.len())
-            .map_err(|_| Stop::Journal)?;
+        self.moving(i).map_err(|_| Stop::Journal)?;
         let mut gone: Vec<(&File, Option<PathBuf>)> = Vec::new();
-        for f in &left {
+        for f in files {
             // reading the results took a while
             let failed = match now(&f.0, f.1) {
                 Now::Here => {
@@ -800,11 +796,10 @@ impl Job {
             // both or none: what has gone already comes back
             let mut back = gone.iter().rev();
             let back = back.all(|(f, to)| to.as_ref().is_some_and(|t| put_back(t, &f.0, f.1)));
-            if back && !half {
+            if back {
                 return stay(why, detail);
             }
-            let went =
-                |f: &File| !left.iter().any(|l| l.0 == f.0) || gone.iter().any(|g| g.0.0 == f.0);
+            let went = |f: &File| gone.iter().any(|g| g.0.0 == f.0);
             let there = |f: &&File| match now(&f.0, f.1) {
                 Now::Here => true,
                 Now::Changed => !went(f),
@@ -812,7 +807,7 @@ impl Job {
             };
             let names = files.iter().filter(there);
             let names = names.map(|f| shown(&f.0));
-            return stay("split", names.collect::<Vec<_>>().join("\n"));
+            return stay(SPLIT, names.collect::<Vec<_>>().join("\n"));
         }
         Ok(Line::Moved { i })
     }

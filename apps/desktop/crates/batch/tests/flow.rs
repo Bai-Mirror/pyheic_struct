@@ -406,9 +406,17 @@ fn both_halves_or_none() {
     assert_eq!(j.tally().stay_by.get("split"), Some(&1));
 }
 
+/// The movie of the only pair is in the trash and the photo is not, and it is said which is where.
+fn torn(j: &Job) {
+    let r = &j.stays(&all(), 0, 9).rows[0];
+    assert!(r.why == "split" && r.detail.ends_with("b.HEIC"), "{r:?}");
+    assert!(!r.detail.contains("b.MOV") && r.went.len() == 1, "{r:?}");
+    assert!(r.went[0].ends_with("b.MOV"), "{r:?}");
+}
+
 #[test]
 fn killed_while_moving() {
-    // after the movie, before the photo: the photo follows
+    // after the movie, before the photo: it may have gone and be back again, so it stays, and both are named
     let p = Place::new("kill1");
     live(&p, "b", 2);
     let j = p.job(trash());
@@ -420,12 +428,10 @@ fn killed_while_moving() {
     assert!(!j.closed());
     let bin = Bin::new(&p);
     assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
-    assert_eq!(
-        (j.tally().moved, bin.names()),
-        (1, vec!["b.HEIC".to_string()])
-    );
+    assert!(bin.names().is_empty() && j.closed());
+    torn(&j);
 
-    // the user does not go on with it, but the pair is not left torn apart
+    // the user does not go on with it: the same is said
     let p = Place::new("kill1b");
     live(&p, "b", 2);
     p.put("c.heic", &samsung(3));
@@ -438,11 +444,11 @@ fn killed_while_moving() {
     let j = p.thawed();
     let bin = Bin::new(&p);
     j.hold(true).unwrap();
-    j.settle(&bin);
-    assert_eq!(bin.names(), ["b.HEIC"]);
-    assert_eq!(p.originals(), ["c.heic"]);
+    assert!(j.settle(&bin) && bin.names().is_empty());
+    assert_eq!(p.originals(), ["b.HEIC", "c.heic"]);
+    torn(&j);
 
-    // killed before anything had gone: whole, so it stays when the user gives up, and goes if they go on
+    // killed before anything had gone: whole, so it stays, whether the user gives up or goes on
     for on in [false, true] {
         let p = Place::new("kill1c");
         live(&p, "b", 2);
@@ -456,14 +462,14 @@ fn killed_while_moving() {
         let bin = Bin::new(&p);
         if on {
             j.work(&Control::default(), &Shelf::default(), &bin, &mut |_, _| {});
-            assert_eq!(bin.names().len(), 2);
-            continue;
+        } else {
+            j.hold(true).unwrap();
+            j.settle(&bin);
         }
-        j.hold(true).unwrap();
-        j.settle(&bin);
         assert_eq!(p.originals(), ["b.HEIC", "b.MOV"]);
         let t = j.tally();
-        assert_eq!((t.moved, t.stay_by.get("stopped")), (0, Some(&1)));
+        assert_eq!((t.moved, t.stay_by.get("unclear")), (0, Some(&1)));
+        assert!(bin.names().is_empty() && j.closed());
     }
 
     // after both, before that was written down: it counts, and nothing is moved again
@@ -484,7 +490,7 @@ fn killed_while_moving() {
     assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
     assert_eq!((j.tally().moved, bin.names().len()), (1, 0));
 
-    // written down, but not begun: everything is checked and done as usual
+    // killed before the movie went, and then it goes after all: whatever is there then has not been touched
     let p = Place::new("kill3");
     live(&p, "b", 2);
     let j = p.job(trash());
@@ -496,8 +502,11 @@ fn killed_while_moving() {
     let j = p.thawed();
     let bin = Bin::new(&p);
     assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
-    assert_eq!(bin.names(), ["b.HEIC", "b.MOV"]);
-    assert_eq!(j.tally().moved, 1);
+    assert!(bin.names().is_empty());
+    assert_eq!(
+        (j.tally().moved, j.tally().stay_by.get("unclear")),
+        (0, Some(&1))
+    );
 
     // killed in between, and the other half is not the same file any more: the user may have edited it, or it went
     // and something else is there now. Nobody can say, so that is said, and nothing is moved
@@ -1057,7 +1066,7 @@ fn gone_without_a_trace_stops_everything() {
     j.hold(true).unwrap();
     assert!(j.closed());
 
-    // the disk is pulled out in the middle: not lost, and it goes on when it is back
+    // the disk is pulled out in the middle: not lost, but nobody can tell whether it went, so it stays when it is back
     let p = Place::new("gone4");
     p.put("a.heic", &samsung(1));
     let j = p.job(trash());
@@ -1070,7 +1079,8 @@ fn gone_without_a_trace_stops_everything() {
     fs::rename(&away, &p.src).unwrap();
     let bin = Bin::new(&p);
     assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
-    assert_eq!((j.tally().moved, bin.names().len()), (1, 1));
+    assert!(j.tally().moved == 0 && bin.names().is_empty());
+    assert_eq!(said(&j), ("unclear".into(), 0));
 }
 
 /// Killed right after `last` went, before anybody noted where. The trash is emptied then.
@@ -1161,17 +1171,17 @@ fn letting_go_of_a_batch_says_what_nobody_knew() {
     // the second time it is no news
     assert_eq!(j.let_go(&Bin::new(&p)), Some(true));
 
-    // the photo cannot follow its movie
+    // the photo does not follow its movie
     let p = Place::new("let2");
     live(&p, "b", 2);
     let j = p.job(trash());
     work(&j, &Shelf::default(), &tear(&p, "b.HEIC", Some(p.freeze())));
     drop(j);
     let j = p.thawed();
-    let mut bin = Bin::new(&p);
-    bin.off = true;
+    let bin = Bin::new(&p);
     assert_eq!(j.let_go(&bin), Some(false));
-    assert_eq!(j.tally().stay_by.get("split"), Some(&1));
+    assert!(bin.names().is_empty());
+    torn(&j);
 
     // the disk is away, and nobody will come back to it: not counted as kept
     let p = Place::new("let3");
@@ -1545,7 +1555,7 @@ fn another_file_in_its_place_is_not_the_original() {
         assert_eq!((j.tally().vanished, j.tally().stayed), (0, 1));
     }
 
-    // nothing is where the movie was: the photo follows as usual
+    // nothing is where the movie was: the photo stays all the same
     let p = Place::new("other-none");
     live(&p, "b", 2);
     let j = p.job(trash());
@@ -1553,7 +1563,8 @@ fn another_file_in_its_place_is_not_the_original() {
     drop(j);
     let (j, bin) = (p.thawed(), Bin::new(&p));
     assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
-    assert_eq!((j.tally().moved, bin.names()), (1, vec!["b.HEIC".into()]));
+    assert!(j.tally().moved == 0 && bin.names().is_empty());
+    torn(&j);
 
     // the movie went, and then the photo is another file: it is said where the movie is
     let p = Place::new("other-photo");
@@ -1602,15 +1613,10 @@ fn another_file_in_its_place_is_not_the_original() {
     );
 
     // the photo is refused, and its movie cannot come back, because something else is there: that is not named
-    for cut_off in [false, true] {
-        let p = Place::new(&format!("other-refused-{cut_off}"));
+    {
+        let p = Place::new("other-refused");
         live(&p, "b", 2);
-        let mut j = p.job(trash());
-        if cut_off {
-            work(&j, &Shelf::default(), &tear(&p, "b.HEIC", Some(p.freeze())));
-            drop(j);
-            j = p.thawed();
-        }
+        let j = p.job(trash());
         let mut bin = Bin::new(&p);
         let place = p.src.join("b.MOV");
         bin.before = Some(Box::new(move |f| {
@@ -1669,7 +1675,11 @@ fn what_cannot_be_looked_at_is_not_judged() {
         let (j, bin) = (p.thawed(), Bin::new(&p));
         j.check();
         assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
-        assert_eq!((j.tally().moved, p.originals().len()), (1, 0));
+        assert!(j.tally().moved == 0 && bin.names().is_empty());
+        match half {
+            true => torn(&j),
+            false => assert_eq!(said(&j), ("unclear".into(), 0)),
+        }
 
         // the user need not wait for that: it is said that nobody could look, and then it is over
         let p = Place::new(&format!("shut-leave-{half}"));
@@ -1721,7 +1731,11 @@ fn what_cannot_be_looked_at_is_not_judged() {
         p.shut(false);
         let bin = Bin::new(&p);
         assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
-        assert_eq!((j.tally().moved, p.originals().len()), (1, 0));
+        assert!(j.tally().moved == 0 && bin.names().is_empty());
+        match refused {
+            false => torn(&j),
+            true => assert_eq!(said(&j), ("unclear".into(), 0)),
+        }
     }
 }
 

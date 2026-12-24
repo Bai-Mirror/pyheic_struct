@@ -291,7 +291,7 @@ pub(crate) enum Line {
     /// The original is about to go to the trash.
     Move {
         i: u32,
-        /// So many of its files went before, and for certain.
+        /// So many of its files went before, and for certain. 1.1.0 went on with a pair that was cut off.
         #[serde(default)]
         went: usize,
     },
@@ -535,8 +535,11 @@ pub struct StayRow {
     pub folder: String,
     pub why: String,
     pub detail: String,
-    /// If nobody can say where all of the original is: which of its files went to the trash and are not back.
+    /// If nobody can say where all of the original is, or it is torn apart: which of its files went to the trash and
+    /// are not back.
     pub went: Vec<String>,
+    /// Its move was cut off, and it is not written down yet how that ended.
+    pub cut: bool,
     /// It is a photo and its movie, not a single file.
     pub pair: bool,
     /// Where its new files are, if the original is nowhere to be seen.
@@ -807,8 +810,8 @@ impl Job {
         self.record(Line::Ask { i })
     }
     /// On the disk before the original is touched: a power cut must not make this forgotten.
-    pub(crate) fn moving(&self, i: u32, went: usize) -> std::io::Result<()> {
-        self.record(Line::Move { i, went })?;
+    pub(crate) fn moving(&self, i: u32) -> std::io::Result<()> {
+        self.record(Line::Move { i, went: 0 })?;
         lock(&self.journal).file.sync_data()
     }
 
@@ -1021,7 +1024,8 @@ impl Job {
             let folder = g.dests.get(e.dest as usize).filter(|_| !e.cleared);
             let lost = crate::after::is_lost(why);
             let went = e.movie.iter().chain(std::iter::once(&e.file));
-            let went = went.take(if lost { e.went.len() } else { 0 });
+            let torn = lost || why == crate::after::SPLIT;
+            let went = went.take(if torn { e.went.len() } else { 0 });
             let went = went.map(|s| (g.path(s), s.stamp)).collect();
             let made = match folder.filter(|_| lost) {
                 Some(d) => e.results(&d.join(&e.made), &e.stem),
@@ -1036,6 +1040,7 @@ impl Job {
                 why: why.into(),
                 detail,
                 went: vec![],
+                cut: e.fate == Fate::Moving,
                 pair: e.movie.is_some(),
                 made,
             };

@@ -664,6 +664,49 @@ fn runs() -> Vec<(String, Make)> {
             );
         }
     }
+    // no window has been opened since, and the user has put back what went
+    for (last, back) in [
+        ("a.heic", vec!["a.heic"]),
+        ("b.MOV", vec!["b.MOV"]),
+        ("b.HEIC", vec!["b.HEIC"]),
+        ("b.HEIC", vec!["b.HEIC", "b.MOV"]),
+    ] {
+        for on in ["", ", gone on", ", gone on, killed again"] {
+            let files = back.clone();
+            add(
+                &format!(
+                    "killed right after {last}, {} put back{on}",
+                    back.join(" and ")
+                ),
+                Box::new(move |n| {
+                    let p = Place::new(n);
+                    fill(&p);
+                    let bin = die_after(&p, last);
+                    let mut r = killed(p, folder(true), bin);
+                    for f in &files {
+                        put_back(&r.p, f, true);
+                    }
+                    if on.is_empty() {
+                        return r;
+                    }
+                    let _ = fs::remove_dir_all(r.p.state());
+                    fs::rename(r.p.top.join("frozen"), r.p.state()).unwrap();
+                    let j = Job::open(&r.p.state()).unwrap().unwrap();
+                    let bin = match on.ends_with("again") {
+                        true => die_before(&r.p, "d.heic"),
+                        false => Bin::new(&r.p),
+                    };
+                    let stop = catch_unwind(AssertUnwindSafe(|| work(&j, &Shelf::default(), &bin)));
+                    r.took.extend(bin.got.lock().unwrap().iter().cloned());
+                    r.end = match stop {
+                        Err(_) => End::Killed(r.p.top.join("frozen")),
+                        Ok(stop) => End::Ran(j, stop),
+                    };
+                    r
+                }),
+            );
+        }
+    }
     #[cfg(unix)]
     for next in ["a.heic", "b.HEIC"] {
         add(
