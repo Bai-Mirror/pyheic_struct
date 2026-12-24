@@ -79,7 +79,7 @@ pub fn say_still_there(chinese: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{Stage, reopened};
+    use crate::app::{Stage, last_time, reopened};
     use crate::pages::util::{play::*, samsung, tree};
     use std::path::PathBuf;
     use std::process::{Child, Command, Stdio};
@@ -155,6 +155,14 @@ mod tests {
             let was = notes();
             std::fs::write(sign("answers"), "").unwrap();
             assert!(t.join().is_ok() && notes() == was && at_it() == (0, 0));
+            // the batch of last time was opened too slowly: the window that is there now does not show it
+            let reads = reading();
+            assert!(put_down(SHORT));
+            pick_up();
+            let stage = Mutex::new(Stage::Opening);
+            last_time(&state, &stage, &|| panic!("shown"), &|| panic!("told"));
+            assert!(stale() && matches!(&*stage.lock().unwrap(), Stage::Opening));
+            drop(reads);
             let reads = reading();
             assert!(!stale() && before.hold(false).is_ok());
             drop(reads);

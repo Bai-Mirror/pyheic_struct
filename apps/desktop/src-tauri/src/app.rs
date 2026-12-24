@@ -215,7 +215,7 @@ fn opened(dir: &Path) -> Stage {
 /// Opens the batch of last time and shows it. Then, if the program was killed while an original was being moved, it
 /// is found out how that ended, and whether what was missing is back. Any of this may take long, so it runs beside
 /// the window, and the user may go on meanwhile: what is seen then counts only as in [`look_again`].
-fn last_time(dir: &Path, stage: &Mutex<Stage>, changed: &dyn Fn(), told: &dyn Fn()) {
+pub fn last_time(dir: &Path, stage: &Mutex<Stage>, changed: &dyn Fn(), told: &dyn Fn()) {
     let s = opened(dir);
     {
         let mut g = lock(stage);
@@ -983,6 +983,8 @@ impl App {
                 let mut plan = lock(&self.plan).clone();
                 plan.place = effective(&plan, &f.tally());
                 let source = f.source();
+                // looks into the new folder for what Photos got from it
+                let _reads = reading();
                 let new = Job::begin_with(&self.dir, (**f).clone(), &source, &place.to, plan);
                 Arc::new(new.map_err(|e| e.to_string())?)
             }
@@ -1293,6 +1295,7 @@ impl App {
         (list.len() as u64, list.join("\n"))
     }
     pub fn new_folder(&self) -> Option<PathBuf> {
+        let _reads = reading();
         // whatever its disk does, the window has to go on
         let j = lock(&self.stage).job()?.clone();
         let there = |p: &PathBuf| p.is_dir();
@@ -1316,7 +1319,11 @@ impl App {
             Stage::Finished(j) if !lock(&self.handed).running => j.clone(),
             _ => return,
         };
-        if job.to_import().is_empty() {
+        let nothing = {
+            let _reads = reading();
+            job.to_import().is_empty()
+        };
+        if nothing {
             return;
         }
         if job.plan().place == Where::Library {

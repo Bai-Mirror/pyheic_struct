@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! The window around `stillmoves-batch`. The page in `ui/` shows what [`app::App`] says and sends back clicks.
 mod app;
+#[cfg(test)]
+mod disks;
 mod gate;
 mod leaving;
 #[cfg(target_os = "macos")]
@@ -415,7 +417,10 @@ fn keep_size(a: &App) {
 fn events(a: &Arc<App>, e: &WindowEvent) {
     match e {
         WindowEvent::DragDrop(DragDropEvent::Enter { paths, .. }) => {
-            let folders = paths.iter().filter(|p| p.is_dir()).count();
+            let folders = {
+                let _reads = reading();
+                paths.iter().filter(|p| p.is_dir()).count()
+            };
             let n = [folders, paths.len() - folders];
             let _ = a.handle.emit("drag", Some(n));
         }
@@ -663,6 +668,59 @@ mod tests {
                 "{f}"
             );
         }
+    }
+
+    /// Only a window can be put away. While a disk does not answer it has to be, or the Mac does not open the program
+    /// again; and then nobody waits for that disk any more.
+    #[test]
+    fn a_mac_waits_for_disks_without_a_window() {
+        let app = include_str!("app.rs");
+        let holds = |f: &str, all: &[&str]| {
+            let code = between(app, f, "\n    }\n");
+            for part in all {
+                assert!(code.contains(part), "{part} in {code}");
+            }
+            code
+        };
+        let hide = "pub fn hide(self: &Arc<Self>) -> bool {\n        if ";
+        let code = holds(
+            hide,
+            &[
+                "if!put_down(Duration::from_secs(1)){",
+                "ifat_it().0==0{returnfalse;}self.hidden.store(true,",
+                "ifletStage::Scanning(before)=&*g{*g=back(before.clone());}",
+                // who still looks must not keep the next look from beginning
+                "if!matches!(&*g,Stage::Opening){*lock(&self.looking)=Arc::default();}",
+                "let_=w.hide();",
+            ],
+        );
+        assert!(code.ends_with("self.wait_to_end();true"), "{code}");
+        assert_eq!(code.matches("returnfalse;").count(), 1, "{code}");
+        holds(
+            "pub fn end(self: &Arc<Self>) {\n        let me",
+            &["if!me.hide(){me.handle.exit(0);}"],
+        );
+        holds(
+            "pub fn show_again(",
+            &[
+                "if!self.hidden.swap(false,Ordering::SeqCst){return;}",
+                "pick_up();",
+                "me.open();",
+                "let_=self.handle.show();",
+                "let_=w.reload();",
+                "let_=w.show();",
+            ],
+        );
+        // what a scan finds after that is out of date
+        holds(
+            "pub fn begin(",
+            &[
+                "Stage::Scanning(b)if!stale()=>b.clone(),_=>return,",
+                "if!stale(){*g=s;me.changed();}",
+                "ifstale(){return;}*lock(&me.progress)=",
+                "ifstale(){return;}*lock(&me.bins)=there;",
+            ],
+        );
     }
 
     #[test]
