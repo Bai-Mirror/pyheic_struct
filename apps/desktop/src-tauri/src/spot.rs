@@ -14,6 +14,8 @@ use crate::app::lock;
 pub const PATIENCE: Duration = Duration::from_secs(5);
 /// So many threads may wait for disks because of clicks. Then the next ones have to come back before there is another.
 const MOST: usize = 4;
+/// The same for places for new files. More, so that a good one can still be chosen after several that do not answer.
+const PLACES: usize = 8;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ask {
@@ -38,7 +40,7 @@ pub struct Place {
     pub need: u64,
     pub free: Option<u64>,
     /// `none`: there is no good default. `denied`: cannot be written to. `away`: cannot be found now. `waiting`: its
-    /// disk has not answered yet.
+    /// disk has not answered yet. `crowded`: not asked yet, because too many others have not answered.
     pub problem: Option<&'static str>,
     /// The folder that has the problem.
     pub at: Option<String>,
@@ -60,6 +62,11 @@ impl Ask {
     fn waiting(&self) -> Place {
         let at = self.parent.as_deref().unwrap_or(&self.source);
         self.answer(PathBuf::new(), Some(("waiting", at)))
+    }
+    /// Nobody can be sent any more: too many wait already, the first of them for this one.
+    fn crowded(&self, first: &Ask) -> Place {
+        let at = first.parent.as_deref().unwrap_or(&first.source);
+        self.answer(PathBuf::new(), Some(("crowded", at)))
     }
     /// Asks the disks.
     pub fn find_out(&self) -> Place {
@@ -161,7 +168,10 @@ impl Spots {
         g.seen.iter().find(|s| s.0 == *a).map(|s| s.1.clone())
     }
     pub fn view(&self, a: &Ask) -> Place {
-        self.known(a).unwrap_or_else(|| a.waiting())
+        let open = |p: &Place| matches!(p.problem, Some("waiting" | "crowded"));
+        // what it waits for may be another one by now
+        let known = self.known(a).filter(|p| !open(p));
+        known.unwrap_or_else(|| lock(&self.known).unanswered(a))
     }
 
     /// Asks in a thread, unless one is asking this already. `told` runs if there is something new.
@@ -170,7 +180,7 @@ impl Spots {
         if let Some(b) = g.busy.iter().find(|b| b.1 == *a) {
             return Some(b.0);
         }
-        if g.busy.len() >= MOST {
+        if g.busy.len() >= PLACES {
             return None;
         }
         g.turn += 1;
@@ -211,7 +221,7 @@ impl Spots {
         while turn.is_none() || g.busy.iter().any(|b| Some(b.0) == turn) {
             let left = end.saturating_duration_since(Instant::now());
             if turn.is_none() || left.is_zero() {
-                let p = a.waiting();
+                let p = g.unanswered(a);
                 g.keep(a.clone(), p.clone());
                 return p;
             }
@@ -223,19 +233,44 @@ impl Spots {
     }
 
     /// Something was wrong there for a while. Is it still? Not asked as long as somebody waits for the answer.
-    pub fn again(self: &Arc<Self>, a: &Ask, every: Duration, told: impl FnOnce() + Send + 'static) {
+    pub fn again(
+        self: &Arc<Self>,
+        a: &Ask,
+        every: Duration,
+        told: impl Fn() + Clone + Send + 'static,
+    ) {
+        let mut crowded = false;
         let due = {
             let g = lock(&self.known);
             let s = g.seen.iter().find(|s| s.0 == *a);
+            crowded |= s.is_some_and(|s| s.1.problem == Some("crowded"));
             s.is_none_or(|s| s.1.problem.is_some() && s.2.elapsed() >= every)
         };
-        if due {
-            self.send(a, told);
+        if due && self.send(a, told.clone()).is_some() && crowded {
+            // its turn has come
+            let new = {
+                let mut g = lock(&self.known);
+                g.busy.iter().any(|b| b.1 == *a) && g.keep(a.clone(), a.waiting())
+            };
+            if new {
+                told();
+            }
         }
     }
 }
 
 impl Known {
+    /// There is no answer: because nobody has come back yet, or because nobody could be sent.
+    fn unanswered(&self, a: &Ask) -> Place {
+        match self.busy.first() {
+            Some((_, first))
+                if self.busy.len() >= PLACES && !self.busy.iter().any(|b| b.1 == *a) =>
+            {
+                a.crowded(first)
+            }
+            _ => a.waiting(),
+        }
+    }
     /// True if that is new.
     fn keep(&mut self, a: Ask, p: Place) -> bool {
         let old = self.seen.iter().position(|s| s.0 == a);
@@ -352,13 +387,60 @@ mod tests {
         for i in 0..20 {
             s.ask(&ask(&format!("/net{i}")), Duration::ZERO, || ());
         }
-        for _ in 0..MOST {
+        for _ in 0..PLACES {
             asked.recv_timeout(LONG).unwrap();
         }
         assert!(asked.recv_timeout(SHORT).is_err());
-        for _ in 0..MOST {
+        for _ in 0..PLACES {
             say.send(None).unwrap();
         }
+    }
+
+    /// A few places that do not answer say nothing about the next one. Once there are too many, the page does not say
+    /// that it waits for a place that nobody has looked at, and looks at it as soon as somebody has come back.
+    #[test]
+    fn a_good_place_is_not_taken_for_a_silent_one() {
+        let (go, gate) = channel::<()>();
+        let gate = Mutex::new(gate);
+        let s = Spots::new(move |a: &Ask| {
+            let p = a.parent.clone().unwrap();
+            if p.starts_with("/net") {
+                let _ = gate.lock().unwrap().recv_timeout(LONG);
+            }
+            a.answer(p.join("new"), None)
+        });
+        let silent = |i: usize| ask(&format!("/net/{i}"));
+        for i in 0..PLACES - 1 {
+            let p = s.ask(&silent(i), Duration::ZERO, || ());
+            assert_eq!(p.problem, Some("waiting"));
+            let good = ask(&format!("/good/{i}"));
+            assert_eq!(s.ask(&good, LONG, || ()).problem, None, "after {i}");
+        }
+        s.ask(&silent(PLACES), Duration::ZERO, || ());
+        let good = ask("/good");
+        for p in [s.ask(&good, SHORT, || ()), s.view(&good)] {
+            let at = (p.problem, p.at.as_deref());
+            assert_eq!(at, (Some("crowded"), Some("/net/0")));
+        }
+        // the ones that were asked are still waited for
+        assert_eq!(s.view(&silent(0)).problem, Some("waiting"));
+        let (tell, told) = channel();
+        let look = |tell: Sender<()>| {
+            s.again(&good, Duration::ZERO, move || {
+                let _ = tell.send(());
+            })
+        };
+        look(tell.clone());
+        assert!(told.recv_timeout(SHORT).is_err());
+        go.send(()).unwrap();
+        let began = Instant::now();
+        while s.view(&good).problem.is_some() {
+            assert!(began.elapsed() < LONG);
+            look(tell.clone());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(told.recv_timeout(LONG).is_ok(), "the page is not told");
+        drop(go);
     }
 
     #[test]

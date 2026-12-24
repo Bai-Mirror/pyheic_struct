@@ -645,7 +645,7 @@ impl App {
     }
 
     /// Tells the window later, from any thread.
-    fn teller(&self) -> impl FnOnce() + Send + 'static {
+    fn teller(&self) -> impl Fn() + Clone + Send + 'static {
         let h = self.handle.clone();
         move || h.state::<Arc<App>>().told()
     }
@@ -1085,7 +1085,7 @@ impl App {
 
     // ---- converting ----
 
-    /// Begin, or go on. Refuses with `changed`, `confirm`, `photos`, `place`, `away` or `waiting` if something has to be
+    /// Begin, or go on. Refuses with `changed`, `confirm`, `photos`, `place`, `away`, `waiting` or `crowded` if something has to be
     /// cleared up first; then nothing has begun.
     pub fn start(self: &Arc<Self>, asked: Asked) -> Result<(), String> {
         let mut place = None;
@@ -1740,6 +1740,7 @@ fn effective(p: &Plan, t: &Tally) -> Where {
 fn fits(seen: &Place, now: &Place) -> Result<(), &'static str> {
     match now.problem {
         Some("waiting") => Err("waiting"),
+        Some("crowded") => Err("crowded"),
         Some("away") => Err("away"),
         Some(_) => Err("place"),
         // the default is another one, because the first cannot be reached any more

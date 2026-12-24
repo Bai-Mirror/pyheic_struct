@@ -548,17 +548,17 @@ async function silence(sessionId) {
     }
     // “Convert” cannot be clicked: that is never without a reason, and it is over once the disk is there
     const fine = { path: '/x/in (new)', parent: null, problem: null, at: null, free: 1 << 30, need: 1 << 20 }, review = of('review');
-    const why = { waiting: zh ? /还不能开始。正在等 .*Net.* 回应/ : /cannot start yet\. Waiting for .*Net.* to answer/, away: zh ? /还不能开始。现在找不到 .*Net/ : /cannot start yet\. .*Net.* cannot be found now/, denied: zh ? /还不能开始。.*Net.* 写不进去/ : /cannot start yet\. Nothing can be written to .*Net/ };
+    const why = { waiting: zh ? /还不能开始。正在等 .*Net.* 回应/ : /cannot start yet\. Waiting for .*Net.* to answer/, away: zh ? /还不能开始。现在找不到 .*Net/ : /cannot start yet\. .*Net.* cannot be found now/, crowded: zh ? /还不能开始。还没能去看这个地方：好几个别的文件夹一直没有回应，最早的是 .*Net/ : /cannot start yet\. This place has not been looked at yet: several other folders do not answer, the first of them is .*Net/, denied: zh ? /还不能开始。.*Net.* 写不进去/ : /cannot start yet\. Nothing can be written to .*Net/ };
     for (const place of os === 'mac' ? ['folder', 'beside', 'library'] : ['folder', 'beside']) for (const parent of [null, '/x/Net']) {
       const plan = { ...review.plan, place, trash: false }, base = { ...review, place, plan, photos: 'yes' };
       for (const [problem, says] of Object.entries(why)) {
-        const p = await show({ ...base, dest: { ...fine, path: problem === 'waiting' ? '' : '/x/Net/in', parent, problem, at: '/x/Net' } });
+        const p = await show({ ...base, dest: { ...fine, path: /waiting|crowded/.test(problem) ? '' : '/x/Net/in', parent, problem, at: '/x/Net' } });
         must(`${place}, ${problem}`, p, [says]);
         await shot(`${place}-${problem}`);
         if (!p.off.includes('start')) bad.push(`${place}, ${problem}: it can be started`);
       }
       const p = await show({ ...base, dest: { ...fine, parent } });
-      must(`${place}, there again`, p, [], [zh ? /还不能开始|找不到|写不进去/ : /cannot start yet|cannot be found|Nothing can be written/]);
+      must(`${place}, there again`, p, [], [zh ? /还不能开始|找不到|写不进去|没能去看/ : /cannot start yet|cannot be found|Nothing can be written/]);
       if (p.off.length || !p.acts.includes('start')) bad.push(`${place}: it cannot be started: ${p.off}`);
     }
     if (os === 'mac') for (const [photos, says] of [['asking', zh ? /还不能开始。先答一下系统的问题/ : /cannot start yet\. First answer/], ['no', zh ? /还不能开始。系统没让/ : /cannot start yet\. Photos does not let/]]) {

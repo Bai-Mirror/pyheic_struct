@@ -154,15 +154,18 @@
   function usualPlan() { var p = S.plan; return p.which === 'both' && p.place === 'folder' && !!p.album && !p.trash; }
   function space() { var d = S.dest; return t('要 ' + bytes(d.need) + (d.free != null ? '，还剩 ' + bytes(d.free) : '') + '。', 'Needs ' + bytes(d.need) + (d.free != null ? ', ' + bytes(d.free) + ' free' : '') + '. '); }
   /* 新文件现在为什么放不进去。at 是出问题的那个文件夹；连不上的过几秒会自己再看一次 */
+  /* 还没有答案：在等它自己，或者前面等着的太多，还没轮到去看 */
+  function silent(p) { return p === 'waiting' || p === 'crowded'; }
   function placeNo(d) {
     var at = mono(d.at || d.parent || d.path || '');
-    return d.problem === 'waiting' ? t('正在等 ' + at + ' 回应。要是一直这样，看看网络和插头；一有回应，这里会自己变过来。', 'Waiting for ' + at + ' to answer. If this goes on, check the network and the plug. Once it answers, this changes by itself.')
+    return d.problem === 'crowded' ? t('还没能去看这个地方：好几个别的文件夹一直没有回应，最早的是 ' + at + '。它们有一个回应了，就会去看，这里会自己变过来。', 'This place has not been looked at yet: several other folders do not answer, the first of them is ' + at + '. Once one of them answers, this place is looked at and this changes by itself.')
+      : d.problem === 'waiting' ? t('正在等 ' + at + ' 回应。要是一直这样，看看网络和插头；一有回应，这里会自己变过来。', 'Waiting for ' + at + ' to answer. If this goes on, check the network and the plug. Once it answers, this changes by itself.')
       : d.problem === 'away' ? t('现在找不到 ' + at + '。可能是盘拔掉了，或者网络断了。接上以后，这里会自己变过来。', at + ' cannot be found now. The disk may be unplugged, or the network is down. Once it is back, this changes by itself.')
         : d.problem === 'denied' ? t(at + ' 写不进去，可能是只读的。', 'Nothing can be written to ' + at + '; it may be read-only.') : '';
   }
   /* “开始转”为什么是灰的 */
   function startNo() {
-    if (S.dest.problem) { return S.dest.problem === 'none' ? '' : placeNo(S.dest) + (S.dest.problem === 'waiting' ? '' : S.place === 'beside' ? t('也可以换一种存法。', ' Or choose another way to save.') : t('也可以换个地方放。', ' Or choose another place.')); }
+    if (S.dest.problem) { return S.dest.problem === 'none' ? '' : placeNo(S.dest) + (silent(S.dest.problem) ? '' : S.place === 'beside' ? t('也可以换一种存法。', ' Or choose another way to save.') : t('也可以换个地方放。', ' Or choose another place.')); }
     return S.place !== 'library' ? '' : S.photos === 'asking' ? t('先答一下系统的问题：让不让照样进“照片”。', 'First answer the question of the system: may Still Moves use Photos?') : S.photos === 'no' ? t('系统没让照样进“照片”。去系统设置里打开，或者换个地方存。', 'Photos does not let Still Moves in. Allow it in System Settings, or save somewhere else.') : '';
   }
   function planCard() {
@@ -184,14 +187,14 @@
         a2 += where('library', t('给 iPhone 的 ' + photos(T.to_iphone) + '进“照片”图库' + (P_.album ? '，放在“照样”相簿。' : '。'), photos(T.to_iphone) + ' for iPhone ' + plural(T.to_iphone, 'goes', 'go') + ' into Photos' + (P_.album ? ', album “Still Moves”.' : '.'))) +
           where('folder', t('给三星的 ' + photos(T.to_samsung) + '进不了图库，另放一个新建的文件夹。', photos(T.to_samsung) + ' for Samsung cannot go into Photos. ' + plural(T.to_samsung, 'It goes', 'They go') + ' to a new folder.') + (d.problem ? '' : '<br>' + mono(d.path)) + ' ' + change);
       }
-      var to = d.problem && !folderNo ? say(placeNo(d), d.problem !== 'waiting') + say(change) : where('folder', mono(d.path) + ' ' + change);
+      var to = d.problem && !folderNo ? say(placeNo(d), !silent(d.problem)) + say(change) : where('folder', mono(d.path) + ' ' + change);
       a2 += folderNo ? none : say(t('进图库的先在' + (T.to_samsung ? '同一个文件夹里' : '新建的文件夹里') + '转好，图库收下以后清掉，不留两份。', 'What goes into Photos is made in ' + (T.to_samsung ? 'the same' : 'a new') + ' folder first and cleared away once Photos has it. ') + space()) + (T.to_samsung && !d.problem ? '' : to);
     } else if (S.place === 'beside') {
-      a2 = d.problem ? say(placeNo(d) + (d.problem === 'denied' ? t('不能和原片放一起，换一种存法。', ' New files cannot go next to these originals. Choose another way to save.') : ''), d.problem !== 'waiting')
+      a2 = d.problem ? say(placeNo(d) + (d.problem === 'denied' ? t('不能和原片放一起，换一种存法。', ' New files cannot go next to these originals. Choose another way to save.') : ''), !silent(d.problem))
         : say(t('新文件放在每张原片旁边，名字后面加“' + esc(P_.suffix) + '”，不会盖掉任何文件。', 'Each new file sits next to its original, with “' + esc(P_.suffix) + '” added to the name. Nothing is replaced. ') + space());
     } else {
       a2 = (P_.place === 'library' ? say(t('给三星的进不了“照片”图库，改成放新建的文件夹。', 'Photos for Samsung cannot go into the Photos library, so they go to a new folder.'), true) : '') +
-        (folderNo ? none + say(change) : d.problem ? say(placeNo(d), d.problem !== 'waiting') + say(change) : where('folder', mono(d.path)) + say((d.parent ? t('在你选的地方新建，子文件夹照原样排。', 'A new folder in the place you chose, same subfolders. ') : t('另外新建的文件夹，子文件夹照原样排。', 'A folder of its own, same subfolders. ')) + space() + ' ' + change));
+        (folderNo ? none + say(change) : d.problem ? say(placeNo(d), !silent(d.problem)) + say(change) : where('folder', mono(d.path)) + say((d.parent ? t('在你选的地方新建，子文件夹照原样排。', 'A new folder in the place you chose, same subfolders. ') : t('另外新建的文件夹，子文件夹照原样排。', 'A folder of its own, same subfolders. ')) + space() + ' ' + change));
     }
     if (tight) { a2 += say(t('这块盘可能不够放。满了会自己停下，转好的都在。以前转过的不占新地方。', 'This disk may be too small. It stops when the disk is full and keeps what is done.'), true); }
 
@@ -636,13 +639,13 @@
   function seg(name, now, list, label) { return '<div class="zy-group"><span class="zy-group__name" id="seg-' + name + '">' + label + '</span><div><div class="rn-seg" role="radiogroup" aria-labelledby="seg-' + name + '">' + list.map(function (x) { return '<button type="button" class="rn-seg__item" role="radio" data-act="seg:' + name + ':' + x[0] + '" aria-checked="' + (now === x[0]) + '" tabindex="' + (now === x[0] ? 0 : -1) + '">' + x[1] + '</button>'; }).join('') + '</div></div></div>'; }
   function destDialog() {
     var d = dest, own = d.mine, now = own ? d.picked : d.usual, bad = now && now.problem;
-    var usual = d.usual.problem === 'waiting' ? t('正在看能不能放…', 'Looking whether that is possible…') : !d.usual.problem ? t('推荐。', 'Recommended. ') + named(d.usual.path) : t('那里不能新建文件夹，用不了。', 'No folder can be made there.');
+    var usual = silent(d.usual.problem) ? t('正在看能不能放…', 'Looking whether that is possible…') : !d.usual.problem ? t('推荐。', 'Recommended. ') + named(d.usual.path) : t('那里不能新建文件夹，用不了。', 'No folder can be made there.');
     var fits = now && !bad && now.free != null && now.need > 0, ok = fits && now.free >= now.need;
     var body = '<div class="zy-group" role="radiogroup" aria-label="' + t('放在哪', 'Where to') + '">' +
       check('radio', 'where', !own, t('原文件夹旁边的新文件夹', 'A new folder next to the originals'), usual, 'data-act="usual"' + (d.usual.problem ? ' disabled' : '')) +
       check('radio', 'where', own, t('我自己选一个文件夹', 'A folder I choose'), t('比如移动硬盘。里面照样新建一个文件夹，不和别的混。', 'An external disk, for example. A new folder is made inside, so nothing gets mixed up.'), 'data-act="mine"') +
       '<div class="zy-pick"><div class="rn-well rn-numeric zy-path">' + (d.picked ? named(d.picked.problem ? d.picked.parent : d.picked.path) : t('还没选', 'Not chosen yet')) + '</div>' + btn('outline', t('选文件夹…', 'Choose…'), act('choose')) + '</div>' +
-      (own && bad ? '<p class="rn-field__error zy-pick" role="' + (bad === 'waiting' ? 'status' : 'alert') + '">' + ic(bad === 'waiting' ? 'clock' : 'bad') + '<span>' + placeNo(now) + (bad === 'waiting' ? '' : t('什么都没动。也可以换一个文件夹。', ' Nothing was changed. You can also choose another folder.')) + '</span></p>' : '') + '</div>' +
+      (own && bad ? '<p class="rn-field__error zy-pick" role="' + (silent(bad) ? 'status' : 'alert') + '">' + ic(silent(bad) ? 'clock' : 'bad') + '<span>' + placeNo(now) + (silent(bad) ? '' : t('什么都没动。也可以换一个文件夹。', ' Nothing was changed. You can also choose another folder.')) + '</span></p>' : '') + '</div>' +
       (fits ? '<p class="zy-note" role="status">' + ic(ok ? 'ok' : 'warn', ok ? 'zy-row-icon--success' : 'zy-row-icon--warning') + '<span>' + t('大约要 ' + bytes(now.need) + '，选中的这块盘还剩 ' + bytes(now.free) + (ok ? '，放得下。' : '，可能不够。满了会自己停下，转好的都在。'), 'Needs about ' + bytes(now.need) + '; free on that disk: ' + bytes(now.free) + (ok ? '.' : '. That may not be enough. It stops when the disk is full and keeps what is done.')) + '</span></p>' : '') +
       '<p class="zy-note">' + ic('info') + '<span>' + t('子文件夹照原样排。这个地方以前转过的按内容认出来，不重复转。', 'Subfolders are kept. What was converted to this place before is recognised by its content.') + '</span></p>';
     var ready = now && !bad && !d.busy, goes = S.stage === 'stopped' || S.stage === 'finished';
@@ -843,7 +846,7 @@
   function AGAIN() { return t('这一批刚才变过了，没有开始。再看一眼，再点一次。', 'This batch has just changed, so nothing was started. Have another look, then click once more.'); }
   function choose(c) { return call('set_plan', { choice: c }); }
   /* 只按用户眼前这一版的选择开始：数和选择变过，就回来重新看一遍 */
-  function goOn(moves, round) { call('start', { moves: !!moves, round: round || S.round }).catch(function (e) { if (e === 'confirm') { open('confirm'); return; } toast(e === 'changed' ? CHANGED() : e === 'place' ? t('那里写不进去，换个地方。', 'Nothing can be written there. Choose another place.') : e === 'away' ? t('放新文件的地方现在找不到，没有开始。', 'The place for new files cannot be found now, so nothing was started.') : e === 'waiting' ? t('放新文件的盘还没回应，没有开始。', 'The disk for new files has not answered yet, so nothing was started.') : e === 'photos' ? t('系统没让照样进“照片”，换个地方存，或者去系统设置里打开。', 'Photos does not let Still Moves in. Save somewhere else, or allow it in System Settings.') : t('开始不了：', 'Could not start: ') + esc(e), 'danger'); }); }
+  function goOn(moves, round) { call('start', { moves: !!moves, round: round || S.round }).catch(function (e) { if (e === 'confirm') { open('confirm'); return; } toast(e === 'changed' ? CHANGED() : e === 'place' ? t('那里写不进去，换个地方。', 'Nothing can be written there. Choose another place.') : e === 'away' ? t('放新文件的地方现在找不到，没有开始。', 'The place for new files cannot be found now, so nothing was started.') : e === 'crowded' ? t('别的文件夹一直没有回应，放新文件的地方还没能去看，没有开始。', 'Other folders do not answer, so the place for new files has not been looked at yet and nothing was started.') : e === 'waiting' ? t('放新文件的盘还没回应，没有开始。', 'The disk for new files has not answered yet, so nothing was started.') : e === 'photos' ? t('系统没让照样进“照片”，换个地方存，或者去系统设置里打开。', 'Photos does not let Still Moves in. Save somewhere else, or allow it in System Settings.') : t('开始不了：', 'Could not start: ') + esc(e), 'danger'); }); }
   /* 对话框马上打开，盘什么时候回应，就什么时候填上。连不上的过几秒再看一次 */
   function askDest() {
     var p = S.dest && S.dest.parent, wait = { problem: 'waiting' };
@@ -856,9 +859,9 @@
     call('try_dest', { parent: parent }).then(function (r) {
       if (!here() || !r) { return; }
       var was = JSON.stringify([d.usual, d.picked, d.mine]);
-      d[which] = r; if (which === 'usual' && !d.touched) { d.mine = !!r.problem && r.problem !== 'waiting'; }
+      d[which] = r; if (which === 'usual' && !d.touched) { d.mine = !!r.problem && !silent(r.problem); }
       if (was !== JSON.stringify([d.usual, d.picked, d.mine])) { drawDialog(); }
-      if (/^(waiting|away)$/.test(r.problem)) { setTimeout(function () { if (here()) { tryDest(d, which, parent); } }, 3000); }
+      if (/^(waiting|crowded|away)$/.test(r.problem)) { setTimeout(function () { if (here()) { tryDest(d, which, parent); } }, 3000); }
     });
   }
   function run(name) {
@@ -898,7 +901,7 @@
       case 'dest': askDest(); break;
       case 'usual': dest.mine = false; dest.touched = true; drawDialog(); break;
       case 'mine': dest.mine = true; dest.touched = true; drawDialog(); if (!dest.picked) { run('choose'); } break;
-      case 'choose': call('pick_dest', { near: dest.picked ? dest.picked.parent : null }).then(function (p) { if (p && dlg === 'dest') { dest.picked = p; dest.mine = dest.touched = true; if (/^(waiting|away)$/.test(p.problem)) { tryDest(dest, 'picked', p.parent); } } if (dlg === 'dest') { drawDialog(); } }); break;
+      case 'choose': call('pick_dest', { near: dest.picked ? dest.picked.parent : null }).then(function (p) { if (p && dlg === 'dest') { dest.picked = p; dest.mine = dest.touched = true; if (/^(waiting|crowded|away)$/.test(p.problem)) { tryDest(dest, 'picked', p.parent); } } if (dlg === 'dest') { drawDialog(); } }); break;
       case 'place': var stopped = S.stage === 'stopped', over = S.stage === 'finished'; dest.busy = true; drawDialog(); call('set_dest', { parent: dest.mine ? dest.picked.parent : null }).then(function (ok) { dest.busy = false; if (!ok) { if (dlg === 'dest') { tryDest(dest, dest.mine ? 'picked' : 'usual', dest.mine ? dest.picked.parent : null); drawDialog(); } return; } close(); if (stopped) { goOn(false, ok); } if (over) { view = 'main'; call('retry', { filter: { kinds: MOVE, text: '' }, round: ok }).then(function (n) { if (n === null) { toast(AGAIN(), 'warning'); } }); } }); break;
       case 'close': close(); break;
       case 'seg': var c = {}; c[x] = a[2]; set(c); break;
