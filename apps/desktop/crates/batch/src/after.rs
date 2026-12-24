@@ -4,7 +4,7 @@
 //! Every step is written down before it is taken and again when it is over, so that a program that was killed in
 //! between finds out what happened instead of doing it twice. Nothing in here deletes an original: the only way
 //! an original leaves its place is [`Trash::put`].
-use crate::books;
+use crate::books::{self, Again};
 use crate::disk::{Fault, Stamp, fault};
 use crate::job::{Entry, Fate, Job, Line, State};
 use crate::plan::Where;
@@ -63,7 +63,8 @@ pub struct Handed {
     pub refused: u64,
     /// Not handed over, because the files are not what was written.
     pub spoiled: u64,
-    /// `denied`, `notes` (nothing can be written down), or what Photos said.
+    /// `denied`, `notes` (nothing can be written down), `unread` (the new files cannot be read now), or what Photos
+    /// said.
     pub error: Option<String>,
 }
 
@@ -115,6 +116,9 @@ pub(crate) const SPLIT: &str = "split";
 /// The program ended, or the disk was pulled out, while it was to go, and what was there then is in its place now. It
 /// never went, or it went and the user put it back: that looks the same, so it stays.
 const UNCLEAR: &str = "unclear";
+
+/// So many results in a row that cannot be read are enough to leave the rest of that folder for later.
+const ENOUGH: u32 = 3;
 
 /// Is it open what became of the original? Once this has happened, the batch moves nothing more.
 pub(crate) fn is_lost(why: &str) -> bool {
@@ -187,6 +191,20 @@ fn landed(to: &Path, size: u64) -> bool {
         Ok(m) => m.is_file() && m.len() == size,
         Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
     }
+}
+
+/// This new file cannot be read. Is it really gone, or does its disk just not say anything now?
+pub(crate) fn is_gone(p: &Path, root: &Path, e: &std::io::Error) -> bool {
+    let there = || match root.as_os_str().is_empty() {
+        true => p.parent().is_some_and(Path::is_dir),
+        false => dest::is_marked(root),
+    };
+    // looked at once more after that: the disk may just have come back
+    let still = || {
+        p.symlink_metadata()
+            .is_err_and(|e| fault(&e) == Fault::Missing)
+    };
+    fault(e) == Fault::Missing && there() && still()
 }
 
 /// Out of the trash again, to where it was. Never over another file.
@@ -285,6 +303,7 @@ impl Job {
             stop = match handed.error.as_deref() {
                 Some("denied") => Some(Stop::PhotosDenied),
                 Some("notes") => Some(Stop::Journal),
+                Some("unread") => Some(Stop::DestUnread),
                 _ if control.stopped() => Some(Stop::Paused),
                 _ => None,
             };
@@ -342,9 +361,18 @@ impl Job {
             }
             told(&h);
             h.done += 1;
-            if !x.intact() {
-                h.spoiled += 1;
-                continue;
+            match x.again() {
+                Again::Same => {}
+                Again::Unread(p, e) if !is_gone(&p, x.root(), &e) => {
+                    *lock(&self.shut) = p.parent().map(PathBuf::from);
+                    h.done -= 1;
+                    h.error = Some("unread".into());
+                    break;
+                }
+                _ => {
+                    h.spoiled += 1;
+                    continue;
+                }
             }
             // with the first line, a later run knows that it was this batch that asked
             if self.asking(x.i).is_err() || self.importing(x).is_err() {
@@ -619,7 +647,15 @@ impl Job {
             )
         };
         let all = list.len() as u64;
+        // those that could not be read last time come last, so that they do not hold up the others for ever
+        let mut list = list;
+        {
+            let last = lock(&self.unread);
+            list.sort_by_key(|i| last.contains(i));
+        }
         let mut away = None;
+        // new folders that do not answer, and how many of the results in each could not be read in a row
+        let mut silent: HashMap<u16, u32> = HashMap::new();
         *lock(&self.shut) = None;
         trash.begin();
         for (n, i) in list.into_iter().enumerate() {
@@ -629,6 +665,10 @@ impl Job {
             let Some((e, files, made)) = self.originals(i) else {
                 continue;
             };
+            // every single one could take minutes until the system gives up
+            if !only_torn && silent.get(&e.dest).is_some_and(|n| *n >= ENOUGH) {
+                continue;
+            }
             told(n as u64, all, files.first().map_or(Path::new(""), |f| &f.0));
             // Until it is noted how it ended. What was cut off is only looked at.
             let Ok(_pen) = (!only_torn).then(crate::pen).transpose() else {
@@ -663,8 +703,23 @@ impl Job {
                     away = away.or(Some(s));
                     continue;
                 }
+                Err(Stop::DestUnread) => {
+                    away = away.or(Some(Stop::DestUnread));
+                    lock(&self.unread).insert(i);
+                    let n = silent.entry(e.dest).or_default();
+                    let root = lock(&self.inner).dests.get(e.dest as usize).cloned();
+                    let there = |r: PathBuf| r.as_os_str().is_empty() || dest::is_marked(&r);
+                    *n = if root.is_some_and(there) {
+                        *n + 1
+                    } else {
+                        ENOUGH
+                    };
+                    continue;
+                }
                 Err(s) => return Some(s),
             };
+            silent.remove(&e.dest);
+            lock(&self.unread).remove(&i);
             let lost = matches!(&line, Line::Stay { why, .. } if is_lost(why));
             if self.record(line).is_err() {
                 return Some(Stop::Journal);
@@ -760,8 +815,21 @@ impl Job {
         }
         // Read again from the first to the last byte, at the place where it is going to stay.
         let made: Vec<&Path> = made.iter().map(PathBuf::as_path).collect();
-        if !made.is_empty() && !books::intact(&made, &e.sums) {
-            return no("unread");
+        if !made.is_empty() {
+            match books::again(&made, &e.sums) {
+                Again::Same => {}
+                Again::Unread(p, x) => {
+                    let root = lock(&self.inner).dests.get(e.dest as usize).cloned();
+                    if is_gone(&p, &root.unwrap_or_default(), &x) {
+                        return no("unread");
+                    }
+                    // nothing is noted: once it can be read, this one is compared, and moves only then
+                    let mut first = lock(&self.shut);
+                    *first = first.take().or(p.parent().map(PathBuf::from));
+                    return Err(Stop::DestUnread);
+                }
+                Again::Other => return no("unread"),
+            }
         }
         self.moving(i).map_err(|_| Stop::Journal)?;
         let mut gone: Vec<(&File, Option<PathBuf>)> = Vec::new();

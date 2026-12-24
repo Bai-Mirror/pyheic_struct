@@ -34,6 +34,9 @@ pub enum Stop {
     SourceGone,
     /// The originals are there, but nobody may look at them. That says nothing about them.
     SourceDenied,
+    /// The new files are to be compared once more before their originals move, and nobody can read them now. That
+    /// says nothing about them.
+    DestUnread,
     /// The user does not let this program into Photos.
     PhotosDenied,
     /// An original is not where it was, and it cannot be confirmed that it is in the trash. Nothing more is moved.

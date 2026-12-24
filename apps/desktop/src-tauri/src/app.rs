@@ -1200,6 +1200,14 @@ impl App {
                     &format!("{} converted, {n} not. {originals}", t.done),
                 ),
             ),
+            // nobody can look whether they are all right
+            (Stop::DestGone | Stop::DestUnread, _) => (
+                self.say("先停下了", "Stopped for now"),
+                self.say(
+                    "放新文件的地方现在看不了。打开照样看看怎么接着来。",
+                    "The place of the new files cannot be reached now. Open Still Moves to go on.",
+                ),
+            ),
             _ => (
                 self.say("先停下了", "Stopped for now"),
                 self.say(

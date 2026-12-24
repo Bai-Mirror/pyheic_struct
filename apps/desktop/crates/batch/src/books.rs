@@ -41,10 +41,30 @@ pub(crate) fn key(sums: &[String]) -> String {
     hex(all.finalize())
 }
 
+/// What it shows to read files again.
+pub(crate) enum Again {
+    Same,
+    Other,
+    /// Nobody can read this one now, which says nothing about its content.
+    Unread(PathBuf, std::io::Error),
+}
+
 /// Are these files, in this order, still what they were when they were written?
+pub(crate) fn again(files: &[&Path], sums: &[String]) -> Again {
+    if files.len() != sums.len() {
+        return Again::Other;
+    }
+    for (p, s) in files.iter().zip(sums) {
+        match sum(p) {
+            Ok(x) if x == *s => {}
+            Ok(_) => return Again::Other,
+            Err(e) => return Again::Unread(p.to_path_buf(), e),
+        }
+    }
+    Again::Same
+}
 pub(crate) fn intact(files: &[&Path], sums: &[String]) -> bool {
-    let same = |(p, s): (&&Path, &String)| sum(p).is_ok_and(|x| x == *s);
-    files.len() == sums.len() && files.iter().zip(sums).all(same)
+    matches!(again(files, sums), Again::Same)
 }
 
 fn append(path: &Path, line: &str, durable: bool) -> std::io::Result<()> {

@@ -772,6 +772,38 @@ fn runs() -> Vec<(String, Make)> {
             r
         }),
     );
+    for (place, plan) in [
+        ("", folder(true)),
+        (
+            " on the way to Photos",
+            Plan {
+                trash: true,
+                ..library()
+            },
+        ),
+    ] {
+        add(
+            &format!("the new files are away{place}"),
+            Box::new(move |n| {
+                let p = Place::new(n);
+                fill(&p);
+                let (out, away) = (p.out(), p.top.join("results away"));
+                let pull = move |f: &std::path::Path| {
+                    if name(f).to_lowercase() == "a.heic" {
+                        fs::rename(&out, &away).unwrap();
+                    }
+                };
+                let (mut bin, mut shelf) = (Bin::new(&p), Shelf::default());
+                match plan.place {
+                    Where::Library => shelf.during = Some(Box::new(pull)),
+                    _ => bin.after = Some(Box::new(pull)),
+                }
+                let r = ran(p, plan.clone(), &shelf, bin);
+                assert!(matches!(&r.end, End::Ran(_, Stop::DestUnread)));
+                r
+            }),
+        );
+    }
     add(
         "killed before the last note",
         Box::new(|n| {
@@ -976,6 +1008,10 @@ fn gone_on(title: &str, r: &Run, stage: &Stage) -> (Vec<Value>, [usize; 2]) {
     let away = r.p.top.join("away");
     if away.is_dir() {
         fs::rename(away, &r.p.src).unwrap();
+    }
+    let away = r.p.top.join("results away");
+    if away.is_dir() {
+        fs::rename(away, r.p.out()).unwrap();
     }
     let j = stage.job().unwrap();
     let ended = j.ended();

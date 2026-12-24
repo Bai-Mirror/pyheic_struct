@@ -358,6 +358,8 @@ pub struct Job {
     pub(crate) imported: Mutex<Imported>,
     /// The folder that could not be looked into when the batch stopped for that.
     pub(crate) shut: Mutex<Option<PathBuf>>,
+    /// Entries whose new files could not be read when they were to be compared.
+    pub(crate) unread: Mutex<HashSet<u32>>,
     /// How often anybody has begun to look at originals, and the latest of those looks that was told.
     pub(crate) looks: AtomicU64,
     pub(crate) told: Mutex<u64>,
@@ -377,7 +379,14 @@ pub struct Import {
 impl Import {
     /// Reads both files completely. Whatever is not what the converter wrote does not go to Photos.
     pub fn intact(&self) -> bool {
-        books::intact(&[&self.movie, &self.photo], &self.sums)
+        matches!(self.again(), books::Again::Same)
+    }
+    pub(crate) fn again(&self) -> books::Again {
+        books::again(&[&self.movie, &self.photo], &self.sums)
+    }
+    /// The new folder it is in.
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
     }
 }
 
@@ -649,6 +658,7 @@ impl Job {
             path,
             imported: Mutex::new(Imported::load(state.join(BOOK))),
             shut: Mutex::default(),
+            unread: Mutex::default(),
             looks: AtomicU64::default(),
             told: Mutex::default(),
         }
@@ -714,6 +724,7 @@ impl Job {
                 path,
                 imported: Mutex::new(Imported::load(state.join(BOOK))),
                 shut: Mutex::default(),
+                unread: Mutex::default(),
                 looks: AtomicU64::default(),
                 told: Mutex::default(),
             }
@@ -1075,30 +1086,38 @@ impl Job {
         };
         g.done().filter(|e| !e.cleared).find_map(one)
     }
-    /// Live Photos that Photos has not got yet, each content once.
+    /// Live Photos that Photos has not got yet, each content once. Files that cannot be looked at now are among them.
     pub fn to_import(&self) -> Vec<Import> {
-        let g = lock(&self.inner);
-        let books = lock(&self.imported);
+        let all: Vec<Import> = {
+            let g = lock(&self.inner);
+            let books = lock(&self.imported);
+            let all = g.entries.iter().enumerate();
+            all.filter(|(_, e)| e.state == State::Done && !e.cleared)
+                .filter_map(|(i, e)| {
+                    let pair = e.pair.clone().filter(|p| !books.knows(p))?;
+                    let root = g.dests.get(e.dest as usize)?;
+                    let [movie, photo] = &*e.results(&root.join(&e.made), &e.stem) else {
+                        return None;
+                    };
+                    Some(Import {
+                        i: i as u32,
+                        pair,
+                        photo: photo.clone(),
+                        movie: movie.clone(),
+                        root: root.clone(),
+                        sums: e.sums.clone(),
+                    })
+                })
+                .collect()
+        };
+        // nothing is locked while the disk is asked
         let mut seen = HashSet::new();
-        let all = g.entries.iter().enumerate();
-        all.filter(|(_, e)| e.state == State::Done && !e.cleared)
-            .filter_map(|(i, e)| {
-                let pair = e.pair.clone().filter(|p| !books.knows(p))?;
-                let root = g.dests.get(e.dest as usize)?;
-                match &*e.results(&root.join(&e.made), &e.stem) {
-                    [m, p] if m.is_file() && p.is_file() && seen.insert(pair.clone()) => {
-                        Some(Import {
-                            i: i as u32,
-                            pair,
-                            photo: p.clone(),
-                            movie: m.clone(),
-                            root: root.clone(),
-                            sums: e.sums.clone(),
-                        })
-                    }
-                    _ => None,
-                }
-            })
+        let may = |x: &Import, f: &Path| match f.symlink_metadata() {
+            Ok(m) => m.is_file(),
+            Err(e) => !crate::after::is_gone(f, &x.root, &e),
+        };
+        let all = all.into_iter();
+        all.filter(|x| may(x, &x.movie) && may(x, &x.photo) && seen.insert(x.pair.clone()))
             .collect()
     }
     /// Has to be called, and to succeed, before Photos is asked.
