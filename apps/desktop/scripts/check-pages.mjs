@@ -369,6 +369,39 @@ async function layout(sessionId) {
   return tags;
 }
 
+/** Spaces where nobody sees them are marked, in names, folders and places, and the text itself stays as it is. */
+async function spaces(sessionId) {
+  const s = (m, p) => send(m, p, sessionId), base = pages.find(p => p.state.stage === 'finished' && p.state.plan.trash && p.state.dests.length).state;
+  // name, folder, how many are marked
+  const names = [['a.heic ', 'x', 1], ['b .heic', 'x', 1], [' c.heic', 'x /y', 2], ['d  e.heic', 'x', 1], ['f g.heic', 'two words/y', 0], ['h.heic\u3000', 'x', 1], ['i & <b> .heic', '', 1]];
+  const stays = names.map(([name, folder], i) => ({ i, name, folder, why: 'lost', detail: '', went: [], made: [], pair: false, retry: false }));
+  const dest = '/x/new /in (converted) ';
+  for (const zh of [true, false]) {
+    const me = ++turn, state = { ...base, zh, os: 'mac', dests: [dest], tally: { ...base.tally, stayed: names.length, stay_by: { lost: names.length } } };
+    const { identifier } = await s('Page.addScriptToEvaluateOnNewDocument', { source: `(${program})(${JSON.stringify({ state, lists: { stays: { rows: stays } }, os: 'mac', zh, me })})` });
+    await s('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/index.html` });
+    const run = async expression => { const r = await s('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
+    for (let i = 0; !await run(`window.__ready === ${me}`).catch(() => false); i++) { if (i > 1500) throw new Error('the names: never ready'); await new Promise(r => setTimeout(r, 20)); }
+    const got = await run(`(${async () => {
+      const main = document.querySelector('#main'), nap = async () => { for (let i = 0; i < 6; i++) await new Promise(r => setTimeout(r, 0)); };
+      await document.fonts.ready;
+      const gaps = e => [...e.querySelectorAll('.zy-gap')].map(g => ({ width: g.getBoundingClientRect().width, line: getComputedStyle(g).borderBottomWidth, text: g.textContent }));
+      const place = [...main.querySelectorAll('.zy-path')].map(e => ({ text: e.textContent, gaps: gaps(e) }));
+      main.querySelector('[data-act="stays"]').click(); await nap();
+      return { place, rows: [...main.querySelectorAll('[data-row]')].map(r => ({ name: r.querySelector('.zy-issue__name').textContent, folder: r.querySelector('.zy-issue__dir').textContent, gaps: gaps(r), note: r.querySelector('.zy-gaps')?.innerText ?? '' })) };
+    }})()`);
+    await s('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+    if (process.env.STILLMOVES_SHOT) for (const [k, theme] of ['day', 'night'].entries()) { await run(`document.documentElement.dataset.theme = '${theme}'`); fs.writeFileSync(`${process.env.STILLMOVES_SHOT}-${zh ? 'zh' : 'en'}-${k}.png`, Buffer.from((await s('Page.captureScreenshot')).data, 'base64')); }
+    const visible = g => g.width >= 5 && parseFloat(g.line) >= 1.5, p = got.place.find(x => x.text === dest);
+    if (!p || p.gaps.length !== 2 || !p.gaps.every(visible)) bad.push(`spaces in a place: ${JSON.stringify(got.place)}`);
+    names.forEach(([name, folder, n], i) => {
+      const r = got.rows[i];
+      if (r.name !== name || r.folder !== folder) bad.push(`“${name}” in “${folder}” is shown as ${JSON.stringify(r)}`);
+      if (r.gaps.length !== n || !r.gaps.every(visible) || !!r.note !== n > 0) bad.push(`${n} spaces to be marked in “${name}” in “${folder}”: ${JSON.stringify(r)}`);
+    });
+  }
+}
+
 /** The list of what is missing is open while the user puts it back: title, rows and choices follow. */
 async function comesBack(sessionId) {
   const s = (m, p) => send(m, p, sessionId), of = n => pages.find(p => p.name === n && p.state.stage === 'resume');
@@ -463,6 +496,7 @@ const todo = jobs.filter(([p, , win]) => !win || p.state.plan.place !== 'library
 try {
   tags = await layout(await tab());
   words = await grammar(await tab());
+  await spaces(await tab());
   await comesBack(await tab());
   await Promise.all(Array.from({ length: 4 }, async () => { const t = await tab(); for (let j; (j = todo.shift());) { await look(t, ...j); count++; } }));
 } finally {

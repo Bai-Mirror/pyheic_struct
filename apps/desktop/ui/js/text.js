@@ -3,6 +3,16 @@
 var zh = document.documentElement.lang !== 'en', MAC = document.documentElement.dataset.os !== 'win';
 function t(a, b) { return zh ? a : b; }
 function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; }); }
+/* 文件名和路径：开头、结尾和连着的空格平时看不出来，画条线标出来。文字本身一个字不改，选中拷贝还是原样 */
+function named(s) {
+  var out = '', at = 0; s = String(s);
+  s.replace(/[^\S\n]+/g, function (gap, i) {
+    if (gap.length > 1 || !i || /[\/\\\n]/.test(s[i - 1]) || /^(\.[^.\/\\\n]*)?([\/\\\n]|$)/.test(s.slice(i + gap.length))) {
+      out += esc(s.slice(at, i)) + '<span class="zy-gap" title="' + t('空格', 'Space') + '">' + gap + '</span>'; at = i + gap.length;
+    }
+  });
+  return out + esc(s.slice(at));
+}
 function num(n) { return Number(n || 0).toLocaleString('en-US'); }
 /* 一张、一对、一个：英文分单复数 */
 function photos(n) { return zh ? num(n) + ' 张' : num(n) + (n === 1 ? ' photo' : ' photos'); }

@@ -64,8 +64,8 @@
       : '<span class="rn-tag">' + ph + '</span><span class="rn-tag">MOV</span>' + ic('right') + '<span class="rn-tag rn-tag--accent">' + one + '</span>') + '</span>';
   }
   function banner(tone, title, text, role) { return '<div class="rn-banner rn-banner--' + tone + '" role="' + (role || 'status') + '">' + ic({ success: 'ok', warning: 'warn', danger: 'bad', secondary: 'info' }[tone]) + '<div class="rn-banner__body">' + (title ? '<strong class="rn-banner__title">' + title + '</strong>' : '') + text + '</div></div>'; }
-  function path(p) { return '<p class="rn-numeric zy-path">' + esc(p) + '</p>'; }
-  function well(label, p, id) { return '<div class="rn-well"><span class="rn-caption">' + label + '</span><p class="rn-numeric zy-path">' + (id ? live(id, esc(p)) : esc(p)) + '</p></div>'; }
+  function path(p) { return '<p class="rn-numeric zy-path">' + named(p) + '</p>'; }
+  function well(label, p, id) { return '<div class="rn-well"><span class="rn-caption">' + label + '</span><p class="rn-numeric zy-path">' + (id ? live(id, esc(p)) : named(p)) + '</p></div>'; }
   function h1(x) { return '<h1 class="rn-title" tabindex="-1">' + x + '</h1>'; }
   function h2(x) { return '<h2 class="rn-heading">' + x + '</h2>'; }
   function kicker(x) { return '<p class="rn-caption zy-kicker">' + x + '</p>'; }
@@ -136,7 +136,7 @@
     var out = all.slice(0, 3).map(function (k) { return each(k, by[k]); }), rest = all.slice(3).reduce(function (n, k) { return n + by[k]; }, 0);
     return join(out.concat(rest ? [each(t('别的', 'others'), rest)] : []));
   }
-  function mono(x) { return '<span class="f2-mono">' + esc(x) + '</span>'; }
+  function mono(x) { return '<span class="f2-mono">' + named(x) + '</span>'; }
   function say(x, warn) { return '<p class="f2-say' + (warn ? ' f2-say--warn' : '') + '">' + x + '</p>'; }
   function where(icon, x) { return '<p class="f2-where">' + ic(icon) + '<span>' + x + '</span></p>'; }
   function link(text, name) { return '<button type="button" class="rn-link f2-link" ' + act(name) + '>' + text + '</button>'; }
@@ -328,7 +328,7 @@
     var go = d.problem === 'none' ? btn('primary', t('选放哪…', 'Choose a Place…'), act('dest'), 'folder') : btn('primary', t('开始转 ' + photos(T.total), 'Convert ' + photos(T.total)) + (trash ? '…' : ''), act('start') + (d.problem || S.place === 'library' && /no|asking/.test(S.photos) && S.photos !== 'unknown' ? ' disabled' : '')) + kbd(W.start);
     var hero = kicker(looked + t('。', '. ') + lead) + h1(t('找到 ' + photos(T.from_samsung + T.from_iphone) + '能转的', photos(T.from_samsung + T.from_iphone) + ' can be converted')) + planCard() +
       '<div class="f2-go">' + go + btn('', t('换一批', 'Choose Others'), act('reset')) + cap(trash ? t('开始前再跟你对一次数。', 'You will see the numbers once more before it starts.') : t('开始后不再问。中途可以暂停。', 'No more questions after this. You can pause any time.')) + '</div>';
-    var going = S.first.length ? S.first.map(function (f) { return { icon: 'image', tone: 'accent', title: '<span class="rn-numeric">' + esc(f[0]) + '</span>', extra: flowTo(f[2] === 'iphone'), count: bytes(f[1]) }; }) : [
+    var going = S.first.length ? S.first.map(function (f) { return { icon: 'image', tone: 'accent', title: '<span class="rn-numeric">' + named(f[0]) + '</span>', extra: flowTo(f[2] === 'iphone'), count: bytes(f[1]) }; }) : [
       T.to_iphone && { icon: 'split', tone: 'accent', title: t('三星动态照片，转成实况照片', 'Samsung motion photos become Live Photos'), extra: flowTo(true), count: num(T.to_iphone), unit: t('张', '') },
       T.to_samsung && { icon: 'merge', tone: 'accent', title: t('实况照片，转成三星动态照片', 'Live Photos become Samsung motion photos'), meta: t('照片和 MOV 按编号配对，不看文件名。', 'Photo and MOV are paired by their number, not by name.'), extra: flowTo(false), count: num(T.to_samsung), unit: t('对', '') }
     ];
@@ -423,7 +423,7 @@
     else if (m.error === 'notes') { out += banner('danger', t('记不了账，先停下了', 'Cannot keep notes, so it stopped'), t('导过哪几张要先记下来，免得存两遍。这台电脑的盘可能满了，腾出一点地方再点一次。', 'What was imported has to be noted first, so that nothing is stored twice. This computer’s disk may be full. Free some space and try again.'), 'alert'); }
     else if (m.refused) { out += banner('danger', t('“照片”没收下 ' + photos(m.refused), 'Photos did not take ' + photos(m.refused)), t('收下的都记着，不会再导一遍。可以再点一次，只导没收下的。也可以', 'What it took is noted and not added again. Try again for the others. Or: ') + drag + ' <span class="rn-caption">' + esc(m.error || '') + '</span>', 'alert'); }
     if (m.spoiled) { out += banner('danger', t('有 ' + photos(m.spoiled) + '的新文件坏了，没导入', photos(m.spoiled) + ' not imported: ' + plural(m.spoiled, 'the new file is damaged', 'the new files are damaged')), t('转好以后内容又变了，可能是盘有问题。它们的原片没有移走。把原来的文件夹再拖进来转一次，会另存一份好的。', 'The content changed after ' + plural(m.spoiled, 'it was', 'they were') + ' made; the disk may be failing. ' + plural(m.spoiled, 'The original was', 'The originals were') + ' not moved. Drop the original folder again and ' + plural(m.spoiled, 'a good one', 'good ones') + ' will be made.'), 'alert'); }
-    if (T.unsure) { out += banner('warning', t('有 ' + photos(T.unsure) + '说不准进没进“照片”', photos(T.unsure) + ' may or may not be in Photos'), t('导到一半程序断了。为了不存两遍，没有再导：', 'The program ended in the middle. To avoid storing it twice, it was not added again: ') + '<span class="rn-numeric">' + esc(T.unsure_name || '') + '</span>' + t('。到“照片”里看一眼，没有就自己拖进去。', '. Have a look in Photos, and drag it in if it is missing.')); }
+    if (T.unsure) { out += banner('warning', t('有 ' + photos(T.unsure) + '说不准进没进“照片”', photos(T.unsure) + ' may or may not be in Photos'), t('导到一半程序断了。为了不存两遍，没有再导：', 'The program ended in the middle. To avoid storing it twice, it was not added again: ') + '<span class="rn-numeric">' + named(T.unsure_name || '') + '</span>' + t('。到“照片”里看一眼，没有就自己拖进去。', '. Have a look in Photos, and drag it in if it is missing.')); }
     return out;
   }
   function nextRows() {
@@ -436,7 +436,7 @@
     ].concat(hintRows(true));
   }
   function whereDone() {
-    var T = S.tally, p = S.plan, dir = S.dests.length ? '“' + esc(last(S.dests[S.dests.length - 1])) + '”' : '';
+    var T = S.tally, p = S.plan, dir = S.dests.length ? '“' + named(last(S.dests[S.dests.length - 1])) + '”' : '';
     var beside = t('新文件在每张原片旁边，名字后面有“' + esc(p.suffix) + '”。', 'Each new file is next to its original, with “' + esc(p.suffix) + '” in the name.');
     if (p.place === 'library') {
       var album = p.album ? t('的“' + esc(p.album) + '”相簿', ', album “' + esc(p.album) + '”') : '', inside = T.done_iphone - T.not_in_photos;
@@ -502,7 +502,7 @@
   /* ---------- 几张清单：问题、丢了什么、跳过的、留下的原片 ---------- */
   function mini(a, label, icon) { return '<button type="button" class="zy-mini" data-act="' + a + '" aria-label="' + label + '" title="' + label + '">' + ic(icon) + '</button>'; }
   function item(r) {
-    var kind, todo, x;
+    var kind, todo, x, at = [r.name, r.movie || '', r.folder].map(named);
     if (view === 'problems') {
       x = problem(r.code); kind = tag(x[1], x[0]);
       var more = r.code === 'half' ? (r.detail === 'no movie' ? t('缺 MOV。', 'The MOV is missing. ') : t('缺照片。', 'The photo is missing. ')) : '';
@@ -510,7 +510,7 @@
     } else if (view === 'skips') {
       x = skip(r.why); kind = (r.why === 'coming' ? tag('', maker(r.maker)) : '') + tag('', x[0]); todo = x[1];
     } else if (view === 'stays') {
-      x = stay(r.why); kind = tag(x[1], x[0]); todo = x[2] + (r.detail ? ' <span class="rn-caption zy-path">' + esc(r.detail) + '</span>' : '') + (r.went && r.went.length ? ' ' + t('已经移到' + W.trash + '的是下面这个，趁还没清空可以放回原处：', 'This one has moved to the ' + W.trash + ' and can be put back until that is emptied:') + ' <span class="rn-caption zy-path">' + esc(r.went.join('\n')) + '</span>' : '') + (r.made && r.made.length ? ' ' + t('它的新文件：', 'Its new files:') + ' <span class="rn-caption zy-path">' + esc(r.made.join('\n')) + '</span>' : '');
+      x = stay(r.why); kind = tag(x[1], x[0]); todo = x[2] + (r.detail ? ' <span class="rn-caption zy-path">' + named(r.detail) + '</span>' : '') + (r.went && r.went.length ? ' ' + t('已经移到' + W.trash + '的是下面这个，趁还没清空可以放回原处：', 'This one has moved to the ' + W.trash + ' and can be put back until that is emptied:') + ' <span class="rn-caption zy-path">' + named(r.went.join('\n')) + '</span>' : '') + (r.made && r.made.length ? ' ' + t('它的新文件：', 'Its new files:') + ' <span class="rn-caption zy-path">' + named(r.made.join('\n')) + '</span>' : '');
     } else if (view === 'hints') {
       kind = r.notes.map(function (n) { return tag('', hint(n.code)[0]); }).join('');
       todo = r.notes.map(function (n) { return hint(n.code)[1] || '<span class="rn-caption">' + esc(n.detail || n.code) + '</span>'; }).join(' ');
@@ -520,7 +520,8 @@
       kind = kinds.map(function (c) { return tag(r.keep || c === 'earlier_spoiled' ? 'warning' : '', loss(c)[0]); }).join('');
       todo = kinds.map(function (c) { return loss(c)[1]; }).join(' ') + ' <span class="rn-caption">' + esc(big.map(function (n) { return n.detail; }).join(zh ? '、' : ', ')) + '</span>';
     }
-    return '<li data-row="' + r.i + '"><span class="rn-numeric zy-issue__name">' + esc(r.name) + (r.movie ? ' + ' + esc(r.movie) : '') + '</span><span class="zy-issue__dir">' + esc(r.folder) + '</span><span class="zy-issue__kind">' + kind + '</span><span class="zy-issue__todo">' + todo + '</span><span class="zy-issue__acts">' + mini('copy:' + r.i, W.copy + t('路径', ' Path'), 'copy') + mini('reveal:' + r.i, W.reveal, 'reveal') + '</span></li>';
+    if (/zy-gap/.test(at.join())) { todo += '<span class="rn-caption zy-line zy-gaps">' + t('名字里画了线的地方是空格，平时看不出来。', 'The underlined parts of the name are spaces, which are easy to miss.') + '</span>'; }
+    return '<li data-row="' + r.i + '"><span class="rn-numeric zy-issue__name">' + at[0] + (r.movie ? ' + ' + at[1] : '') + '</span><span class="zy-issue__dir">' + at[2] + '</span><span class="zy-issue__kind">' + kind + '</span><span class="zy-issue__todo">' + todo + '</span><span class="zy-issue__acts">' + mini('copy:' + r.i, W.copy + t('路径', ' Path'), 'copy') + mini('reveal:' + r.i, W.reveal, 'reveal') + '</span></li>';
   }
   function chips() {
     var T = S.tally, n = {}, order = [];
@@ -581,12 +582,12 @@
   function seg(name, now, list, label) { return '<div class="zy-group"><span class="zy-group__name" id="seg-' + name + '">' + label + '</span><div><div class="rn-seg" role="radiogroup" aria-labelledby="seg-' + name + '">' + list.map(function (x) { return '<button type="button" class="rn-seg__item" role="radio" data-act="seg:' + name + ':' + x[0] + '" aria-checked="' + (now === x[0]) + '" tabindex="' + (now === x[0] ? 0 : -1) + '">' + x[1] + '</button>'; }).join('') + '</div></div></div>'; }
   function destDialog() {
     var d = dest, own = d.mine, now = own ? d.picked : d.usual, bad = now && now.problem;
-    var usual = d.usual && !d.usual.problem ? t('推荐。', 'Recommended. ') + esc(d.usual.path) : t('那里不能新建文件夹，用不了。', 'No folder can be made there.');
+    var usual = d.usual && !d.usual.problem ? t('推荐。', 'Recommended. ') + named(d.usual.path) : t('那里不能新建文件夹，用不了。', 'No folder can be made there.');
     var fits = now && !bad && now.free != null && now.need > 0, ok = fits && now.free >= now.need;
     var body = '<div class="zy-group" role="radiogroup" aria-label="' + t('放在哪', 'Where to') + '">' +
       check('radio', 'where', !own, t('原文件夹旁边的新文件夹', 'A new folder next to the originals'), usual, 'data-act="usual"' + (d.usual && d.usual.problem ? ' disabled' : '')) +
       check('radio', 'where', own, t('我自己选一个文件夹', 'A folder I choose'), t('比如移动硬盘。里面照样新建一个文件夹，不和别的混。', 'An external disk, for example. A new folder is made inside, so nothing gets mixed up.'), 'data-act="mine"') +
-      '<div class="zy-pick"><div class="rn-well rn-numeric zy-path">' + (d.picked ? esc(d.picked.problem ? d.picked.parent : d.picked.path) : t('还没选', 'Not chosen yet')) + '</div>' + btn('outline', t('选文件夹…', 'Choose…'), act('choose')) + '</div>' +
+      '<div class="zy-pick"><div class="rn-well rn-numeric zy-path">' + (d.picked ? named(d.picked.problem ? d.picked.parent : d.picked.path) : t('还没选', 'Not chosen yet')) + '</div>' + btn('outline', t('选文件夹…', 'Choose…'), act('choose')) + '</div>' +
       (own && bad ? '<p class="rn-field__error zy-pick" role="alert">' + ic('bad') + '<span>' + t('这个文件夹写不进去，可能是只读的。什么都没动。换一个文件夹。', 'This folder cannot be written to; it may be read-only. Nothing was changed. Choose another one.') + '</span></p>' : '') + '</div>' +
       (fits ? '<p class="zy-note" role="status">' + ic(ok ? 'ok' : 'warn', ok ? 'zy-row-icon--success' : 'zy-row-icon--warning') + '<span>' + t('大约要 ' + bytes(now.need) + '，选中的这块盘还剩 ' + bytes(now.free) + (ok ? '，放得下。' : '，可能不够。满了会自己停下，转好的都在。'), 'Needs about ' + bytes(now.need) + '; free on that disk: ' + bytes(now.free) + (ok ? '.' : '. That may not be enough. It stops when the disk is full and keeps what is done.')) + '</span></p>' : '') +
       '<p class="zy-note">' + ic('info') + '<span>' + t('子文件夹照原样排。这个地方以前转过的按内容认出来，不重复转。', 'Subfolders are kept. What was converted to this place before is recognised by its content.') + '</span></p>';

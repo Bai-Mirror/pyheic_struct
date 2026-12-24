@@ -46,6 +46,9 @@ body { margin: 0; overflow: hidden; background: var(--surface); -webkit-user-sel
 .zy-actions > .rn-caption { flex: 1 1 200px; }
 .zy-kbd { color: var(--ink-muted); font: 500 14px/20px var(--font-sans); letter-spacing: 0.04em; white-space: nowrap; }
 .zy-path { margin: 0; overflow-wrap: anywhere; }
+/* 看不见的空格：底下画条线，两头翘起来 */
+.zy-gap { margin: 0 1px; border-bottom: 2px solid currentColor; background: linear-gradient(currentColor, currentColor) 0 100% / 1px 5px no-repeat, linear-gradient(currentColor, currentColor) 100% 100% / 1px 5px no-repeat; white-space: pre; }
+.zy-line { display: block; }
 .zy-dest { display: flex; flex-direction: column; gap: var(--space-2); }
 .zy-dest__row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); }
 .zy-count { color: var(--ink); font: 500 14px/20px var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
