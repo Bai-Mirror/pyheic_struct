@@ -396,10 +396,11 @@
     var split = S.tally.stay_by.split || 0;
     return split ? banner('danger', t(photos(split) + '的照片和 MOV 分开了', plural(split, '1 photo and its MOV are apart', num(split) + ' photos and their MOVs are apart')), t('一个已经在' + W.trash + '里，另一个还在原处，没有再移。趁' + W.trash + '还没清空，把' + W.trash + '里的那个放回原处。', plural(split, 'One of the two', 'One of each two') + ' is in the ' + W.trash + ', the other is still in its place and was left there. Put back the one in the ' + W.trash + ' before that is emptied. ') + link(t('看是哪几张', 'See which'), 'stays:split'), 'alert') : '';
   }
-  /* 换过地方：旧地方没转完的，另外找时间清。清不掉就说在哪里 */
+  /* 换过地方：旧地方没转完的，另外找时间清。清不掉就说在哪里。那里也可能有别人放的文件，所以不教人照着样子删 */
   function halfNote() {
-    var n = S.halves.length; if (!n) { return ''; }
-    return banner('warning', t('以前放新文件的地方，可能还有没转完的半截文件', 'Half-written files may be left in the earlier place'), t('那里现在看不了，没能清掉。', 'It cannot be reached now, so they could not be removed. ') + (S.stage === 'finished' ? '' : t('接着来的时候会再试一次。', 'This is tried again when you go on. ')) + t('也可以等能打开了自己删：名字用“.stillmoves-”开头、“.part”结尾的都是；只有 MOV、没有同名照片的，也是没转完的。', 'You can also delete them yourself once it opens again: names that begin with “.stillmoves-” and end with “.part”, and any MOV without a photo of the same name.')) + '<div class="zy-paths">' + S.halves.map(path).join('') + '</div>';
+    var n = S.halves.length, u = S.unsure.length;
+    return (n ? banner('warning', t('以前放新文件的地方，可能还有没转完的半截文件', 'Half-written files may be left in the earlier place'), t('还没能清掉，可能是那里现在看不了。照样开着的时候会一直再试，清掉了这里就不再写。想自己删，只删名字用“.stillmoves-”开头、“.part”结尾的，别的都别动，可能是你自己的。', 'They could not be removed yet; perhaps it cannot be reached now. Still Moves keeps trying while it is open, and once they are gone, this note goes too. If you want to delete them yourself, delete only names that begin with “.stillmoves-” and end with “.part”. Leave everything else alone, it may be yours.')) + '<div class="zy-paths">' + S.halves.map(path).join('') + '</div>' : '') +
+      (u ? banner('secondary', t('有 ' + num(u) + ' 个 MOV 旁边没有照片，照样没动', plural(u, '1 MOV has no photo next to it and was left alone', num(u) + ' MOVs have no photo next to them and were left alone')), t('可能是没转完留下的，也可能是你从转好的里面拷过去的，分不清，所以都留着。这一张已经另外转好了；要不要留，你来定。', plural(u, 'It', 'Each') + ' may be left from work that was cut off, or a copy that you made of a finished one. That cannot be told, so nothing was deleted. The photo itself is converted elsewhere; whether to keep this is up to you.')) + '<div class="zy-paths">' + S.unsure.map(path).join('') + '</div>' : '');
   }
   function stoppedView() {
     var T = S.tally, why = S.stop, at = tallyPct() + '%', left = toGo(), O = originals();
@@ -411,7 +412,7 @@
         actions(btn('primary', t('再试一次', 'Try Again'), act('start')), btn('outline', t('留在文件夹里', 'Leave Them in the Folder'), act('keep')), here), side);
     }
     if (why === 'dest_denied' || why === 'dest_gone' || why === 'disk_full') {
-      var clean = S.halves.length ? '' : t('没有留下半截的新文件。', 'No half-written files are left. ');
+      var clean = S.halves.length || S.unsure.length ? '' : t('没有留下半截的新文件。', 'No half-written files are left. ');
       var x = {
         dest_denied: [t('新文件夹写不进去', 'The new folder cannot be written to'), t('新文件夹写不进去：没权限', 'No permission to write there'), O + t(clean + '换个地方放，再接着转。', ' ' + clean + 'Choose another place and go on.'), t('换个地方再试', 'Choose Another Place…'), t('再试一次', 'Try Again')],
         dest_gone: [t('放新文件的地方不见了', 'The new folder is gone'), t('可能是盘拔掉了，或者文件夹被移走了', 'The disk may be unplugged, or the folder was moved'), O + t('把盘接回来接着转，或者换个地方放剩下的。', ' Connect the disk again, or put the rest somewhere else.'), t('换个地方接着转', 'Put the Rest Elsewhere…'), t('接好了，接着转', 'It Is Back, Go On')],

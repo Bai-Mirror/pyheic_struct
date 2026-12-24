@@ -249,9 +249,16 @@ fn half_done(p: &Place) -> Job {
     Job::open(&p.state()).unwrap().unwrap()
 }
 
+/// Only one can clean at a time, in the whole program.
+fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// 1.1.1 first cleaned the old place, and that took minutes if its disk was the reason to go elsewhere.
 #[test]
 fn elsewhere_begins_at_once_and_the_old_place_is_cleaned_later() {
+    let _alone = alone();
     let p = Place::new("elsewhere");
     let j = half_done(&p);
     let there = |n: &str| p.out().join(n).exists();
@@ -279,13 +286,81 @@ fn elsewhere_begins_at_once_and_the_old_place_is_cleaned_later() {
     fs::rename(&away, p.out()).unwrap();
     assert!(j.sweep());
     assert!(j.half_files().is_empty() && !j.sweep());
-    assert!(!there(".stillmoves-1-1.part") && !there("a.MOV") && there("mine.part"));
+    assert!(!there(".stillmoves-1-1.part") && there("mine.part"));
+    // the photo is converted elsewhere by now, so this may just as well be a copy that the user has made
+    assert!(there("a.MOV"));
+    assert_eq!(j.unsure_files(), [p.out().join("a.MOV")]);
     assert_eq!(tree(&to).len(), 6);
+    // the user decides
+    fs::remove_file(p.out().join("a.MOV")).unwrap();
+    assert!(j.sweep() && j.unsure_files().is_empty() && !j.sweep());
+}
+
+/// The movie of a result that the user copies to the old place, before its photo, is not half of anything.
+#[test]
+fn a_copy_of_a_result_is_not_cleaned() {
+    let _alone = alone();
+    let p = Place::new("copied");
+    let j = half_done(&p);
+    fs::remove_file(p.out().join("a.MOV")).unwrap();
+    let to = p.top.join("elsewhere");
+    j.set_dest(&to).unwrap();
+    assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+    let copy = p.out().join("a.MOV");
+    fs::copy(to.join("a.MOV"), &copy).unwrap();
+    let was = fs::read(&copy).unwrap();
+    assert!(j.sweep());
+    assert_eq!(fs::read(&copy).unwrap(), was);
+    assert_eq!(j.unsure_files(), std::slice::from_ref(&copy));
+    // also in the next window, and when the batch is left
+    drop(j);
+    let j = Job::open(&p.state()).unwrap().unwrap();
+    assert_eq!(j.let_go(&Bin::new(&p)), Some(true));
+    assert!(copy.is_file());
+    // the photo comes as well: it is a pair, and nothing is left to say
+    fs::copy(to.join("a.HEIC"), p.out().join("a.HEIC")).unwrap();
+    assert!(j.sweep() && j.unsure_files().is_empty());
+    assert!(copy.is_file());
+}
+
+/// While the photo is still to be converted, there is no result that anybody could have copied. Even then a movie
+/// stays that has its photo, or that was there before.
+#[test]
+fn only_what_was_begun_there_is_cleaned() {
+    let _alone = alone();
+    for (name, photo, fresh) in [
+        ("begun", false, true),
+        ("begun-pair", true, true),
+        ("begun-old", false, false),
+    ] {
+        let p = Place::new(name);
+        let mut j = half_done(&p);
+        if photo {
+            p.put("other", b"a photo");
+            fs::rename(p.src.join("other"), p.out().join("a.HEIC")).unwrap();
+        }
+        if !fresh {
+            drop(j);
+            let log = p.state().join("batch.jsonl");
+            let text = fs::read_to_string(&log).unwrap();
+            let old = text.replace("\"fresh\":true", "\"fresh\":false");
+            assert_ne!(old, text);
+            fs::write(&log, old).unwrap();
+            j = Job::open(&p.state()).unwrap().unwrap();
+        }
+        j.set_dest(&p.top.join("elsewhere")).unwrap();
+        j.sweep();
+        assert!(j.half_files().is_empty() && j.unsure_files().is_empty());
+        assert!(!p.out().join(".stillmoves-1-1.part").exists());
+        let stays = photo || !fresh;
+        assert_eq!(p.out().join("a.MOV").exists(), stays, "{name}");
+    }
 }
 
 /// Back in the first place, a complete result has the name that the half one had. It is not half any more.
 #[test]
 fn what_became_whole_is_not_cleaned() {
+    let _alone = alone();
     let p = Place::new("whole");
     let j = half_done(&p);
     let to = p.top.join("elsewhere");
@@ -309,6 +384,7 @@ fn what_became_whole_is_not_cleaned() {
 /// Leaving the batch cleans up, too, unless that was tried already.
 #[test]
 fn leaving_a_batch_cleans_the_old_place() {
+    let _alone = alone();
     let p = Place::new("leave-half");
     let j = half_done(&p);
     j.set_dest(&p.top.join("elsewhere")).unwrap();

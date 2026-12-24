@@ -371,6 +371,8 @@ pub struct Job {
     pub(crate) told: Mutex<u64>,
     /// It was tried to clean folders that are not used any more.
     pub(crate) swept: AtomicBool,
+    /// Movies that were left there, because they may be the user's.
+    pub(crate) unsure: Mutex<Vec<(Half, Vec<PathBuf>)>>,
 }
 
 /// A new Live Photo for the Photos app.
@@ -681,6 +683,7 @@ impl Job {
             looks: AtomicU64::default(),
             told: Mutex::default(),
             swept: AtomicBool::default(),
+            unsure: Mutex::default(),
         })
     }
 
@@ -748,6 +751,7 @@ impl Job {
                 looks: AtomicU64::default(),
                 told: Mutex::default(),
                 swept: AtomicBool::default(),
+                unsure: Mutex::default(),
             }
             .remember(),
         ))
@@ -1420,7 +1424,7 @@ impl Inner {
             "waiting"
         })
     }
-    fn done(&self) -> impl Iterator<Item = &Entry> {
+    pub(crate) fn done(&self) -> impl Iterator<Item = &Entry> {
         self.entries.iter().filter(|e| e.state == State::Done)
     }
 

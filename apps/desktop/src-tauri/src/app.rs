@@ -128,6 +128,8 @@ pub struct Snapshot {
     dests: Vec<String>,
     /// Folders that new files do not go to any more, and that could not be cleaned.
     halves: Vec<String>,
+    /// Movies there without their photo, which may be the user's.
+    unsure: Vec<String>,
     source: String,
     /// The folder that cannot be looked into, if that is why it stopped.
     shut: Option<String>,
@@ -168,6 +170,7 @@ impl Snapshot {
             dest: None,
             dests: Vec::new(),
             halves: Vec::new(),
+            unsure: Vec::new(),
             source: String::new(),
             shut: None,
             plan,
@@ -200,6 +203,7 @@ impl Snapshot {
         self.place = self.plan.place;
         self.dests = j.dests().iter().map(|p| shown(p)).collect();
         self.halves = j.half_files().iter().map(|p| shown(p)).collect();
+        self.unsure = j.unsure_files().iter().map(|p| shown(p)).collect();
         self.source = shown(&j.source());
         self.shut = j.shut().map(|p| shown(&p));
     }

@@ -807,29 +807,27 @@ fn runs() -> Vec<(String, Make)> {
     add(
         "the rest went elsewhere, and the old place is away",
         Box::new(|n| {
-            let p = Place::new(n);
-            fill(&p);
-            let j = p.job(folder(true));
-            assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
-            drop(j);
-            // as if killed while it converted
-            let log = p.state().join("batch.jsonl");
-            let text = fs::read_to_string(&log).unwrap();
-            let ended = |l: &&str| {
-                !["done", "ran"]
-                    .iter()
-                    .any(|t| l.contains(&format!("\"t\":\"{t}\"")))
-            };
-            let text = text.lines().filter(ended).collect::<Vec<_>>().join("\n");
-            fs::write(&log, text + "\n").unwrap();
-            let j = Job::open(&p.state()).unwrap().unwrap();
+            let (j, p) = left_elsewhere(n);
             let before = p.originals();
-            fs::remove_dir_all(p.out()).unwrap();
-            fs::write(p.out(), b"no folder").unwrap();
-            j.set_dest(&p.top.join("elsewhere")).unwrap();
             assert!(j.sweep() && j.half_files() == [p.out()]);
             let bin = Bin::new(&p);
             let stop = work(&j, &Shelf::default(), &bin);
+            Run::new(p, before, End::Ran(j, stop), Some(bin))
+        }),
+    );
+    add(
+        "the rest went elsewhere, and a movie is left in the old place",
+        Box::new(|n| {
+            let (j, p) = left_elsewhere(n);
+            let before = p.originals();
+            fs::remove_file(p.out()).unwrap();
+            fs::rename(p.top.join("results"), p.out()).unwrap();
+            fs::remove_file(p.out().join("a.HEIC")).unwrap();
+            let bin = Bin::new(&p);
+            let stop = work(&j, &Shelf::default(), &bin);
+            j.sweep();
+            assert!(j.half_files().is_empty());
+            assert_eq!(j.unsure_files(), [p.out().join("a.MOV")]);
             Run::new(p, before, End::Ran(j, stop), Some(bin))
         }),
     );
@@ -1014,6 +1012,29 @@ fn page(title: &str, r: &Run, stage: &Stage) -> Value {
         });
     }
     json!({ "name": title, "state": s, "lists": lists, "truth": n })
+}
+
+/// As if killed while it converted, and then the user chose another place: the first one is away.
+pub fn left_elsewhere(name: &str) -> (Job, Place) {
+    let p = Place::new(name);
+    fill(&p);
+    let j = p.job(folder(true));
+    assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+    drop(j);
+    let log = p.state().join("batch.jsonl");
+    let text = fs::read_to_string(&log).unwrap();
+    let ended = |l: &&str| {
+        !["done", "ran"]
+            .iter()
+            .any(|t| l.contains(&format!("\"t\":\"{t}\"")))
+    };
+    let text = text.lines().filter(ended).collect::<Vec<_>>().join("\n");
+    fs::write(&log, text + "\n").unwrap();
+    let j = Job::open(&p.state()).unwrap().unwrap();
+    fs::rename(p.out(), p.top.join("results")).unwrap();
+    fs::write(p.out(), b"no folder").unwrap();
+    j.set_dest(&p.top.join("elsewhere")).unwrap();
+    (j, p)
 }
 
 /// The page while the work goes on. The files are changing meanwhile, so nothing is said of where they are.

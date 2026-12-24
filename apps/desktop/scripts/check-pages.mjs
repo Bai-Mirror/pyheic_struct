@@ -213,6 +213,11 @@ async function look(sessionId, { name, state, lists, truth, then, again, goes, t
   // files that could not be cleaned: said where, or not at all
   if (/stopped|finished/.test(state.stage)) {
     const half = (zh ? /没转完的半截文件/ : /Half-written files may be left/).test(text);
+    const kept = (zh ? /旁边没有照片，照样没动/ : /next to (it|them) and (was|were) left alone/).test(text);
+    if (kept !== state.unsure.length > 0 || !state.unsure.every(h => text.includes(h))) wrong('what it says of movies that were left is not so');
+    if (kept) { seen[`${state.stage}, movies left`] = 1; if ((zh ? /没有留下半截/ : /no half-written files are left/i).test(text)) wrong('says that nothing half is left, and that a movie is'); }
+    // the folder may have movies of the user: nobody is told to delete by the looks
+    if (half && (zh ? /MOV、没有同名|没有同名照片的/ : /any MOV without/).test(text)) wrong('tells the user to delete movies by their looks');
     if (half !== state.halves.length > 0 || !state.halves.every(h => text.includes(h))) wrong('what it says of half files is not so');
     if (half) { seen[`${state.stage}, half files`] = 1; if ((zh ? /没有留下半截/ : /no half-written files are left/i).test(text)) wrong('says both that there are half files and that there are none'); }
   }
@@ -536,6 +541,11 @@ async function silence(sessionId) {
     await show({ ...of('review') });
     for (const [d, zhs, ens] of [[{ all: 3, folders: null }, /拖进来 3 样东西。/, /^3 things\. It/m], [{ all: 1, folders: null }, /1 样东西/, /^one thing\. It/m], [{ all: 3, folders: 1 }, /1 个文件夹、2 个文件/, /1 folder and 2 files/], [{ all: 2, folders: 2 }, /拖进来 2 个文件夹。/, /^2 folders\. It/m]])
       must(`${JSON.stringify(d)} is held over it`, await show(of('review'), d), [zh ? zhs : ens]);
+    // a movie that may be half a result is not nothing
+    for (const unsure of [[], ['/x/Net/a.MOV']]) {
+      const none = zh ? /没有留下半截/ : /no half-written files are left/i, movie = zh ? /旁边没有照片，照样没动/ : /next to it and was left alone/;
+      must(`${unsure.length} movies left`, await show({ ...of('stopped'), stop: 'dest_denied', halves: [], unsure }), [unsure.length ? movie : none], [unsure.length ? none : movie]);
+    }
     // “Convert” cannot be clicked: that is never without a reason, and it is over once the disk is there
     const fine = { path: '/x/in (new)', parent: null, problem: null, at: null, free: 1 << 30, need: 1 << 20 }, review = of('review');
     const why = { waiting: zh ? /还不能开始。正在等 .*Net.* 回应/ : /cannot start yet\. Waiting for .*Net.* to answer/, away: zh ? /还不能开始。现在找不到 .*Net/ : /cannot start yet\. .*Net.* cannot be found now/, denied: zh ? /还不能开始。.*Net.* 写不进去/ : /cannot start yet\. Nothing can be written to .*Net/ };
@@ -663,6 +673,6 @@ try {
 }
 
 // what has to have been tried, or the checks above mean nothing
-for (const need of ['source_denied', 'dest_unread', 'finished, half files', 'stopped, half files', 'source_denied, which folder', 'before, some with a problem', 'names in the other language', 'places', 'refused, single', 'path_long, single', 'gone, single', 'resume says back', 'stopped says back', 'finished says back', 'resume says unclear', 'finished says unclear', 'resume, one is cut off', 'stopped, one is cut off', 'only the one that is cut off', 'swapped', 'finished says vanished', 'resume says vanished', 'finished says altered', 'resume says altered', 'finished says unseen', 'stopped says altered', 'stopped says unseen', 'altered, and its movie went', 'unseen, and its movie went', 'before', 'stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal', 'finished, tried again: moves', 'finished, tried again: stays', 'finished, tried again: others', 'stopped, tried again: others', 'stopped after converting', 'resume after converting', 'stopped, stopped here', 'resume, stopped here', 'working convert, stopped here', 'working import, stopped here', 'stopped, moves', 'resume, moves', 'working convert, moves', 'working import, moves', 'working move, moves', 'stopped, moves nothing', 'resume, moves nothing', 'stopped, some wait', 'resume, some wait', 'losses, stopped here', 'unnoted', 'unnoted, stopped here before', 'unnoted, one is lost', 'Photos first, others left']) if (!seen[need]) bad.push(`never tried: ${need}`);
+for (const need of ['source_denied', 'dest_unread', 'finished, half files', 'stopped, half files', 'finished, movies left', 'source_denied, which folder', 'before, some with a problem', 'names in the other language', 'places', 'refused, single', 'path_long, single', 'gone, single', 'resume says back', 'stopped says back', 'finished says back', 'resume says unclear', 'finished says unclear', 'resume, one is cut off', 'stopped, one is cut off', 'only the one that is cut off', 'swapped', 'finished says vanished', 'resume says vanished', 'finished says altered', 'resume says altered', 'finished says unseen', 'stopped says altered', 'stopped says unseen', 'altered, and its movie went', 'unseen, and its movie went', 'before', 'stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal', 'finished, tried again: moves', 'finished, tried again: stays', 'finished, tried again: others', 'stopped, tried again: others', 'stopped after converting', 'resume after converting', 'stopped, stopped here', 'resume, stopped here', 'working convert, stopped here', 'working import, stopped here', 'stopped, moves', 'resume, moves', 'working convert, moves', 'working import, moves', 'working move, moves', 'stopped, moves nothing', 'resume, moves nothing', 'stopped, some wait', 'resume, some wait', 'losses, stopped here', 'unnoted', 'unnoted, stopped here before', 'unnoted, one is lost', 'Photos first, others left']) if (!seen[need]) bad.push(`never tried: ${need}`);
 console.log(`${pages.length} endings, ${count} pages, ${tags} labels measured, ${words} texts with numbers, lists opened: ${Object.entries(seen).map(x => x.join(' ')).join(', ')}`);
 if (bad.length) { console.error(bad.join('\n')); process.exit(1); }

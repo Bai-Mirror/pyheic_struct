@@ -357,3 +357,69 @@ fn a_place_that_comes_back_says_what_photos_has() {
     assert_eq!(shelf.names(), ["b.HEIC"]);
     assert_eq!(j.tally().imported, 2);
 }
+
+/// Work that stopped halfway, whose place is cleaned while the rest goes elsewhere.
+fn left(p: &Place) -> (Job, PathBuf) {
+    p.put("a.heic", &samsung(1));
+    let j = p.job(Plan::default());
+    assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+    drop(j);
+    fs::remove_file(p.out().join("a.HEIC")).unwrap();
+    let part = p.out().join(".stillmoves-1-1.part");
+    fs::write(&part, b"half").unwrap();
+    let j = undone(p, &["a"]);
+    j.set_dest(&p.top.join("elsewhere")).unwrap();
+    (j, part)
+}
+
+/// The window was closed while the old place was cleaned: that thread touches nothing any more. A new one does,
+/// but not before the old one has come back, or both would hang.
+#[test]
+fn cleaning_ends_with_the_window_and_is_tried_again() {
+    let _alone = alone();
+    let p = Place::new("silent-sweep");
+    let (j, part) = left(&p);
+    let dead = Dead::new(&p.out());
+    std::thread::scope(|s| {
+        let _free = Free(&dead);
+        let old = s.spawn(|| j.sweep());
+        dead.asked.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(put_down(Duration::ZERO));
+        pick_up();
+        assert_eq!(j.half_files(), [p.out()]);
+        assert!(!j.sweep(), "nothing new");
+        assert!(dead.asked.try_recv().is_err(), "a second one waits");
+        dead.answer();
+        old.join().unwrap();
+    });
+    assert!(part.exists() && p.out().join("a.MOV").exists());
+    assert_eq!(j.half_files(), [p.out()]);
+    // now it answers
+    assert!(j.sweep() && j.half_files().is_empty());
+    assert!(!part.exists() && !p.out().join("a.MOV").exists());
+}
+
+/// A temporary file of somebody who is at work there looks like one that was left.
+#[test]
+fn nothing_is_cleaned_where_somebody_works() {
+    let _alone = alone();
+    let p = Place::new("silent-turf");
+    let (j, part) = left(&p);
+    let f = p.look();
+    let source = f.source();
+    let state = p.top.join("state 2");
+    let other = Job::begin_with(&state, f, &source, &p.out(), Plan::default()).unwrap();
+    let dead = Dead::new(&p.src);
+    std::thread::scope(|s| {
+        let _free = Free(&dead);
+        let work = s.spawn(|| other.run(&Control::default(), &mut |_| {}));
+        dead.asked.recv_timeout(Duration::from_secs(20)).unwrap();
+        j.sweep();
+        assert!(part.exists(), "cleaned while it is needed");
+        assert_eq!(j.half_files(), [p.out()]);
+        dead.answer();
+        assert_eq!(work.join().unwrap(), Stop::Finished);
+    });
+    j.sweep();
+    assert!(!part.exists() && j.half_files().is_empty());
+}

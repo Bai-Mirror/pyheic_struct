@@ -12,6 +12,15 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+/// What cleaning came to.
+enum Swept {
+    /// Nothing of it is there any more.
+    Clean,
+    /// Only these movies are there, and they may be somebody's.
+    Unsure(Vec<PathBuf>),
+    Not,
+}
+
 /// Where work on one photo had begun and was not finished.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Half {
@@ -97,15 +106,18 @@ impl Job {
             (g.begun().collect::<Vec<_>>(), old)
         };
         let mut seen = BTreeSet::new();
+        // of what is still to be done there is no other result that somebody could have put here
         for h in &now {
-            clean(h, &mut seen);
+            clean(h, &mut seen, &|_| false);
         }
-        let done: Vec<Half> = old.into_iter().filter(|h| clean(h, &mut seen)).collect();
-        lock(&self.inner).halves.retain(|h| !done.contains(h));
+        for h in old {
+            let end = clean(&h, &mut seen, &|id| self.has_made(id));
+            self.cleaned(&h, end);
+        }
     }
 
     /// The same where new files do not go any more. That disk may never answer, so this runs beside everything else,
-    /// and only once at a time: a second thread would hang as well. True if something has changed.
+    /// and only once at a time: a second thread would hang as well. True if there is something new to tell.
     pub fn sweep(&self) -> bool {
         static BUSY: AtomicBool = AtomicBool::new(false);
         struct Over;
@@ -122,9 +134,11 @@ impl Job {
         if list.is_empty() {
             return false;
         }
+        let told = || (self.half_files(), self.unsure_files());
+        let before = told();
         self.swept.store(true, Ordering::SeqCst);
         if BUSY.swap(true, Ordering::SeqCst) {
-            return true;
+            return before != told();
         }
         let _over = Over;
         let _reads = reading();
@@ -133,14 +147,33 @@ impl Job {
             let Some(_turf) = Turf::sweep(folders) else {
                 continue;
             };
-            if clean(&h, &mut BTreeSet::new()) {
-                lock(&self.inner).halves.retain(|x| *x != h);
-            }
+            let end = clean(&h, &mut BTreeSet::new(), &|id| self.has_made(id));
             if stale() {
                 break;
             }
+            self.cleaned(&h, end);
         }
-        true
+        before != told()
+    }
+
+    fn cleaned(&self, h: &Half, end: Swept) {
+        let mut unsure = lock(&self.unsure);
+        unsure.retain(|x| x.0 != *h);
+        match end {
+            Swept::Clean => lock(&self.inner).halves.retain(|x| x != h),
+            Swept::Unsure(files) => unsure.push((h.clone(), files)),
+            Swept::Not => {}
+        }
+    }
+    /// Is there a complete result with this identifier? It comes from the content of the original, so a movie that has
+    /// it may just as well be a copy of that result.
+    fn has_made(&self, id: &str) -> bool {
+        if lock(&self.imported).knows(id) {
+            return true;
+        }
+        let g = lock(&self.inner);
+        let same = |p: &String| p.eq_ignore_ascii_case(id);
+        g.done().any(|e| e.pair.as_ref().is_some_and(same))
     }
 
     /// Folders that new files do not go to any more, and where there may still be half a file: cleaning them was
@@ -149,29 +182,46 @@ impl Job {
         if !self.swept.load(Ordering::SeqCst) {
             return vec![];
         }
+        let unsure = lock(&self.unsure);
         let g = lock(&self.inner);
         let mut all: Vec<PathBuf> = Vec::new();
         for h in &g.halves {
-            if !all.iter().any(|p| p == h.place()) {
+            if !unsure.iter().any(|x| x.0 == *h) && !all.iter().any(|p| p == h.place()) {
                 all.push(h.place().into());
             }
         }
         all
     }
+
+    /// Movies in such folders whose photo is not there: half a result, or a copy that the user has put there. They
+    /// stay.
+    pub fn unsure_files(&self) -> Vec<PathBuf> {
+        let unsure = lock(&self.unsure);
+        let g = lock(&self.inner);
+        let open = unsure.iter().filter(|x| g.halves.contains(&x.0));
+        let mut all: Vec<PathBuf> = open.flat_map(|x| x.1.iter().cloned()).collect();
+        all.sort();
+        all.dedup();
+        all
+    }
 }
 
-/// True if nothing of it is there any more.
-fn clean(h: &Half, seen: &mut BTreeSet<PathBuf>) -> bool {
+/// `made`: is there a complete result with this identifier somewhere?
+fn clean(h: &Half, seen: &mut BTreeSet<PathBuf>, made: &dyn Fn(&str) -> bool) -> Swept {
     let _asks = asking(h.place());
     if h.beside() {
         if !h.folders.iter().all(|(f, _)| f.is_dir()) {
-            return false;
+            return Swept::Not;
         }
     } else if !dest::is_marked(&h.root) {
         // deleted by the user, or is its disk away?
-        return gone(&h.root) && h.root.parent().is_some_and(Path::is_dir);
+        return match gone(&h.root) && h.root.parent().is_some_and(Path::is_dir) {
+            true => Swept::Clean,
+            false => Swept::Not,
+        };
     }
     let mut all = true;
+    let mut unsure = Vec::new();
     for (folder, files) in &h.folders {
         // asked first, because whoever has a pen cannot be told to end
         let temporary = || -> std::io::Result<bool> {
@@ -193,20 +243,28 @@ fn clean(h: &Half, seen: &mut BTreeSet<PathBuf>) -> bool {
             continue;
         };
         let Ok(_pen) = crate::pen() else {
-            return false;
+            return Swept::Not;
         };
         if some && seen.insert(folder.clone()) {
             let _ = motion_core::remove_leftovers(folder, Duration::ZERO);
             all &= matches!(temporary(), Ok(false));
         }
         if let ([movie, photo], true) = (&**files, h.fresh)
-            && photo.symlink_metadata().is_err()
-            && made_here(movie)
+            && gone(photo)
+            && let Some(id) = made_here(movie)
         {
-            all &= fs::remove_file(movie).is_ok();
+            if made(&id) {
+                unsure.push(movie.clone());
+            } else {
+                all &= fs::remove_file(movie).is_ok();
+            }
         }
     }
-    all
+    match all {
+        true if unsure.is_empty() => Swept::Clean,
+        true => Swept::Unsure(unsure),
+        false => Swept::Not,
+    }
 }
 
 fn gone(p: &Path) -> bool {
@@ -216,12 +274,10 @@ fn gone(p: &Path) -> bool {
 
 /// The converter's own identifiers are UUIDs of version 8; phones make version 4. So a movie that somebody else
 /// put under this name is never touched.
-fn made_here(movie: &Path) -> bool {
-    movie.symlink_metadata().is_ok_and(|m| m.is_file())
-        && motion_core::inspect_video_file(movie).is_ok_and(|v| {
-            v.content_id
-                .is_some_and(|id| id.as_bytes().get(14) == Some(&b'8'))
-        })
+fn made_here(movie: &Path) -> Option<String> {
+    movie.symlink_metadata().ok().filter(|m| m.is_file())?;
+    let id = motion_core::inspect_video_file(movie).ok()?.content_id?;
+    (id.as_bytes().get(14) == Some(&b'8')).then_some(id)
 }
 
 /// Where this really is, also if it is still to be made.
