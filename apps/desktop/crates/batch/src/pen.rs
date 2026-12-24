@@ -68,6 +68,11 @@ pub fn stale() -> bool {
     late(&lock(&STATE))
 }
 
+/// How often everything was given up that still waited for a disk.
+pub(crate) fn turn() -> u64 {
+    lock(&STATE).turn
+}
+
 /// How many read, and how many write.
 pub fn at_it() -> (usize, usize) {
     let s = lock(&STATE);

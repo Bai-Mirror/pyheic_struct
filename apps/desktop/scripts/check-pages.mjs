@@ -516,6 +516,24 @@ async function silence(sessionId) {
     const leaving = await show({ ...of('resume'), stage: 'leaving' });
     must('leaving', leaving, zh ? [/正在收尾/, /照原样留着/] : [/Finishing up/, /stays as it was/]);
     if (leaving.acts.length) bad.push(`leaving offers ${leaving.acts}`);
+    // a disk does not answer: every page that waits says for which, for how long and what can be done, and nothing that is not true then
+    const one = { folders: ['/x/Net/in'], secs: 37 }, two = { folders: ['/x/in', '/x/Net/in'], secs: 37 };
+    const note = zh ? /没有回应[^]*\/x\/Net\/in[^]*已经等了 37 秒。看看网络、插头和电源[^]*自己接着来[^]*系统放弃/ : /not answer[^]*\/x\/Net\/in[^]*Waiting for 37 s\. Check the network[^]*by itself[^]*system has to give up/;
+    const soon = zh ? /马上|可以直接关窗口|等手上这几张/ : /You can just close|Finishing the current|Stopping after|right away/, silent = zh ? /没有回应|系统放弃/ : /does not answer|give up/;
+    const works = of('working'), import_ = { ...of('finished'), import: { ...of('finished').import, running: true, error: null, done: 1, total: 3 } };
+    const held = { working: works, closing: { ...works, closing: true }, scanning: { ...of('review'), stage: 'scanning' }, opening: { ...of('resume'), stage: 'opening' }, leaving: { ...of('resume'), stage: 'leaving' }, ...(os === 'mac' ? { importing: import_ } : {}) };
+    for (const [name, state] of Object.entries(held)) for (const waiting of [one, two]) {
+      must(`${name}, a disk is silent`, await show({ ...state, waiting }), [note, waiting === two ? (zh ? /这两个文件夹里，有一个/ : /One of these two/) : (zh ? /这个文件夹没有回应/ : /This folder does not/)], name === 'working' || name === 'closing' ? [soon] : []);
+      if (waiting === one) await shot(`silent-${name}`);
+      if (!/opening|leaving/.test(name)) must(`${name}, it answers again`, await show({ ...state, waiting: null }), [], [silent]);
+    }
+    must('closing waits for a disk', await show({ ...works, closing: true, waiting: one }), [zh ? /要等它有回应，或者系统放弃，才能关/ : /can close once that folder answers/]);
+    must('closing', await show({ ...works, closing: true, waiting: null }), [zh ? /等手上这几张收尾，然后就关/ : /Finishing the current files, then closing/], [/马上/]);
+    await show({ ...works, waiting: one });
+    await run(`document.querySelector('[data-act="pause"]').click()`);
+    must('pausing waits for a disk', await show({ ...works, waiting: one }), [zh ? /要等它有回应，或者系统放弃，才能停/ : /can stop once that folder answers/], [soon]);
+    must('pausing', await show({ ...works, waiting: null }), [zh ? /等手上这几张弄完就停/ : /Stopping after the current files/], [silent]);
+    await show({ ...of('review') });
     for (const [d, zhs, ens] of [[{ all: 3, folders: null }, /拖进来 3 样东西。/, /^3 things\. It/m], [{ all: 1, folders: null }, /1 样东西/, /^one thing\. It/m], [{ all: 3, folders: 1 }, /1 个文件夹、2 个文件/, /1 folder and 2 files/], [{ all: 2, folders: 2 }, /拖进来 2 个文件夹。/, /^2 folders\. It/m]])
       must(`${JSON.stringify(d)} is held over it`, await show(of('review'), d), [zh ? zhs : ens]);
     // “Convert” cannot be clicked: that is never without a reason, and it is over once the disk is there

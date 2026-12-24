@@ -1,4 +1,5 @@
 //! The new folder: one of its own, next to the originals and never among them.
+use crate::ask::asking;
 use crate::books;
 pub use crate::disk::writable;
 use crate::disk::{Fault, fault};
@@ -20,6 +21,7 @@ struct Mark {
 }
 
 pub fn is_marked(folder: &Path) -> bool {
+    let _asks = asking(folder);
     fs::symlink_metadata(folder.join(MARKER)).is_ok_and(|m| m.is_file())
 }
 
@@ -98,6 +100,7 @@ pub fn propose(
 
 /// Take a new folder away again if there is nothing in it but this program's own notes.
 pub(crate) fn remove_if_unused(folder: &Path) {
+    let _asks = asking(folder);
     let own = [MARKER, books::RESULTS, books::IMPORTED];
     let Ok(list) = fs::read_dir(folder) else {
         return;
@@ -120,6 +123,7 @@ pub(crate) fn remove_if_unused(folder: &Path) {
 /// an ordinary folder of the same name.
 pub(crate) fn prepare(folder: &Path, source: &Path) -> Result<(), Fault> {
     let _pen = crate::pen().map_err(|e| fault(&e))?;
+    let _asks = asking(folder);
     match fs::create_dir(folder) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}

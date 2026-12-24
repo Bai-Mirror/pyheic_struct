@@ -320,15 +320,15 @@
   }
   /* 上次那批还没打开：放新文件的盘可能很久才回应 */
   function openingView() {
-    return '<div class="zy-stage zy-stage--one"><div class="rn-card rn-stitch"><div class="rn-empty"><span class="rn-spinner" aria-hidden="true"></span><h1 class="rn-empty__title rn-title-compact" tabindex="-1">' + t('正在打开上次那批', 'Opening the last batch') + '</h1><p class="rn-empty__text">' + t('要是一直停在这里，多半是放新文件的盘没有回应。看看那个盘，或者先关掉窗口，下次再开。', 'If this does not go on, the disk with the new files probably does not answer. Have a look at that disk, or close the window and open it again later.') + '</p></div></div></div>';
+    return '<div class="zy-stage zy-stage--one"><div class="rn-card rn-stitch"><div class="rn-empty"><span class="rn-spinner" aria-hidden="true"></span><h1 class="rn-empty__title rn-title-compact" tabindex="-1">' + t('正在打开上次那批', 'Opening the last batch') + '</h1><p class="rn-empty__text">' + t('要是一直停在这里，多半是放新文件的盘没有回应。看看那个盘，或者先关掉窗口，下次再开。', 'If this does not go on, the disk with the new files probably does not answer. Have a look at that disk, or close the window and open it again later.') + '</p>' + waitNote() + '</div></div></div>';
   }
   /* 用户说不要这一批了，还在最后看一眼原片、把结果记下来 */
   function leavingView() {
-    return '<div class="zy-stage zy-stage--one"><div class="rn-card rn-stitch"><div class="rn-empty"><span class="rn-spinner" aria-hidden="true"></span><h1 class="rn-empty__title rn-title-compact" tabindex="-1">' + t('正在收尾', 'Finishing up') + '</h1><p class="rn-empty__text">' + t('最后看一眼原片都在不在。要是一直停在这里，多半是哪个盘没有回应。这时可以关掉窗口，这一批会照原样留着，下次再开还在。', 'It has a last look whether the originals are there. If this does not go on, a disk probably does not answer. Then you can close the window: this batch stays as it was and is here the next time.') + '</p></div></div></div>';
+    return '<div class="zy-stage zy-stage--one"><div class="rn-card rn-stitch"><div class="rn-empty"><span class="rn-spinner" aria-hidden="true"></span><h1 class="rn-empty__title rn-title-compact" tabindex="-1">' + t('正在收尾', 'Finishing up') + '</h1><p class="rn-empty__text">' + t('最后看一眼原片都在不在。要是一直停在这里，多半是哪个盘没有回应。这时可以关掉窗口，这一批会照原样留着，下次再开还在。', 'It has a last look whether the originals are there. If this does not go on, a disk probably does not answer. Then you can close the window: this batch stays as it was and is here the next time.') + '</p>' + waitNote() + '</div></div></div>';
   }
   function scanningView() {
     var c = S.scan;
-    return stage(kicker(t('只是看，不改任何文件。查完会停在这里等你。', 'Only looking, nothing is changed. It will wait for you afterwards.')) + h1(t('正在查有哪些照片', 'Looking for photos')) +
+    return stage(kicker(t('只是看，不改任何文件。查完会停在这里等你。', 'Only looking, nothing is changed. It will wait for you afterwards.')) + h1(t('正在查有哪些照片', 'Looking for photos')) + waitNote() +
       '<div class="zy-big"><span class="rn-figure">' + live('files', num(c.files)) + '</span><span class="rn-body">' + t('个文件查过了', plural(c.files, 'file', 'files') + ' looked at') + '</span></div>' +
       '<div class="rn-loading"><span class="rn-spinner" aria-hidden="true"></span>' + t('还在查，总数要查完才知道', 'Still looking. The total is known at the end.') + '</div>' + well(t('正在查', 'Looking in'), c.folder, 'folder') + actions(btn('outline', t('不查了', 'Stop Looking'), act('cancel'))),
       h2(t('已经找到', 'Found so far')) + list([
@@ -364,16 +364,24 @@
     var staying = skipRows().concat(beforeRows(), [twinRow(), plainRow()]).filter(Boolean);
     return stage(hero, h2(t('这次转', 'Converting')) + list(going.concat([lossRow(false)], hintRows(false))) + (staying.length ? h2(t('这次不转，原样不动', 'Left as they are')) + list(staying) : ''), 'f2-review');
   }
+  /* 有个盘几秒没回应了。程序打断不了已经发出去的读写，所以只说在等谁、等了多久、可以做什么 */
+  function waitNote() {
+    var w = S.waiting; if (!w) { return ''; }
+    var two = w.folders.length > 1, work = S.stage === 'working' || S.stage === 'finished', s = live('wait', num(w.secs));
+    return banner('warning', two ? t('这两个文件夹里，有一个没有回应', 'One of these two folders does not answer') : t('这个文件夹没有回应', 'This folder does not answer'),
+      w.folders.map(path).join('') + t('已经等了 ' + s + ' 秒。看看网络、插头和电源。它一有回应，就会自己接着来。一直没有的话，要等系统放弃，可能要几分钟，到时这里会说明。', 'Waiting for ' + s + ' s. Check the network, the plug and the power. Once it answers, this goes on by itself. If it never does, the system has to give up first, which may take minutes; then you will be told here.') +
+      (work ? t('做完的都记下了。', ' What is done is noted.') : S.stage === 'scanning' ? t('现在只是在看，没有改动文件。不想等，可以先关掉窗口。', ' It is only looking and has changed nothing. If you do not want to wait, you can close the window.') : ''));
+  }
   function workingView() {
     var l = S.live, left = l.total - l.done - l.failed, note = pct() + '%', p = S.plan;
-    if (S.closing) { note = t('等手上这几张收尾，马上就关。', 'Finishing the current files, then closing.'); }
-    else if (acting) { note = t('等手上这几张弄完就停。', 'Stopping after the current files.'); }
+    if (S.closing) { note = S.waiting ? t('要等它有回应，或者系统放弃，才能关。', 'It can close once that folder answers, or the system gives up.') : t('等手上这几张收尾，然后就关。', 'Finishing the current files, then closing.'); }
+    else if (acting) { note = S.waiting ? t('要等它有回应，或者系统放弃，才能停。', 'It can stop once that folder answers, or the system gives up.') : t('等手上这几张弄完就停。', 'Stopping after the current files.'); }
     else if (l.phase === 'convert' && l.ms > 3000 && l.bytes > 0 && left > 0) { note += t('，', ', ') + rough(l.bytes_left * l.ms / l.bytes) + t('。', '.'); }
     var next = l.phase === 'move' ? [] : [l.phase === 'convert' && p.place === 'library' && t('放进“照片”', 'add them to Photos'), p.trash && !S.ended && !S.tally.vanished && t('核对新文件、移走能移的原片', 'check the new files and move the originals that can be moved')].filter(Boolean);
     var title = { convert: t('正在转', 'Converting'), import: t('正在放进“照片”', 'Adding to Photos'), move: t('正在核对，移走原片', 'Checking and moving originals') }[l.phase];
     var bar = l.phase === 'convert' ? progress(l, pct(), '', note) : progress({ done: l.step, failed: 0, total: l.steps }, pct(), '', note);
     var what = l.phase === 'import' ? '' : well(l.phase === 'move' ? t('正在核对', 'Checking') : t('正在转', 'Working on'), l.current, 'current');
-    return stage(kicker(t('可以直接关窗口，下次打开接着来。', 'You can just close the window. Next time it goes on from here.') + (next.length ? t((l.phase === 'import' ? '放好' : '转完') + '以后接着' + next.join('，再') + '。', ' Afterwards it will ' + next.join(', then ') + '.') : '')) + h1(title) + bar + what + actions(btn('soft', t('暂停', 'Pause'), act('pause') + (acting || S.closing ? ' disabled' : ''), 'pause'), kbd(W.pause)), h2(t('到现在', 'So far')) + soFar(l));
+    return stage(kicker((S.waiting ? t('现在暂停或者关窗口，也要先等那个文件夹。', 'To pause or to close the window, it has to wait for that folder first.') : t('可以直接关窗口，下次打开接着来。', 'You can just close the window. Next time it goes on from here.')) + (next.length ? t((l.phase === 'import' ? '放好' : '转完') + '以后接着' + next.join('，再') + '。', ' Afterwards it will ' + next.join(', then ') + '.') : '')) + h1(title) + waitNote() + bar + what + actions(btn('soft', t('暂停', 'Pause'), act('pause') + (acting || S.closing ? ' disabled' : ''), 'pause'), kbd(W.pause)), h2(t('到现在', 'So far')) + soFar(l));
   }
   function unclearNote() { var n = S.tally.stay_by.unclear; return t('在原处，分不清是没移成，还是你放回来的，所以不再移。想移的话，自己移。', plural(n, 'It was in its place, and it cannot be told whether it never moved or you put it back, so it is not moved any more. Move it yourself if you like.', 'They were in their place, and it cannot be told whether they never moved or you put them back, so they are not moved any more. Move them yourself if you like.')); }
   function lostBanner() {
@@ -457,7 +465,7 @@
   /* 导入以后要说的话：和账本上记的一致 */
   function importNote() {
     var m = S.import, T = S.tally, drag = t('在访达里显示，把照片和 MOV 两个文件一起选中，拖进“照片”。', 'Show the files in Finder, select photo and MOV together, and drag them into Photos.');
-    if (!MAC || m.running) { return ''; }
+    if (!MAC || m.running) { return waitNote(); }
     var out = '';
     if (m.error === 'denied') { out += banner('warning', t('系统没让照样往“照片”里放', 'Photos did not let Still Moves in'), t('在“系统设置 → 隐私与安全性 → 照片”里打开照样，再点一次。也可以', 'Allow it in System Settings → Privacy & Security → Photos and try again. Or: ') + drag, 'alert'); }
     else if (m.error === 'notes') { out += banner('danger', t('记不了账，先停下了', 'Cannot keep notes, so it stopped'), t('导过哪几张要先记下来，免得存两遍。这台电脑的盘可能满了，腾出一点地方再点一次。', 'What was imported has to be noted first, so that nothing is stored twice. This computer’s disk may be full. Free some space and try again.'), 'alert'); }
@@ -830,6 +838,7 @@
   function refilter() { $('#chips').innerHTML = chips(); load(); }
   function CHANGED() { return t('刚才选的变过了，没有开始。再看一眼，再点开始。', 'Something changed meanwhile, so nothing was started. Have another look, then start again.'); }
   /* 用户点的那一刻，这一批刚好变了：比如下落不明的那张放回来了。先让他看见，再点一次 */
+  function SILENT() { return t('那个盘现在没有回应。看看网络、插头和电源，等一会儿再点。', 'That disk does not answer now. Check the network, the plug and the power, then try again in a while.'); }
   function AGAIN() { return t('这一批刚才变过了，没有开始。再看一眼，再点一次。', 'This batch has just changed, so nothing was started. Have another look, then click once more.'); }
   function choose(c) { return call('set_plan', { choice: c }); }
   /* 只按用户眼前这一版的选择开始：数和选择变过，就回来重新看一遍 */
@@ -880,8 +889,8 @@
       case 'more': load(true); break;
       case 'copy': call('copy_path', { i: +x }).then(function (ok) { toast(ok ? t('路径已' + W.copy, 'Path copied') : t('没能' + W.copy, 'Could not copy'), ok ? '' : 'danger'); }); break;
       case 'copyall': call('copy_paths', { list: view, filter: filter() }).then(function (n) { toast(n ? t(num(n) + ' 条路径已' + W.copy + '，一行一条', plural(n, '1 path copied', num(n) + ' paths copied, one per line')) : t('没能' + W.copy, 'Could not copy'), n ? '' : 'danger'); }); break;
-      case 'reveal': call('reveal', { i: +x }).then(function (r) { if (r !== 'yes') { toast(r === 'gone' ? t('那个地方已经不在了，可能是盘拔掉了', 'That place is gone. The disk may be unplugged.') : t('那个地方还在，只是' + W.finder + '没能打开它。可以' + W.copy + '路径，自己去看', 'That place is still there, but ' + W.finder + ' could not open it. You can copy the path and look for yourself.'), 'danger'); } }); break;
-      case 'new': call('reveal_new').then(function (r) { if (r !== 'yes') { toast(r === 'gone' ? t('新文件夹不在了，可能是盘拔掉了', 'The new folder is gone. The disk may be unplugged.') : t('新文件夹还在，只是' + W.finder + '没能打开它。可以自己去那里看', 'The new folder is still there, but ' + W.finder + ' could not open it. You can go there yourself.'), 'danger'); } }); break;
+      case 'reveal': call('reveal', { i: +x }).then(function (r) { if (r !== 'yes') { toast(r === 'waiting' ? SILENT() : r === 'gone' ? t('那个地方已经不在了，可能是盘拔掉了', 'That place is gone. The disk may be unplugged.') : t('那个地方还在，只是' + W.finder + '没能打开它。可以' + W.copy + '路径，自己去看', 'That place is still there, but ' + W.finder + ' could not open it. You can copy the path and look for yourself.'), 'danger'); } }); break;
+      case 'new': call('reveal_new').then(function (r) { if (r !== 'yes') { toast(r === 'waiting' ? SILENT() : r === 'gone' ? t('新文件夹不在了，可能是盘拔掉了', 'The new folder is gone. The disk may be unplugged.') : t('新文件夹还在，只是' + W.finder + '没能打开它。可以自己去那里看', 'The new folder is still there, but ' + W.finder + ' could not open it. You can go there yourself.'), 'danger'); } }); break;
       case 'import': call('import', { round: S.round }); break;
       case 'link': call('open_link', { name: x }).then(function (ok) { if (!ok) { toast(x === 'mail' ? t('没找到邮件程序，地址写在上面，可以自己拷贝', 'No mail program was found. The address above can be copied.') : t('没能打开浏览器', 'Could not open the browser'), 'danger'); } }); break;
       case 'retry': var f = filter(); view = 'main'; call('retry', { filter: f, round: S.round }).then(function (n) { if (n === null) { toast(AGAIN(), 'warning'); } if (n === 0) { show('problems', f.kinds); toast(t('重新看过了，还是老样子', 'Looked again, but nothing has changed'), 'warning'); } }); break;

@@ -1,5 +1,6 @@
 //! Two small lists that outlive a batch: which originals have results in a new folder, and which Live Photos
 //! Photos already has. Lines are only ever added; one that a crash cut off is skipped.
+use crate::ask::{asking, near};
 use crate::job::{Finished, Note};
 use crate::{lock, names};
 use serde::{Deserialize, Serialize};
@@ -20,11 +21,13 @@ fn hex(d: impl AsRef<[u8]>) -> String {
 
 /// SHA-256 of a file's content.
 pub(crate) fn sum(p: &Path) -> std::io::Result<String> {
+    let asks = near(p);
     let mut f = File::open(p)?;
     let mut buf = vec![0; 1 << 18];
     let mut h = Sha256::new();
     loop {
         let n = f.read(&mut buf)?;
+        asks.going();
         if n == 0 {
             return Ok(hex(h.finalize()));
         }
@@ -69,6 +72,7 @@ pub(crate) fn intact(files: &[&Path], sums: &[String]) -> bool {
 
 fn append(path: &Path, line: &str, durable: bool) -> std::io::Result<()> {
     let _pen = crate::pen()?;
+    let _asks = near(path);
     let mut f = OpenOptions::new().append(true).create(true).open(path)?;
     let len = f.metadata()?.len();
     // A newline first, too: a line that a crash cut off must not swallow this one.
@@ -118,6 +122,7 @@ impl Results {
         if root.as_os_str().is_empty() {
             return Self::default();
         }
+        let _asks = asking(root);
         let path = root.join(RESULTS);
         let text = fs::read(&path).unwrap_or_default();
         let lines = text.split(|b| *b == b'\n');
@@ -167,7 +172,11 @@ impl Claim<'_> {
             return Earlier::None;
         };
         let files = files(&m);
-        let there: Vec<bool> = files.iter().map(|f| f.is_file()).collect();
+        let is_file = |f: &PathBuf| {
+            let _asks = near(f);
+            f.is_file()
+        };
+        let there: Vec<bool> = files.iter().map(is_file).collect();
         let list = files.iter().zip(&m.sums).zip(&there);
         let spoiled: Vec<PathBuf> = list
             .filter(|((f, s), there)| **there && !intact(&[f], std::slice::from_ref(s)))
@@ -255,6 +264,7 @@ impl Imported {
         }
     }
     fn read(&mut self, path: &Path) {
+        let _asks = near(path);
         // line by line: one that is garbage costs itself and nothing else
         let text = fs::read(path).unwrap_or_default();
         for l in text.split(|b| *b == b'\n') {

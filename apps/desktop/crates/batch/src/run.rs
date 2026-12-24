@@ -1,4 +1,5 @@
 //! Convert what is pending.
+use crate::ask::{asking, near, taking};
 use crate::books::{self, Earlier, Results};
 use crate::dest;
 use crate::disk::{Code, Fault, Stamp, core_fault, fault};
@@ -90,6 +91,11 @@ struct Task {
     file: PathBuf,
     movie: Option<PathBuf>,
     rel: PathBuf,
+}
+impl Task {
+    fn size(&self) -> u64 {
+        self.e.file.stamp.0 + self.e.movie.as_ref().map_or(0, |m| m.stamp.0)
+    }
 }
 
 impl Job {
@@ -221,7 +227,7 @@ impl Run<'_> {
                 return;
             };
             lock(&self.current).clone_from(&t.file);
-            let size = t.e.file.stamp.0 + t.e.movie.as_ref().map_or(0, |m| m.stamp.0);
+            let size = t.size();
             let written = match self.convert(&t) {
                 Ok((stem, made)) => {
                     self.done.fetch_add(1, Ordering::Relaxed);
@@ -252,6 +258,11 @@ impl Run<'_> {
         self.beside() || dest::is_marked(&self.to)
     }
 
+    fn may_write(&self) -> bool {
+        let _asks = asking(&self.to);
+        crate::disk::writable(&self.to)
+    }
+
     fn halt(&self, s: Stop) {
         lock(&self.stop).get_or_insert(s);
         self.gate.close();
@@ -276,6 +287,7 @@ impl Run<'_> {
             return Err(One(Code::BadEnding, String::new()));
         }
         let bad = |e: std::io::Error| self.source_trouble(fault(&e), e.to_string());
+        let _asks = near(path);
         let m = fs::symlink_metadata(path).map_err(bad)?;
         if Stamp::of(&m) != want || !m.is_file() {
             return Err(One(Code::Changed, String::new()));
@@ -290,7 +302,11 @@ impl Run<'_> {
     fn source_trouble(&self, f: Fault, detail: String) -> Trouble {
         // one missing file, or the whole disk?
         let roots = lock(&self.job.inner).roots.clone();
-        if f != Fault::Denied && !roots.iter().any(|r| r.symlink_metadata().is_ok()) {
+        let there = |r: &PathBuf| {
+            let _asks = asking(r);
+            r.symlink_metadata().is_ok()
+        };
+        if f != Fault::Denied && !roots.iter().any(there) {
             return All(Stop::SourceGone);
         }
         One(fault_code(f), detail)
@@ -312,9 +328,7 @@ impl Run<'_> {
             Fault::TooLong => One(Code::TooLong, detail),
             Fault::BadName => return Err(()),
             // beside originals every folder has its own rules
-            Fault::Denied if !self.beside() && !crate::disk::writable(&self.to) => {
-                All(Stop::DestDenied)
-            }
+            Fault::Denied if !self.beside() && !self.may_write() => All(Stop::DestDenied),
             Fault::Denied | Fault::Missing => One(Code::DestRefused, detail),
             Fault::Busy => One(Code::Busy, detail),
             Fault::Other => One(Code::Other, detail),
@@ -388,6 +402,7 @@ impl Run<'_> {
         };
         let folder = self.to.join(&rel);
         let place = |f: Fault, m: String| self.dest_trouble(f, m).ok();
+        let asks = asking(&folder);
         // the originals' own folder is there, or something is wrong
         let made = if self.beside() {
             fs::read_dir(&folder).map(drop)
@@ -397,12 +412,21 @@ impl Run<'_> {
         if let Err(e) = made {
             return Err(place(fault(&e), e.to_string()));
         }
+        drop(asks);
         let fit = |s: &OsStr| {
             if tame {
                 names::safe(s)
             } else {
                 s.to_os_string()
             }
+        };
+        let there = |f: &PathBuf| {
+            let _asks = near(f);
+            f.symlink_metadata().is_ok()
+        };
+        let is_file = |f: &PathBuf| {
+            let _asks = near(f);
+            f.is_file()
         };
         // Results without a line in the book, as after a crash or if it was deleted: compared byte for byte.
         // Beside originals, also under the name that this program gives in its other language.
@@ -411,11 +435,11 @@ impl Run<'_> {
             for n in 1.. {
                 let stem = fit(&names::numbered(&plain, n));
                 let files = t.e.results(&folder, &stem);
-                if !files.iter().any(|f| f.symlink_metadata().is_ok()) {
+                if !files.iter().any(there) {
                     break;
                 }
                 // With only half of a pair, the name was somebody else's, and ours has a higher number.
-                if !files.iter().all(|f| f.is_file()) {
+                if !files.iter().all(is_file) {
                     continue;
                 }
                 if let Ok(s) = self.call(t, &files) {
@@ -427,7 +451,7 @@ impl Run<'_> {
         let mut n = 1;
         loop {
             let files = t.e.results(&folder, &stem);
-            let fresh = !files.iter().any(|f| f.symlink_metadata().is_ok());
+            let fresh = !files.iter().any(there);
             if self.job.begin(t.i, stem.clone(), self.d, fresh).is_err() {
                 return Err(Some(All(Stop::Journal)));
             }
@@ -461,11 +485,13 @@ impl Run<'_> {
         if let Err(x) = self.unchanged(t) {
             if saved.outcome != Outcome::AlreadyDone {
                 for f in files.iter().rev() {
+                    let _asks = near(f);
                     let _ = fs::remove_file(f);
                 }
             }
             return Err(Some(x));
         }
+        let _asks = files.first().map(|f| near(f));
         // some network disks refuse; the files are complete all the same
         let dated: std::io::Result<Vec<()>> =
             files.iter().map(|f| same_time(f, t.e.file.stamp)).collect();
@@ -490,6 +516,11 @@ impl Run<'_> {
     }
 
     fn call(&self, t: &Task, files: &[PathBuf]) -> motion_core::Result<Saved> {
+        let up = |p: &Path| p.parent().map(PathBuf::from);
+        let (from, to) = (up(&t.file), files.first().and_then(|f| up(f)));
+        let folders: Vec<&Path> = from.iter().chain(&to).map(PathBuf::as_path).collect();
+        // read, written, and read again to compare
+        let _asks = taking(&folders, 3 * t.size());
         match (t.e.way, &t.movie, files) {
             (Some(Way::Iphone), _, [video, still]) => {
                 motion_core::to_iphone_file(&t.file, still, video, &ToIphone::default())

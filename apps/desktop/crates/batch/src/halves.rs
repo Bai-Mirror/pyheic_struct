@@ -1,6 +1,7 @@
 //! What an interrupted run left in a new folder: temporary files, and movies whose photo was never written. If the
 //! rest of a batch goes somewhere else because that disk does not answer, nobody waits for it to be cleaned: that is
 //! tried beside the work, and what could not be cleaned is told.
+use crate::ask::asking;
 use crate::job::{Entry, Inner, Job, State};
 use crate::{Control, dest, lock, names, reading, stale};
 use std::collections::BTreeSet;
@@ -161,6 +162,7 @@ impl Job {
 
 /// True if nothing of it is there any more.
 fn clean(h: &Half, seen: &mut BTreeSet<PathBuf>) -> bool {
+    let _asks = asking(h.place());
     if h.beside() {
         if !h.folders.iter().all(|(f, _)| f.is_dir()) {
             return false;
@@ -224,6 +226,7 @@ fn made_here(movie: &Path) -> bool {
 
 /// Where this really is, also if it is still to be made.
 fn real(p: &Path) -> PathBuf {
+    let _asks = asking(p);
     if let Ok(p) = dunce::canonicalize(p) {
         return p;
     }
@@ -256,6 +259,8 @@ impl Turf {
     /// New files go here. Waits until nobody cleans there. `None`: the user does not want to wait.
     pub fn work(folders: &[PathBuf], control: &Control) -> Option<Self> {
         let used: Vec<PathBuf> = folders.iter().map(|p| real(p)).collect();
+        // who cleans there may wait for the disk
+        let _asks = folders.first().map(|f| asking(f));
         loop {
             {
                 let mut l = lock(&LANDS);

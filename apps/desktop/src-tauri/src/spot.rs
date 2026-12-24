@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use stillmoves_batch::{dest, free_space, reading, shown, stale};
+use stillmoves_batch::{dest, free_space, quietly, reading, shown, stale};
 
 use crate::app::lock;
 
@@ -180,6 +180,8 @@ impl Spots {
         let (me, a) = (self.clone(), a.clone());
         std::thread::spawn(move || {
             let _reads = reading();
+            // the page says so in its own way
+            let _quiet = quietly();
             let p = (me.look)(&a);
             let new = {
                 let mut g = lock(&me.known);
@@ -271,6 +273,7 @@ pub fn within<T: Send + 'static>(
     std::thread::spawn(move || {
         let _out = out;
         let _reads = reading();
+        let _quiet = quietly();
         let _ = tell.send(f());
     });
     answer.recv_timeout(patience).ok()

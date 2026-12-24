@@ -17,7 +17,7 @@ use stillmoves_batch::{
 };
 #[cfg(target_os = "macos")]
 use stillmoves_batch::{at_it, pick_up, put_down};
-use stillmoves_batch::{reading, stale};
+use stillmoves_batch::{quietly, reading, stale, waits};
 use stillmoves_trash::Space;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -82,6 +82,24 @@ struct Dragged {
     folders: Option<usize>,
 }
 
+/// One of these folders has not answered for so many seconds.
+#[derive(Clone, Serialize)]
+struct Waiting {
+    folders: Vec<String>,
+    secs: u64,
+}
+/// Only while the page is about something that is held up by it.
+fn waiting(stage: &str, importing: bool) -> Option<Waiting> {
+    if !importing && !matches!(stage, "working" | "scanning" | "opening" | "leaving") {
+        return None;
+    }
+    let w = waits()?;
+    Some(Waiting {
+        folders: w.folders.iter().map(|p| shown(p)).collect(),
+        secs: w.secs,
+    })
+}
+
 /// Is there a trash where the originals are?
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -125,6 +143,8 @@ pub struct Snapshot {
     /// Goes up whenever the batch or a choice changes; `start` has to name the one that the user looked at.
     round: u64,
     import: Handed,
+    /// A disk that should have answered by now holds up what the page is about.
+    waiting: Option<Waiting>,
     closing: bool,
     settings: Settings,
     zh: bool,
@@ -157,6 +177,7 @@ impl Snapshot {
             photos: "no",
             round: 0,
             import: Handed::default(),
+            waiting: None,
             closing: false,
             zh: settings.chinese(),
             settings,
@@ -303,7 +324,10 @@ fn look(stage: &Mutex<Stage>, changed: &dyn Fn(), find: fn(&Job) -> Look) -> boo
     let Some(job) = rests(&lock(stage)) else {
         return false;
     };
+    // nobody waits for this
+    let quiet = quietly();
     let seen = find(&job);
+    drop(quiet);
     let mut g = lock(stage);
     if stale() || !rests(&g).is_some_and(|j| Arc::ptr_eq(&j, &job)) || !job.tell(seen) {
         return false;
@@ -597,6 +621,7 @@ impl App {
                 ..self.spots.view(&ask)
             });
         }
+        s.waiting = waiting(stage, s.import.running);
         if s.place == Where::Library {
             s.photos = if self.asking.load(Ordering::SeqCst) {
                 "asking"
@@ -666,13 +691,21 @@ impl App {
         self.told();
     }
 
-    /// Runs as long as the program does. A place for new files that cannot be used is looked at again and again, so
-    /// that the page changes by itself once its disk is there.
+    /// Runs as long as the program does. Says when a disk does not answer, and when it does again. A place for new
+    /// files that cannot be used is looked at again and again, so that the page changes by itself once its disk is
+    /// there.
     pub fn watch(self: &Arc<Self>) {
         let me = self.clone();
         std::thread::spawn(move || {
+            let mut waited = false;
             loop {
                 std::thread::sleep(Duration::from_secs(1));
+                // whoever waits for a disk cannot tell the window, neither that it does nor that it is over
+                let waits = waits().is_some();
+                if waits || waited {
+                    me.told();
+                }
+                waited = waits;
                 if let Some(ask) = me.shown_spot() {
                     me.spots.again(&ask, Duration::from_secs(3), me.teller());
                 }
@@ -1169,6 +1202,7 @@ impl App {
         let (me, job) = (self.clone(), job.clone());
         std::thread::spawn(move || {
             let _reads = reading();
+            let _quiet = quietly();
             if job.sweep() && !stale() {
                 me.told();
             }
@@ -1772,6 +1806,39 @@ mod tests {
         let ids = lock(&stage).job().unwrap().stay_ids(&all);
         assert_eq!((ids, looked.load(Ordering::SeqCst)), (vec![rows[0].i], 1));
         stillmoves_batch::LOOKING.set(None);
+    }
+
+    /// A disk that does not answer is on every page that waits for it, and on no other.
+    #[test]
+    fn the_page_says_what_it_waits_for() {
+        let folder = std::env::temp_dir().join("stillmoves-no-such-folder");
+        let (tell, asked) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let (f, both) = (folder.clone(), Mutex::new((tell, wait)));
+        *lock(&stillmoves_batch::ASKED) = Some(Arc::new(move |p: &Path| {
+            if p == f {
+                let b = lock(&both);
+                let _ = b.0.send(());
+                let _ = b.1.recv_timeout(Duration::from_secs(20));
+            }
+        }));
+        let f = folder.clone();
+        let t = std::thread::spawn(move || stillmoves_batch::dest::is_marked(&f));
+        asked.recv_timeout(Duration::from_secs(20)).unwrap();
+        stillmoves_batch::later(Duration::from_secs(3600));
+        let all = ["working", "scanning", "opening", "leaving"].map(|s| waiting(s, false));
+        let others = ["empty", "review", "stopped", "finished", "resume"];
+        let none = others.map(|s| waiting(s, false).is_none());
+        let import = waiting("finished", true);
+        *lock(&stillmoves_batch::ASKED) = None;
+        let _ = go.send(());
+        assert!(!t.join().unwrap());
+        for w in all.into_iter().chain([import]) {
+            let w = w.expect("nothing is said");
+            assert_eq!(w.folders, [shown(&folder)]);
+            assert!((3600..3700).contains(&w.secs), "{}", w.secs);
+        }
+        assert_eq!(none, [true; 5]);
     }
 
     /// Whoever looks at an original now fails if the window or the batch is locked. Counts how often.

@@ -137,7 +137,10 @@ const KNOWS: &[&str] = &[
     "safe_path",
     "serialize",
     "set",
+    "later",
+    "quietly",
     "shown",
+    "waits",
     "stale",
     "stop",
     "stopped",
@@ -446,6 +449,7 @@ fn it_is_known_what_asks_a_disk() {
     let mut all = BTreeSet::new();
     for text in [
         include_str!("../../crates/batch/src/after.rs"),
+        include_str!("../../crates/batch/src/ask.rs"),
         include_str!("../../crates/batch/src/books.rs"),
         include_str!("../../crates/batch/src/dest.rs"),
         include_str!("../../crates/batch/src/disk.rs"),

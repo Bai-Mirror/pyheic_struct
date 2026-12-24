@@ -4,6 +4,7 @@
 //! Every step is written down before it is taken and again when it is over, so that a program that was killed in
 //! between finds out what happened instead of doing it twice. Nothing in here deletes an original: the only way
 //! an original leaves its place is [`Trash::put`].
+use crate::ask::{asking, near, taking};
 use crate::books::{self, Again};
 use crate::disk::{Fault, Stamp, fault};
 use crate::job::{Entry, Fate, Job, Line, State};
@@ -137,6 +138,7 @@ enum Now {
 }
 
 fn now(p: &Path, want: Stamp) -> Now {
+    let _asks = near(p);
     match fs::symlink_metadata(p) {
         Ok(m) if m.is_file() && Stamp::of(&m) == want => Now::Here,
         Ok(_) => Now::Changed,
@@ -178,6 +180,7 @@ fn shut(f: &File) -> Option<PathBuf> {
     if !matches!(now(&f.0, f.1), Now::Hidden) {
         return None;
     }
+    let _asks = near(&f.0);
     let mut on_the_way = f.0.ancestors().skip(1);
     on_the_way
         .find(|p| p.symlink_metadata().is_ok())
@@ -187,6 +190,7 @@ fn shut(f: &File) -> Option<PathBuf> {
 /// Is the file really where the system says that it put it? macOS may not let this program look into the trash;
 /// then the place that it named has to do.
 fn landed(to: &Path, size: u64) -> bool {
+    let _asks = near(to);
     match fs::symlink_metadata(to) {
         Ok(m) => m.is_file() && m.len() == size,
         Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
@@ -195,6 +199,7 @@ fn landed(to: &Path, size: u64) -> bool {
 
 /// This new file cannot be read. Is it really gone, or does its disk just not say anything now?
 pub(crate) fn is_gone(p: &Path, root: &Path, e: &std::io::Error) -> bool {
+    let _asks = near(p);
     let there = || match root.as_os_str().is_empty() {
         true => p.parent().is_some_and(Path::is_dir),
         false => dest::is_marked(root),
@@ -209,6 +214,7 @@ pub(crate) fn is_gone(p: &Path, root: &Path, e: &std::io::Error) -> bool {
 
 /// Out of the trash again, to where it was. Never over another file.
 fn put_back(from: &Path, to: &Path, want: Stamp) -> bool {
+    let _asks = near(to);
     to.symlink_metadata().is_err()
         && fs::rename(from, to).is_ok()
         && matches!(now(to, want), Now::Here)
@@ -219,6 +225,7 @@ pub(crate) type File = (PathBuf, Stamp);
 /// A folder that was renamed or deleted concerns only what was in it; without what the user chose, the whole disk
 /// may be unplugged, and that says nothing.
 fn seen(f: &File, roots: &[PathBuf]) -> Now {
+    let _asks = near(&f.0);
     let root = |p: &Path| roots.iter().any(|r| p.starts_with(r) && r.is_dir());
     match now(&f.0, f.1) {
         Now::Away if root(&f.0) => Now::Gone,
@@ -809,7 +816,10 @@ impl Job {
         if shared {
             return no("shared");
         }
-        let room = || trash.room(&files.iter().map(|f| f.0.as_path()).collect::<Vec<_>>());
+        let room = || {
+            let _asks = files.first().map(|f| near(&f.0));
+            trash.room(&files.iter().map(|f| f.0.as_path()).collect::<Vec<_>>())
+        };
         match room() {
             Room::Yes => {}
             Room::None => return no("no_trash"),
@@ -841,7 +851,11 @@ impl Job {
             // reading the results took a while
             let failed = match now(&f.0, f.1) {
                 Now::Here => {
+                    // on Windows, and between disks, the system copies it
+                    let folder = f.0.parent().unwrap_or(&f.0);
+                    let asks = taking(&[folder], 2 * f.1.0);
                     let said = trash.put(&f.0);
+                    drop(asks);
                     let after = state(f);
                     match said {
                         // somebody may have put something else in its place meanwhile
@@ -918,6 +932,7 @@ impl Job {
                 continue;
             }
             let folder = root.join(&e.made);
+            let _asks = asking(&folder);
             let files = e.results(&folder, &e.stem);
             // from last to first, so that a movie without its photo is the worst that is left
             for (f, s) in files.iter().zip(&e.sums).rev() {

@@ -3,6 +3,7 @@
 //! The journal is a text file with one JSON object per line that is only ever appended to. If the program is
 //! killed, at worst the last line is missing; the converter recognises files that are finished already, so
 //! doing the last step again changes nothing.
+use crate::ask::{asking, near};
 use crate::books::Imported;
 use crate::disk::{Code, Stamp, fault};
 use crate::halves::Half;
@@ -882,7 +883,11 @@ impl Job {
             let g = lock(&self.inner);
             (g.plan.place == Where::Library, g.dests.clone())
         };
-        let gone = |p: &PathBuf| library && !p.as_os_str().is_empty() && !p.is_dir();
+        let away = |p: &PathBuf| {
+            let _asks = asking(p);
+            !p.is_dir()
+        };
+        let gone = |p: &PathBuf| library && !p.as_os_str().is_empty() && away(p);
         let new = dests.into_iter().filter(gone).collect();
         *lock(&self.gone) = new;
     }
@@ -1093,9 +1098,12 @@ impl Job {
         };
         // nothing is locked while the disk is asked
         let mut seen = HashSet::new();
-        let may = |x: &Import, f: &Path| match f.symlink_metadata() {
-            Ok(m) => m.is_file(),
-            Err(e) => !crate::after::is_gone(f, &x.root, &e),
+        let may = |x: &Import, f: &Path| {
+            let _asks = near(f);
+            match f.symlink_metadata() {
+                Ok(m) => m.is_file(),
+                Err(e) => !crate::after::is_gone(f, &x.root, &e),
+            }
         };
         let all = all.into_iter();
         all.filter(|x| may(x, &x.movie) && may(x, &x.photo) && seen.insert(x.pair.clone()))
@@ -1171,7 +1179,10 @@ impl Job {
 
     /// A folder that could not be read before.
     fn reopen(&self, i: u32, e: &Entry, path: PathBuf, control: &Control) -> std::io::Result<u64> {
-        if let Err(x) = fs::read_dir(&path) {
+        let asks = asking(&path);
+        let there = fs::read_dir(&path).map(drop);
+        drop(asks);
+        if let Err(x) = there {
             let code = crate::scan::fault_code(fault(&x));
             self.record(Line::Fail {
                 i,

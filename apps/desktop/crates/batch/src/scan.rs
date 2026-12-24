@@ -1,4 +1,5 @@
 //! Look through folders. Reads only the two ends of ordinary files, and never writes anything.
+use crate::ask::{asking, near};
 use crate::disk::{Code, Fault, Stamp, common_parent, core_fault, fault, in_cloud};
 use crate::job::{Entry, Notes, Src, State, Way};
 use crate::pace::{Gate, Pace};
@@ -201,6 +202,7 @@ pub(crate) fn look(path: &Path, b: &mut Buffers) -> (Look, Stamp, u64) {
         return (look, Stamp::default(), 0);
     }
     let bad = |e: std::io::Error| Look::Bad(fault_code(fault(&e)), e.to_string());
+    let asks = near(path);
     let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) => return (bad(e), Stamp::default(), 0),
@@ -220,6 +222,7 @@ pub(crate) fn look(path: &Path, b: &mut Buffers) -> (Look, Stamp, u64) {
     }
     let r = (|| -> std::io::Result<(Look, u64)> {
         let mut f = File::open(path)?;
+        asks.going();
         let total = stamp.0;
         fill(&mut f, &mut b.head, 0, total.min(4096) as usize)?;
         let jpeg = b.head.starts_with(&[0xff, 0xd8, 0xff]);
@@ -316,6 +319,7 @@ fn ready(path: &Path, jpeg: bool) -> Look {
 /// What the converter would leave out or point out, from the converter itself.
 pub(crate) fn forecast(photo: &Path, movie: Option<&Path>) -> Result<Notes, (Code, String)> {
     let r = || {
+        let _asks = near(movie.unwrap_or(photo));
         let photo = FileSource::open(photo)?;
         let movie = movie.map(FileSource::open).transpose()?;
         motion_core::forecast(&photo, movie.as_ref().map(|m| m as &dyn Source))
@@ -386,7 +390,10 @@ pub fn scan(roots: &[PathBuf], control: &Control, told: &mut dyn FnMut(&Progress
         .iter()
         .map(|r| match barred(r) {
             true => r.clone(),
-            false => dunce::canonicalize(r).unwrap_or_else(|_| r.clone()),
+            false => {
+                let _asks = asking(r);
+                dunce::canonicalize(r).unwrap_or_else(|_| r.clone())
+            }
         })
         .collect();
     list.sort();
@@ -397,7 +404,10 @@ pub fn scan(roots: &[PathBuf], control: &Control, told: &mut dyn FnMut(&Progress
     let is_dir = |r: &Path| match barred(r) {
         // only its name can tell
         true => !photo_name(&trimmed(r)) && !is_mov(&trimmed(r)),
-        false => r.is_dir(),
+        false => {
+            let _asks = asking(r);
+            r.is_dir()
+        }
     };
     let folder = |r: &PathBuf| if is_dir(r) { r.clone() } else { split(r).0 };
     let folders: Vec<PathBuf> = list.iter().map(folder).collect();
@@ -471,7 +481,13 @@ fn walk(starts: Vec<Start>, control: &Control, say: &dyn Fn(Said), work: &dyn Fn
             shut(&mut open, &path, &rel, Code::Library, String::new());
             continue;
         }
-        let list = fs::read_dir(&path).and_then(|d| d.collect::<std::io::Result<Vec<_>>>());
+        let asks = asking(&path);
+        // a large folder takes long, too, but it says something all the time
+        let list = fs::read_dir(&path).and_then(|d| {
+            let all = d.inspect(|_| asks.going());
+            all.collect::<std::io::Result<Vec<_>>>()
+        });
+        drop(asks);
         let mut list = match list {
             Ok(l) => l,
             Err(e) => {
@@ -485,7 +501,11 @@ fn walk(starts: Vec<Start>, control: &Control, say: &dyn Fn(Said), work: &dyn Fn
         let mut below = Vec::new();
         for e in list {
             let name = e.file_name();
-            match e.file_type() {
+            // some disks have to be asked for that
+            let asks = asking(&path);
+            let kind = e.file_type();
+            drop(asks);
+            match kind {
                 Ok(t) if t.is_symlink() => say(Said::Link),
                 Ok(t) if t.is_dir() => {
                     let p = path.join(&name);
@@ -834,6 +854,7 @@ impl Folders {
     pub fn partner(&mut self, folder: &Path, id: &str, movie: bool, near: &OsStr) -> Option<Near> {
         let list = self.0.entry(folder.into()).or_insert_with(|| {
             let mut b = Buffers::default();
+            let _asks = asking(folder);
             let files = fs::read_dir(folder).into_iter().flatten().flatten();
             let mut v: Vec<Near> = files
                 .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))

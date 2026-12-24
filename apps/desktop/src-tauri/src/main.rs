@@ -634,6 +634,9 @@ mod tests {
         let watch = between(include_str!("app.rs"), "pub fn watch(", "\n    }\n");
         let all = "ifletSome(ask)=me.shown_spot(){me.spots.again(&ask,Duration::from_secs(3),me.teller());}";
         assert!(watch.contains(all), "{watch}");
+        // and what is waited for, until it is over
+        let said = "letwaits=waits().is_some();ifwaits||waited{me.told();}waited=waits;";
+        assert!(watch.contains(said), "{watch}");
     }
 
     /// Every way out makes room for the next program, and that one never ends without a word.
