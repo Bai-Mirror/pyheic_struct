@@ -149,7 +149,8 @@ impl Job {
                     _ => Stop::DestDenied,
                 };
             }
-            self.see_gone();
+            // the others are not asked now: the user may have gone elsewhere because they do not answer
+            lock(&self.gone).remove(&to);
         }
         let run = Run {
             job: self,

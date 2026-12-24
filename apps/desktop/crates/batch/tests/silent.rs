@@ -6,6 +6,7 @@
     clippy::indexing_slicing
 )]
 mod util;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -234,4 +235,125 @@ fn what_holds_up_nobody_is_not_told() {
         assert_eq!(waits(), None);
         dead.answer();
     });
+}
+
+/// The notes say that these are still to be converted, and that work on them had begun.
+fn undone(p: &Place, stems: &[&str]) -> Job {
+    let log = p.state().join("batch.jsonl");
+    let text = fs::read_to_string(&log).unwrap();
+    let j = Job::open(&p.state()).unwrap().unwrap();
+    let ids: Vec<String> = (0..j.tally().total as u32)
+        .filter(|i| {
+            let path = j.path_of(*i).unwrap();
+            stems.contains(&path.file_stem().unwrap().to_str().unwrap())
+        })
+        .map(|i| format!("\"i\":{i},"))
+        .collect();
+    assert_eq!(ids.len(), stems.len());
+    drop(j);
+    let ended = |l: &&str| {
+        let done = l.contains("\"t\":\"done\"") && ids.iter().any(|i| l.contains(i));
+        !done && !l.contains("\"t\":\"ran\"")
+    };
+    let text: Vec<&str> = text.lines().filter(ended).collect();
+    fs::write(&log, text.join("\n") + "\n").unwrap();
+    Job::open(&p.state()).unwrap().unwrap()
+}
+
+/// The user went elsewhere because a disk does not answer. All that is there now goes to Photos before anybody asks
+/// that disk again; then the rest goes, and nothing goes twice.
+#[test]
+fn photos_does_not_wait_for_the_place_of_before() {
+    let _alone = alone();
+    let p = Place::new("silent-before");
+    p.put("a.heic", &samsung(1));
+    p.put("b.heic", &samsung(2));
+    p.put("c.heic", &samsung(3));
+    let j = p.job(Plan {
+        trash: true,
+        ..library()
+    });
+    assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+    drop(j);
+    let j = undone(&p, &["b"]);
+    let to = p.top.join("elsewhere");
+    j.set_dest(&to).unwrap();
+    let dead = Dead::new(&p.out());
+    let (tell, got) = channel();
+    let tell = Mutex::new(tell);
+    let shelf = Shelf {
+        during: Some(Box::new(move |f| {
+            tell.lock().unwrap().send(f.to_path_buf()).unwrap();
+        })),
+        ..Shelf::default()
+    };
+    let bin = Bin::new(&p);
+    std::thread::scope(|s| {
+        let _free = Free(&dead);
+        // converting alone does not ask it at all
+        assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+        assert!(dead.asked.try_recv().is_err(), "it was asked");
+        let all = s.spawn(|| work(&j, &shelf, &bin));
+        let first = got.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(first.starts_with(&to), "{first:?}");
+        let w = dead.silent();
+        assert!(w.folders.iter().any(|f| f.starts_with(p.out())), "{w:?}");
+        assert_eq!((shelf.names().len(), bin.names().len()), (1, 0));
+        dead.answer();
+        assert_eq!(all.join().unwrap(), Stop::Finished);
+    });
+    assert_eq!(shelf.names(), ["a.HEIC", "b.HEIC", "c.HEIC"]);
+    assert!(p.originals().is_empty());
+}
+
+/// It is the same with originals: first go those whose new files are where the user went.
+#[test]
+fn moving_does_not_wait_for_the_place_of_before() {
+    let _alone = alone();
+    let p = Place::new("silent-moves");
+    for (n, k) in [("a", 1), ("b", 2), ("c", 3)] {
+        p.put(&format!("{n}.heic"), &samsung(k));
+    }
+    let j = p.job(trash());
+    assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+    drop(j);
+    let j = undone(&p, &["b"]);
+    j.set_dest(&p.top.join("elsewhere")).unwrap();
+    let dead = Dead::new(&p.out());
+    let bin = Bin::new(&p);
+    std::thread::scope(|s| {
+        let _free = Free(&dead);
+        let all = s.spawn(|| work(&j, &Shelf::default(), &bin));
+        dead.silent();
+        assert_eq!(bin.names(), ["b.heic"]);
+        dead.answer();
+        assert_eq!(all.join().unwrap(), Stop::Finished);
+    });
+    assert!(p.originals().is_empty());
+}
+
+/// The disk of the first place was away when the batch was opened, and the program's own book is lost. Once it is
+/// back, that place says what Photos has already.
+#[test]
+fn a_place_that_comes_back_says_what_photos_has() {
+    let _alone = alone();
+    let p = Place::new("silent-book");
+    p.put("a.heic", &samsung(1));
+    p.put("b.heic", &samsung(2));
+    let j = p.job(library());
+    assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+    let a = j.to_import().into_iter().next().unwrap();
+    j.importing(&a).unwrap();
+    j.import_ended(&a, true).unwrap();
+    drop(j);
+    fs::remove_file(p.state().join("imported.txt")).unwrap();
+    let away = p.top.join("away");
+    fs::rename(p.out(), &away).unwrap();
+    let j = Job::open(&p.state()).unwrap().unwrap();
+    j.set_dest(&p.top.join("elsewhere")).unwrap();
+    fs::rename(&away, p.out()).unwrap();
+    let shelf = Shelf::default();
+    assert_eq!(work(&j, &shelf, &Bin::new(&p)), Stop::Finished);
+    assert_eq!(shelf.names(), ["b.HEIC"]);
+    assert_eq!(j.tally().imported, 2);
 }

@@ -12,7 +12,7 @@ use crate::plan::Where;
 use crate::run::{Live, Phase, Stop};
 use crate::{Control, dest, lock, shown};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -341,9 +341,14 @@ impl Job {
         photos: &dyn Photos,
         told: &mut dyn FnMut(&Handed),
     ) -> Handed {
-        let list = self.to_import();
+        let list = self.imports();
+        // the same content may be in more than one place
+        let mut copies: HashMap<&str, u32> = HashMap::new();
+        for x in &list {
+            *copies.entry(&x.pair).or_default() += 1;
+        }
         let mut h = Handed {
-            total: list.len() as u64,
+            total: copies.len() as u64,
             ..Handed::default()
         };
         if list.is_empty() {
@@ -356,29 +361,71 @@ impl Job {
         };
         // an album is something the user chose for this way of saving, not for a click afterwards
         let album = plan.album.filter(|_| plan.place == Where::Library);
-        if !photos.allowed(album.is_some()) {
-            h.error = Some("denied".into());
-            return h;
-        }
-        h.running = true;
         let mut in_a_row = 0;
+        // new folders that do not answer, and how many in each could not be read in a row
+        let mut silent: HashMap<&Path, u32> = HashMap::new();
+        let mut learned = HashSet::from([self.dest()]);
+        let mut seen: HashSet<&str> = HashSet::new();
+        // what is still to come, because it could not be read
+        let mut open: HashSet<&str> = HashSet::new();
+        *lock(&self.shut) = None;
         for x in &list {
             if control.stopped() {
                 break;
             }
-            told(&h);
-            h.done += 1;
-            match x.again() {
-                Again::Same => {}
-                Again::Unread(p, e) if !is_gone(&p, x.root(), &e) => {
-                    *lock(&self.shut) = p.parent().map(PathBuf::from);
-                    h.done -= 1;
-                    h.error = Some("unread".into());
-                    break;
+            if silent.get(x.root()).is_some_and(|n| *n >= ENOUGH) {
+                if !seen.contains(&*x.pair) {
+                    open.insert(&x.pair);
                 }
-                _ => {
-                    h.spoiled += 1;
+                continue;
+            }
+            // that folder may know more than it could tell when the batch was opened
+            if learned.insert(x.root().into()) {
+                self.learn(x.root());
+            }
+            let known = seen.contains(&*x.pair) || lock(&self.imported).knows(&x.pair);
+            if known {
+                open.remove(&*x.pair);
+            }
+            if known || !x.may() {
+                let n = copies.entry(&x.pair).or_default();
+                *n = n.saturating_sub(1);
+                if *n == 0 && !seen.contains(&*x.pair) {
+                    h.total = h.total.saturating_sub(1);
+                }
+                continue;
+            }
+            if !h.running {
+                if !photos.allowed(album.is_some()) {
+                    h.error = Some("denied".into());
+                    return h;
+                }
+                h.running = true;
+            }
+            told(&h);
+            match x.again() {
+                Again::Unread(p, e) if !is_gone(&p, x.root(), &e) => {
+                    let mut first = lock(&self.shut);
+                    *first = first.take().or(p.parent().map(PathBuf::from));
+                    drop(first);
+                    lock(&self.unread).insert(x.i);
+                    open.insert(&x.pair);
+                    let root = x.root();
+                    let there = root.as_os_str().is_empty() || dest::is_marked(root);
+                    let n = silent.entry(root).or_default();
+                    *n = if there { *n + 1 } else { ENOUGH };
                     continue;
+                }
+                again => {
+                    seen.insert(&x.pair);
+                    open.remove(&*x.pair);
+                    silent.remove(x.root());
+                    lock(&self.unread).remove(&x.i);
+                    h.done += 1;
+                    if !matches!(again, Again::Same) {
+                        h.spoiled += 1;
+                        continue;
+                    }
                 }
             }
             // with the first line, a later run knows that it was this batch that asked
@@ -400,6 +447,14 @@ impl Job {
             if in_a_row >= 5 || noted.is_err() {
                 break;
             }
+        }
+        // the others were not held up by it, but it is not over
+        let noted = h.error.as_deref() != Some("notes");
+        if !open.is_empty() && noted && !control.stopped() {
+            h.error = Some("unread".into());
+        }
+        if !h.running {
+            return h;
         }
         h.running = false;
         told(&h);
@@ -651,8 +706,14 @@ impl Job {
                 false => g.stays(e, &books) == Some("waiting"),
             };
             let list = g.entries.iter().enumerate().filter(|(_, e)| due(e));
+            // what is in the new folder of now comes first: the disk of another one may be why the user left it
+            let now = g.dests.len().saturating_sub(1);
+            let mut list: Vec<_> = list
+                .map(|(i, e)| (e.dest as usize != now, i as u32))
+                .collect();
+            list.sort_unstable();
             (
-                list.map(|(i, _)| i as u32).collect::<Vec<_>>(),
+                list.into_iter().map(|(_, i)| i).collect::<Vec<_>>(),
                 uses,
                 g.roots.clone(),
             )
@@ -965,5 +1026,27 @@ impl Job {
         }
         self.see_gone();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// The disk was away when the file was asked for, and is there again now.
+    #[test]
+    fn what_is_back_is_not_gone() {
+        let root = std::env::temp_dir().join(format!("stillmoves-gone-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let f = root.join("a.MOV");
+        let e = fs::symlink_metadata(&f).unwrap_err();
+        assert!(is_gone(&f, Path::new(""), &e));
+        fs::write(&f, b"a").unwrap();
+        assert!(!is_gone(&f, Path::new(""), &e));
+        // nothing says that the folder is the one that it was
+        fs::remove_file(&f).unwrap();
+        assert!(!is_gone(&f, &root, &e));
+        fs::remove_dir_all(&root).unwrap();
     }
 }

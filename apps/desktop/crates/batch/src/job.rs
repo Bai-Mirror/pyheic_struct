@@ -365,7 +365,7 @@ pub struct Job {
     /// Entries whose new files could not be read when they were to be compared.
     pub(crate) unread: Mutex<HashSet<u32>>,
     /// New folders that are not there any more.
-    gone: Mutex<HashSet<PathBuf>>,
+    pub(crate) gone: Mutex<HashSet<PathBuf>>,
     /// How often anybody has begun to look at originals, and the latest of those looks that was told.
     pub(crate) looks: AtomicU64,
     pub(crate) told: Mutex<u64>,
@@ -391,6 +391,16 @@ impl Import {
     }
     pub(crate) fn again(&self) -> books::Again {
         books::again(&[&self.movie, &self.photo], &self.sums)
+    }
+    /// Are its files there, or can that not be told now?
+    pub(crate) fn may(&self) -> bool {
+        [&self.movie, &self.photo].into_iter().all(|f| {
+            let _asks = near(f);
+            match f.symlink_metadata() {
+                Ok(m) => m.is_file(),
+                Err(e) => !crate::after::is_gone(f, &self.root, &e),
+            }
+        })
     }
     /// The new folder it is in.
     pub(crate) fn root(&self) -> &Path {
@@ -881,7 +891,13 @@ impl Job {
     pub(crate) fn see_gone(&self) {
         let (library, dests) = {
             let g = lock(&self.inner);
-            (g.plan.place == Where::Library, g.dests.clone())
+            // nobody asks for the others, and their disks may not answer any more
+            let used: HashSet<u16> = g.done().filter(|e| !e.cleared).map(|e| e.dest).collect();
+            let last = g.dests.len().saturating_sub(1);
+            let all = g.dests.iter().enumerate();
+            let shown = all.filter(|(i, _)| *i == last || used.contains(&(*i as u16)));
+            let shown: Vec<PathBuf> = shown.map(|(_, p)| p.clone()).collect();
+            (g.plan.place == Where::Library, shown)
         };
         let away = |p: &PathBuf| {
             let _asks = asking(p);
@@ -1074,7 +1090,20 @@ impl Job {
     }
     /// Live Photos that Photos has not got yet, each content once. Files that cannot be looked at now are among them.
     pub fn to_import(&self) -> Vec<Import> {
-        let all: Vec<Import> = {
+        // nothing is locked while the disk is asked
+        let mut seen = HashSet::new();
+        let all = self.imports().into_iter();
+        all.filter(|x| x.may() && seen.insert(x.pair.clone()))
+            .collect()
+    }
+    /// Is there anything to import? Looks no further than it has to.
+    pub fn any_to_import(&self) -> bool {
+        self.imports().iter().any(Import::may)
+    }
+    /// The same as far as the notes know. What could not be read last time comes last, and before that what is not in
+    /// the folder of now: the user may have gone elsewhere because that disk does not answer.
+    pub(crate) fn imports(&self) -> Vec<Import> {
+        let mut all: Vec<Import> = {
             let g = lock(&self.inner);
             let books = lock(&self.imported);
             let all = g.entries.iter().enumerate();
@@ -1096,18 +1125,9 @@ impl Job {
                 })
                 .collect()
         };
-        // nothing is locked while the disk is asked
-        let mut seen = HashSet::new();
-        let may = |x: &Import, f: &Path| {
-            let _asks = near(f);
-            match f.symlink_metadata() {
-                Ok(m) => m.is_file(),
-                Err(e) => !crate::after::is_gone(f, &x.root, &e),
-            }
-        };
-        let all = all.into_iter();
-        all.filter(|x| may(x, &x.movie) && may(x, &x.photo) && seen.insert(x.pair.clone()))
-            .collect()
+        let (now, last) = (self.dest(), lock(&self.unread));
+        all.sort_by_key(|x| (last.contains(&x.i), x.root != now));
+        all
     }
     /// Has to be called, and to succeed, before Photos is asked.
     pub fn importing(&self, x: &Import) -> std::io::Result<()> {

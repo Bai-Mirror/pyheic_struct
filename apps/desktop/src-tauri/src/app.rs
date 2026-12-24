@@ -1493,7 +1493,7 @@ impl App {
         }
         let nothing = {
             let _reads = reading();
-            job.to_import().is_empty() || stale()
+            !job.any_to_import() || stale()
         };
         self.counting.store(false, Ordering::SeqCst);
         if nothing {

@@ -177,6 +177,54 @@ fn photos_gets_the_rest_once_the_new_files_can_be_read() {
     assert!(p.originals().is_empty());
 }
 
+/// One new file that cannot be read does not hold up the others on the way to Photos.
+#[cfg(unix)]
+#[test]
+fn photos_gets_all_that_can_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    // one of them, wherever it is in the list; and more than are tried in a row
+    for (name, bad, first) in [("one", 0..1, 7), ("last", 7..8, 7), ("many", 0..4, 0)] {
+        let p = Place::new(&format!("photos-{name}"));
+        for k in 0..8 {
+            p.put(&format!("{k}.heic"), &samsung(k));
+        }
+        let j = p.job(Plan {
+            trash: true,
+            ..library()
+        });
+        assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+        let shut = |mode| {
+            for k in bad.clone() {
+                let f = p.out().join(format!("{k}.MOV"));
+                fs::set_permissions(f, fs::Permissions::from_mode(mode)).unwrap();
+            }
+        };
+        shut(0);
+        let (shelf, bin) = (Shelf::default(), Bin::new(&p));
+        let mut last = Handed::default();
+        let mut go = || {
+            j.work(&Control::default(), &shelf, &bin, &mut |_, h| {
+                last = h.clone();
+            })
+        };
+        assert_eq!(go(), Stop::DestUnread, "{name}");
+        assert_eq!(shelf.names().len(), first, "{name}");
+        // the next time the others are first
+        assert_eq!(go(), Stop::DestUnread, "{name}");
+        assert_eq!(shelf.names().len(), 8 - bad.len(), "{name}");
+        assert_eq!((last.spoiled, last.refused), (0, 0));
+        assert_eq!(j.shut(), Some(p.out()));
+        // nothing is moved before all is over
+        assert_eq!(p.originals().len(), 8);
+        shut(0o644);
+        assert_eq!(work(&j, &shelf, &bin), Stop::Finished);
+        let mut names = shelf.names();
+        names.dedup();
+        assert_eq!((names.len(), shelf.names().len()), (8, 8), "each once");
+        assert!(p.originals().is_empty());
+    }
+}
+
 /// Converted halfway, and what an interrupted conversion leaves: a temporary file, and a movie without its photo.
 fn half_done(p: &Place) -> Job {
     for (k, n) in ["a", "b"].into_iter().enumerate() {

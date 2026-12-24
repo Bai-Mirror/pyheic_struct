@@ -50,6 +50,7 @@ const ASKS: &[&str] = &[
     "stays",
     "sweep",
     "tidy",
+    "any_to_import",
     "to_import",
     "work",
     // everything else
@@ -439,7 +440,7 @@ fn the_window_never_waits_for_a_disk() {
     let app = code(include_str!("app.rs"));
     let all = functions(&app);
     let (_, import) = all.iter().find(|(n, _)| n == ".import").unwrap();
-    let (before, _) = import.split_once("job.to_import()").unwrap();
+    let (before, _) = import.split_once("job.any_to_import()").unwrap();
     assert!(before.contains(".and_then(|g| ready(&g));") && !before.contains("let Some(mut g)"));
 }
 
