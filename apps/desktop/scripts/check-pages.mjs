@@ -184,8 +184,9 @@ async function look(sessionId, { name, state, lists, truth, then, again, goes, t
   // one that was missing and is there again: that is said wherever it counts, and what is in the list agrees
   if (T.stay_by.back && !busy) {
     seen[`${state.stage} says back`] = 1;
-    if (state.stage !== 'finished' && !(zh ? /放回原处了/ : /back in place/i).test(text)) wrong('not a word about the one that is back');
-    if (state.stage === 'finished' && !(zh ? /放回原处了/ : /back in place/i).test(text)) wrong('the bill does not say that one is back');
+    if (state.stage !== 'finished' && !(zh ? /后来看到在原处/ : /found in place later/i).test(text)) wrong('not a word about the one that is back');
+    if (state.stage === 'finished' && !(zh ? /后来看到在原处/ : /found in place later/i).test(text)) wrong('the bill does not say that one is back');
+    if ((zh ? /放回原处了|内容没变过/ : /back in place|content is unchanged/i).test(text)) wrong('says what is there now, or that it was away');
     if (lists.stays.filter(r => r.why === 'back').length !== T.stay_by.back) wrong('the list does not have the one that is back');
   }
   if (T.stay_by.swapped && !busy) { seen.swapped = 1; if (!away && !(zh ? /又有了/ : /there again/).test(text)) wrong('not a word about the MOV that is there again'); }
@@ -437,7 +438,7 @@ async function comesBack(sessionId) {
       return [first, see()];
     }})(${JSON.stringify(book(now))}, ${JSON.stringify(st(now))})`);
     await s('Page.removeScriptToEvaluateOnNewDocument', { identifier });
-    const lost = zh ? /下落不明/ : /Not accounted for/, back = zh ? /放回原处了/ : /Back in place/;
+    const lost = zh ? /下落不明/ : /Not accounted for/, back = zh ? /后来看到在原处/ : /Found in place later/;
     if (a.rows !== 1 || !a.list || !lost.test(a.text)) bad.push(`the list of what is missing: ${JSON.stringify(a)}`);
     if (b.rows !== now.lists.stays.length || !b.list || b.pressed || lost.test(b.text) || !back.test(b.text)) bad.push(`the list after it came back: ${JSON.stringify(b)}`);
   }

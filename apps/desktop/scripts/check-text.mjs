@@ -43,6 +43,9 @@ for (const lang of ['zh-CN', 'en']) for (const os of ['mac', 'win']) {
   const odd = box.hint('nobody_knows_this');
   if (odd[0] !== (lang === 'en' ? 'Other' : '其他') || odd[1]) bad.push(`${lang}: an unknown hint shows as ${odd}`);
   const still = box.stay('nobody_knows_this')[0];
+  // it is looked at once, and may be changed or gone again: so that is told, and not what is there now. And it may
+  // never have been away
+  for (const one of [true, false]) { const x = box.stay('back', one).join(' | '); if (!/后来看|looked again/.test(x) || /现在|放回|\bnow\b|put back|back in/i.test(x)) bad.push(`${lang} stay back: speaks of now, or says that the user put it back: ${x}`); }
   // what can happen to a single file is told without a MOV
   const two = ['shared', 'split', 'swapped'];
   for (const c of stays) if (!two.includes(c) && /MOV/.test(box.stay(c, true).join())) bad.push(`${lang} stay ${c}: speaks of a MOV where there is none`);
