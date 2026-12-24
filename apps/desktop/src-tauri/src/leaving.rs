@@ -4,10 +4,15 @@
 use std::fs::File;
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Held by the only program that writes the notes: two of them would spoil the journal.
-pub struct Lock(Mutex<Option<File>>);
+pub struct Lock {
+    file: Mutex<Option<File>>,
+    /// It was tried. The system announces the end more than once, and the next program waits.
+    tried: AtomicBool,
+}
 
 impl Lock {
     /// `None`: another one has it, and kept it for so long.
@@ -20,13 +25,20 @@ impl Lock {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        Ok(Some(Self(Mutex::new(Some(f)))))
+        Ok(Some(Self {
+            file: Mutex::new(Some(f)),
+            tried: AtomicBool::new(false),
+        }))
     }
 
     /// This program ends. Nothing in it writes any more, and the next one may begin. False if something is still
     /// being written after so long: then the system takes the lock away once all of this program is gone.
     pub fn give_away(&self, patience: Duration) -> bool {
-        let mut f = crate::app::lock(&self.0);
+        let mut f = crate::app::lock(&self.file);
+        let patience = match self.tried.swap(true, Ordering::SeqCst) {
+            true => Duration::ZERO,
+            false => patience,
+        };
         if f.is_some() && !stillmoves_batch::put_down(patience) {
             return false;
         }
@@ -71,7 +83,7 @@ mod tests {
     use crate::pages::util::{play::*, samsung, tree};
     use std::path::PathBuf;
     use std::process::{Child, Command, Stdio};
-    use stillmoves_batch::{Control, Job, LOOKING};
+    use stillmoves_batch::{Control, Job, LOOKING, at_it, pen, pick_up, put_down, reading, stale};
 
     const TOP: &str = "STILLMOVES_LEAVING_TOP";
     const STATE: &str = "STILLMOVES_LEAVING_STATE";
@@ -113,8 +125,13 @@ mod tests {
         };
         let notes = state.clone();
         let t = match &*what {
-            "reads" => std::thread::spawn(move || {
-                LOOKING.set(Some(Box::new(stand)));
+            "reads" | "waits" => std::thread::spawn(move || {
+                let _reads = reading();
+                LOOKING.set(Some(Box::new(move || {
+                    stand();
+                    // whatever this thread goes on with
+                    assert!(pen().is_err() && stale());
+                })));
                 // finds out how the last move ended, and would write that down
                 drop(reopened(&notes));
             }),
@@ -129,12 +146,35 @@ mod tests {
             _ => panic!("{what}"),
         };
         until(&sign("reached"));
+        if what == "waits" {
+            // closed and opened again: the program is as new, but not for who waited all the time
+            assert!(put_down(SHORT) && at_it() == (1, 0) && before.hold(true).is_err());
+            pick_up();
+            before.hold(true).unwrap();
+            let notes = || std::fs::read(state.join("batch.jsonl")).unwrap();
+            let was = notes();
+            std::fs::write(sign("answers"), "").unwrap();
+            assert!(t.join().is_ok() && notes() == was && at_it() == (0, 0));
+            let reads = reading();
+            assert!(!stale() && before.hold(false).is_ok());
+            drop(reads);
+            return;
+        }
         let gave = mine.give_away(SHORT);
+        // the system announces the end twice; the next program waits, so this one does not do so again
+        let again = Instant::now();
+        assert_eq!(mine.give_away(Duration::from_secs(30)), gave);
+        assert!(again.elapsed() < Duration::from_secs(5));
         std::fs::write(sign(if gave { "gave" } else { "kept" }), "").unwrap();
         t.join().unwrap();
         if gave {
             // whatever else still comes: all of it is refused
             assert!(before.take().is_err() && before.hold(true).is_err());
+            // Photos is not even asked
+            let shelf = Shelf::default();
+            assert!(!before.to_import().is_empty());
+            let h = before.hand_over(&Control::default(), &shelf, &mut |_| panic!("begun"));
+            assert!(h.done == 0 && h.error.as_deref() == Some("notes") && shelf.names().is_empty());
             let bin = Bin::new(&p);
             work(&before, &Shelf::default(), &bin);
             before.run(&Control::default(), &mut |_| {});
@@ -192,6 +232,15 @@ mod tests {
         assert!(p.top.join("done").exists());
         assert!(before == all(), "the old one wrote");
         assert!(matches!(Job::open(&dir), Ok(Some(j)) if j.closed()));
+    }
+
+    /// The window comes back while the disk still does not answer: what it says later is out of date, and it may write no
+    /// more, although everybody else may again.
+    #[test]
+    fn who_was_given_up_never_writes_again() {
+        let (dir, p) = crate::pages::cut_off("leaving-waits", "a.heic");
+        let mut old = old_program(&p, &dir, "waits");
+        assert!(old.wait().unwrap().success());
     }
 
     /// It moves an original: that is finished and noted first, and until then nobody else gets at the notes.

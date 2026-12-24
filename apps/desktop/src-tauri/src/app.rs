@@ -13,6 +13,9 @@ use stillmoves_batch::{
     Plan, Progress, Row, SUFFIXES, ScanEnd, SkipRow, StayRow, Stop, Tally, Trash, Where, Which,
     dest, free_space, scan, shown,
 };
+#[cfg(target_os = "macos")]
+use stillmoves_batch::{at_it, pick_up, put_down};
+use stillmoves_batch::{reading, stale};
 use stillmoves_trash::Space;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -216,7 +219,7 @@ fn last_time(dir: &Path, stage: &Mutex<Stage>, changed: &dyn Fn(), told: &dyn Fn
     let s = opened(dir);
     {
         let mut g = lock(stage);
-        if !matches!(&*g, Stage::Opening) {
+        if !matches!(&*g, Stage::Opening) || stale() {
             return;
         }
         *g = s;
@@ -243,7 +246,9 @@ fn beside(busy: &Arc<AtomicBool>, work: impl FnOnce() + Send + 'static) {
     if !busy.swap(true, Ordering::SeqCst) {
         let busy = busy.clone();
         std::thread::spawn(move || {
+            let reads = reading();
             work();
+            drop(reads);
             busy.store(false, Ordering::SeqCst);
         });
     }
@@ -296,7 +301,7 @@ fn look(stage: &Mutex<Stage>, changed: &dyn Fn(), find: fn(&Job) -> Look) -> boo
     };
     let seen = find(&job);
     let mut g = lock(stage);
-    if !rests(&g).is_some_and(|j| Arc::ptr_eq(&j, &job)) || !job.tell(seen) {
+    if stale() || !rests(&g).is_some_and(|j| Arc::ptr_eq(&j, &job)) || !job.tell(seen) {
         return false;
     }
     let new = cleared(&g);
@@ -461,14 +466,19 @@ pub struct App {
     round: AtomicU64,
     bins: Mutex<Bins>,
     /// The batch of last time is being opened, or a thread is looking whether something was put back.
-    looking: Arc<AtomicBool>,
+    looking: Mutex<Arc<AtomicBool>>,
     /// The system is asking the user about Photos.
     asking: AtomicBool,
     handed: Mutex<Handed>,
-    control: Control,
-    /// Counts scans and runs, so that a late thread does not touch what came after it.
-    turn: AtomicU64,
+    /// Every work has its own: one that was given up must not go on when the next one begins.
+    control: Mutex<Arc<Control>>,
     pub closing: AtomicBool,
+    /// The window is closed, but a disk does not answer. See [`Self::hide`].
+    #[cfg(target_os = "macos")]
+    hidden: AtomicBool,
+    /// Counts how often that changed.
+    #[cfg(target_os = "macos")]
+    hides: AtomicU64,
     pub focused: AtomicBool,
 }
 
@@ -493,12 +503,15 @@ impl App {
             last: AtomicBool::new(false),
             round: AtomicU64::new(0),
             bins: Mutex::default(),
-            looking: Arc::default(),
+            looking: Mutex::default(),
             asking: AtomicBool::new(false),
             handed: Mutex::default(),
-            control: Control::default(),
-            turn: AtomicU64::new(0),
+            control: Mutex::default(),
             closing: AtomicBool::new(false),
+            #[cfg(target_os = "macos")]
+            hidden: AtomicBool::new(false),
+            #[cfg(target_os = "macos")]
+            hides: AtomicU64::new(0),
             focused: AtomicBool::new(true),
         })
     }
@@ -515,6 +528,8 @@ impl App {
     }
 
     pub fn snapshot(&self) -> Snapshot {
+        // the new folder may be on any disk
+        let _reads = reading();
         let (stage, job, found, stop, round, plan) = {
             let g = lock(&self.stage);
             let found = match &*g {
@@ -587,6 +602,15 @@ impl App {
         });
     }
 
+    fn control(&self) -> Arc<Control> {
+        lock(&self.control).clone()
+    }
+    fn new_control(&self) -> Arc<Control> {
+        let c = Arc::<Control>::default();
+        *lock(&self.control) = c.clone();
+        c
+    }
+
     fn changed(&self) {
         self.round.fetch_add(1, Ordering::SeqCst);
     }
@@ -618,8 +642,7 @@ impl App {
             *g = Stage::Scanning(before);
             self.changed();
         }
-        let turn = self.turn.fetch_add(1, Ordering::SeqCst) + 1;
-        self.control.clear();
+        let control = self.new_control();
         *lock(&self.progress) = Progress::default();
         *lock(&self.handed) = Handed::default();
         *lock(&self.parent) = None;
@@ -634,41 +657,56 @@ impl App {
         self.told();
         let me = self.clone();
         std::thread::spawn(move || {
+            let _reads = reading();
             let mut last = Instant::now();
-            let end = scan(&roots, &me.control, &mut |p| {
+            let end = scan(&roots, &control, &mut |p| {
+                if stale() {
+                    return;
+                }
                 *lock(&me.progress) = p.clone();
                 if last.elapsed() > Duration::from_millis(150) {
                     last = Instant::now();
                     me.told();
                 }
             });
-            if me.turn.load(Ordering::SeqCst) != turn {
-                return;
-            }
-            let before = match &mut *lock(&me.stage) {
-                Stage::Scanning(b) => b.take(),
-                _ => None,
+            // it stays where it is until this is over: the window may be closed before
+            let before = match &*lock(&me.stage) {
+                Stage::Scanning(b) if !stale() => b.clone(),
+                _ => return,
+            };
+            let show = |s: Stage| {
+                let mut g = lock(&me.stage);
+                if !stale() {
+                    *g = s;
+                    me.changed();
+                }
             };
             match (end, before) {
                 (ScanEnd::Done(mut f), before) => {
                     if let Some(s) = before.and_then(|(j, _)| news(&j, &SystemTrash)) {
-                        me.set(s);
+                        show(s);
+                        me.told();
                         me.leave_if_closing();
                         return;
                     }
-                    *lock(&me.bins) = bins(&f.roots);
+                    let there = bins(&f.roots);
+                    if stale() {
+                        return;
+                    }
+                    *lock(&me.bins) = there;
                     f.choose(lock(&me.plan).which);
-                    me.set(Stage::Review(Arc::from(f)));
+                    show(Stage::Review(Arc::from(f)));
                 }
-                (ScanEnd::Stopped, before) => me.set(back(before)),
+                (ScanEnd::Stopped, before) => show(back(before)),
             }
+            me.told();
             me.leave_if_closing();
         });
     }
 
     pub fn cancel_scan(&self) {
         if matches!(&*lock(&self.stage), Stage::Scanning(_)) {
-            self.control.stop();
+            self.control().stop();
         }
     }
 
@@ -681,7 +719,7 @@ impl App {
     }
 
     /// Back to the empty window, or to the result if there is something to tell. Files that were made stay.
-    pub fn reset(&self) {
+    pub fn reset(self: &Arc<Self>) {
         let fits = |s: &Stage| {
             !matches!(s, Stage::Working(_) | Stage::Scanning(_) | Stage::Opening)
                 && !lock(&self.handed).running
@@ -725,6 +763,7 @@ impl App {
     /// Whether the trash has room for what would move, for the last look before starting. Windows takes a moment to
     /// answer. `None`: nothing is about to start.
     pub fn space(&self) -> Option<&'static str> {
+        let _reads = reading();
         let f = match &*lock(&self.stage) {
             Stage::Review(f) => f.clone(),
             _ => return None,
@@ -805,7 +844,7 @@ impl App {
     /// Right after the program has begun.
     pub fn open(self: &Arc<Self>) {
         let me = self.clone();
-        beside(&self.looking, move || {
+        beside(&lock(&self.looking).clone(), move || {
             last_time(&me.dir, &me.stage, &|| me.changed(), &|| me.told());
         });
     }
@@ -813,7 +852,7 @@ impl App {
     /// The user may have been in the system's settings meanwhile, or in the trash.
     pub fn back(self: &Arc<Self>) {
         let me = self.clone();
-        beside(&self.looking, move || me.look_again());
+        beside(&lock(&self.looking).clone(), move || me.look_again());
         let photos = matches!(&*lock(&self.stage), Stage::Review(_))
             && lock(&self.plan).place == Where::Library;
         if photos {
@@ -823,6 +862,7 @@ impl App {
 
     /// Where new files would go: into a folder inside `parent` or in the default place, or beside the originals.
     pub fn place(&self, parent: Option<&Path>, to: Where) -> Place {
+        let _reads = reading();
         let (source, base, roots, need) = match &*lock(&self.stage) {
             Stage::Review(f) => (
                 f.source(),
@@ -882,8 +922,9 @@ impl App {
 
     /// The round after that, or nothing if it cannot be there.
     pub fn set_dest(&self, parent: Option<PathBuf>) -> Option<u64> {
+        let _reads = reading();
         let p = self.place(parent.as_deref(), Where::Folder);
-        if p.problem.is_some() {
+        if p.problem.is_some() || stale() {
             return None;
         }
         let job = lock(&self.stage).job().cloned();
@@ -972,7 +1013,7 @@ impl App {
     }
 
     fn work(self: &Arc<Self>, job: Arc<Job>) {
-        self.control.clear();
+        let control = self.new_control();
         let t = job.tally();
         *lock(&self.live) = Live {
             done: t.done,
@@ -993,7 +1034,7 @@ impl App {
                     me.told();
                 }
             };
-            let stop = job.work(&me.control, &SystemPhotos, &SystemTrash, &mut told);
+            let stop = job.work(&control, &SystemPhotos, &SystemTrash, &mut told);
             lock(&me.handed).running = false;
             let end = rested(&job, stop);
             let now = match &end {
@@ -1012,12 +1053,12 @@ impl App {
 
     pub fn pause(&self) {
         if matches!(&*lock(&self.stage), Stage::Working(_)) {
-            self.control.stop();
+            self.control().stop();
         }
     }
 
     /// Show the result as it is now. False if it could not be noted that the user stopped here.
-    pub fn stop_here(&self) -> bool {
+    pub fn stop_here(self: &Arc<Self>) -> bool {
         let fits = |s: &Stage| matches!(s, Stage::Stopped(..) | Stage::Resume(_));
         let next = |s: &Stage| {
             s.job()
@@ -1070,7 +1111,7 @@ impl App {
             *g = Stage::Working(j.clone());
             (j, back)
         };
-        self.control.clear();
+        let control = self.new_control();
         let t = job.tally();
         *lock(&self.live) = Live {
             done: t.done,
@@ -1079,7 +1120,7 @@ impl App {
             ..Live::default()
         };
         self.told();
-        let n = job.retry(f, &self.control).unwrap_or(0);
+        let n = job.retry(f, &control).unwrap_or(0);
         if n == 0 {
             self.set(back);
             self.leave_if_closing();
@@ -1212,6 +1253,7 @@ impl App {
         }
     }
     pub fn stays(&self, f: &Filter, from: usize) -> Option<Page<StayRow>> {
+        let _reads = reading();
         if from == 0 {
             self.look_again();
         }
@@ -1251,8 +1293,8 @@ impl App {
         (list.len() as u64, list.join("\n"))
     }
     pub fn new_folder(&self) -> Option<PathBuf> {
-        let g = lock(&self.stage);
-        let j = g.job()?;
+        // whatever its disk does, the window has to go on
+        let j = lock(&self.stage).job()?.clone();
         let there = |p: &PathBuf| p.is_dir();
         // beside originals there is no folder to show, but a file in it
         j.dests().into_iter().rev().find(there).or(j.a_result())
@@ -1285,12 +1327,12 @@ impl App {
         }
         lock(&self.handed).running = true;
         drop(g);
-        self.control.clear();
+        let control = self.new_control();
         self.told();
         let me = self.clone();
         std::thread::spawn(move || {
             let mut last = Instant::now();
-            let end = job.hand_over(&me.control, &SystemPhotos, &mut |h| {
+            let end = job.hand_over(&control, &SystemPhotos, &mut |h| {
                 *lock(&me.handed) = Handed {
                     running: true,
                     ..h.clone()
@@ -1339,17 +1381,148 @@ impl App {
             self.closing.store(true, Ordering::SeqCst);
         }
         if busy || scans {
-            self.control.stop();
+            self.control().stop();
             self.told();
         }
         !busy
     }
-    fn leave_if_closing(&self) -> bool {
+    fn leave_if_closing(self: &Arc<Self>) -> bool {
         let c = self.closing.load(Ordering::SeqCst);
         if c {
-            self.handle.exit(0);
+            self.end();
         }
         c
+    }
+
+    /// Nothing is left to do, so the program ends, whichever way it was closed.
+    #[cfg(not(target_os = "macos"))]
+    pub fn end(self: &Arc<Self>) {
+        self.handle.exit(0);
+    }
+    #[cfg(target_os = "macos")]
+    pub fn end(self: &Arc<Self>) {
+        let me = self.clone();
+        let _ = self.handle.run_on_main_thread(move || {
+            if !me.hide() {
+                me.handle.exit(0);
+            }
+        });
+    }
+
+    /// Windows ends a program although a disk does not answer it, and opens the next one meanwhile.
+    #[cfg(not(target_os = "macos"))]
+    pub fn hide(self: &Arc<Self>) -> bool {
+        false
+    }
+    /// A Mac keeps a program that ends while a disk does not answer, and does not open it again until that disk does.
+    /// So it does not end yet, but only puts its window away, and ends once the answer is there. If the user opens it
+    /// before that, [`Self::show_again`]. Until then nothing is written, and who still reads has been given up. False:
+    /// nobody waits for a disk, so it can end. On the main thread only.
+    #[cfg(target_os = "macos")]
+    pub fn hide(self: &Arc<Self>) -> bool {
+        if self.hidden.load(Ordering::SeqCst) {
+            return true;
+        }
+        if !put_down(Duration::from_secs(1)) {
+            // like any work: the window stays until it is finished
+            self.closing.store(true, Ordering::SeqCst);
+            self.wait_to_end();
+            return true;
+        }
+        if at_it().0 == 0 {
+            return false;
+        }
+        self.hidden.store(true, Ordering::SeqCst);
+        self.closing.store(false, Ordering::SeqCst);
+        {
+            let mut g = lock(&self.stage);
+            if let Stage::Scanning(before) = &*g {
+                *g = back(before.clone());
+            }
+            // while the batch of last time is opened, there is nothing else to show
+            if !matches!(&*g, Stage::Opening) {
+                *lock(&self.looking) = Arc::default();
+            }
+            // clicks from before count no more either
+            self.changed();
+        }
+        if let Some(w) = self.handle.get_webview_window("main") {
+            // or an empty screen would be left
+            if matches!(w.is_fullscreen(), Ok(true)) {
+                let _ = w.set_fullscreen(false);
+            }
+            let _ = w.hide();
+        }
+        // the program that was in front before comes to the front
+        let _ = self.handle.hide();
+        self.wait_to_end();
+        true
+    }
+
+    #[cfg(target_os = "macos")]
+    fn wait_to_end(self: &Arc<Self>) {
+        let turn = self.hides.fetch_add(1, Ordering::SeqCst) + 1;
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let current = move |a: &App| a.hides.load(Ordering::SeqCst) == turn;
+            loop {
+                std::thread::sleep(Duration::from_millis(50));
+                if !current(&me) {
+                    return;
+                }
+                let (reads, writes) = at_it();
+                if writes == 0 && (reads == 0 || !me.hidden.load(Ordering::SeqCst)) {
+                    break;
+                }
+            }
+            let a = me.clone();
+            let _ = me.handle.run_on_main_thread(move || {
+                if !current(&a) {
+                    return;
+                }
+                if a.hidden.swap(false, Ordering::SeqCst) {
+                    a.handle.exit(0);
+                } else if a.leave() {
+                    a.end();
+                }
+            });
+        });
+    }
+
+    /// The user opens the program while it waits without a window. It is as new: what a disk did not answer has been
+    /// given up, and everything can be done. On the main thread only.
+    #[cfg(target_os = "macos")]
+    pub fn show_again(self: &Arc<Self>) {
+        if !self.hidden.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let turn = self.hides.fetch_add(1, Ordering::SeqCst) + 1;
+        pick_up();
+        let me = self.clone();
+        std::thread::spawn(move || {
+            // it may have been opened while nothing could be written
+            while me.hides.load(Ordering::SeqCst) == turn
+                && matches!(&*lock(&me.stage), Stage::Opening)
+            {
+                me.open();
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        });
+        let me = self.clone();
+        beside(&lock(&self.looking).clone(), move || {
+            for find in [Job::look_at_moves, Job::look_again] {
+                if look(&me.stage, &|| me.changed(), find) {
+                    me.told();
+                }
+            }
+        });
+        let _ = self.handle.show();
+        if let Some(w) = self.handle.get_webview_window("main") {
+            // the page may still wait for an answer as well
+            let _ = w.reload();
+            let _ = w.unminimize();
+            let _ = w.show();
+        }
     }
 }
 

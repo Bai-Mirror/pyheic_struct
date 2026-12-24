@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::channel;
 use std::time::Duration;
-use stillmoves_batch::{Filter, HintRow, LossRow, Page, Row, SkipRow, StayRow, Where};
+use stillmoves_batch::{Filter, HintRow, LossRow, Page, Row, SkipRow, StayRow, Where, reading};
 use tauri::{
     AppHandle, DragDropEvent, Emitter, Manager, RunEvent, State, Theme, WebviewUrl,
     WebviewWindowBuilder, WindowEvent,
@@ -215,6 +215,7 @@ enum Shown {
 
 /// Show a file where it is. If it is gone, the folder it was in.
 fn show(h: &AppHandle, p: Option<PathBuf>) -> Shown {
+    let _reads = reading();
     let there = p.iter().flat_map(|p| p.ancestors()).find(|p| p.exists());
     let Some(p) = there.map(PathBuf::from) else {
         return Shown::Gone;
@@ -437,11 +438,11 @@ fn events(a: &Arc<App>, e: &WindowEvent) {
         }
         WindowEvent::CloseRequested { api, .. } => {
             keep_size(a);
-            if a.leave() {
-                not_the_one(&a.handle);
-            } else {
-                // ends by itself once the files in progress are finished
+            // ends by itself once the files in progress are finished, or once a disk answers
+            if !a.leave() || a.hide() {
                 api.prevent_close();
+            } else {
+                not_the_one(&a.handle);
             }
         }
         _ => {}
@@ -508,11 +509,15 @@ fn main() {
         ])
         .on_menu_event(|h, e| match e.id().as_ref() {
             "quit" => {
-                if h.state::<Arc<App>>().leave() {
-                    h.exit(0);
+                let a = h.state::<Arc<App>>();
+                if a.leave() {
+                    a.end();
                 }
             }
             id => {
+                // its menus are there even without a window
+                #[cfg(target_os = "macos")]
+                h.state::<Arc<App>>().show_again();
                 let _ = h.emit("menu", id);
             }
         })
@@ -525,8 +530,8 @@ fn main() {
             };
             std::fs::create_dir_all(&dir)?;
             let s = Settings::load(&dir);
-            // longer than `gone` takes
-            let Some(mine) = Lock::take(&dir, Duration::from_secs(2))? else {
+            // much longer than `gone` takes
+            let Some(mine) = Lock::take(&dir, Duration::from_secs(3))? else {
                 leaving::say_still_there(s.chinese());
                 std::process::exit(0);
             };
@@ -548,6 +553,8 @@ fn main() {
                 } if !h.state::<Arc<App>>().leave() => api.prevent_exit(),
                 // on the Mac the system may end it without asking
                 RunEvent::ExitRequested { .. } | RunEvent::Exit => gone(h),
+                #[cfg(target_os = "macos")]
+                RunEvent::Reopen { .. } => h.state::<Arc<App>>().show_again(),
                 _ => {}
             }
         }),
@@ -584,7 +591,7 @@ mod tests {
         let app = include_str!("app.rs");
         let back = between(app, "pub fn back(", "\n    }\n");
         assert!(
-            back.contains("beside(&self.looking,move||me.look_again());"),
+            back.contains("beside(&lock(&self.looking).clone(),move||me.look_again());"),
             "{back}"
         );
     }
@@ -598,7 +605,7 @@ mod tests {
         assert!(new.contains("letstage=begins(&dir);"), "{new}");
         let open = between(app, "pub fn open(", "\n    }\n");
         assert!(
-            open.contains("beside(&self.looking,move||{last_time("),
+            open.contains("beside(&lock(&self.looking).clone(),move||{last_time("),
             "{open}"
         );
     }
@@ -609,7 +616,9 @@ mod tests {
         let main = include_str!("main.rs");
         let close = between(main, "WindowEvent::CloseRequested", "fn not_the_one(");
         assert!(
-            close.contains("ifa.leave(){not_the_one(&a.handle);}else{api.prevent_close();}"),
+            close.contains(
+                "if!a.leave()||a.hide(){api.prevent_close();}else{not_the_one(&a.handle);}"
+            ),
             "{close}"
         );
         let gone = between(main, "fn gone(", "fn main()");
@@ -630,7 +639,16 @@ mod tests {
             ),
             "{setup}"
         );
+        // the Mac: every way out that is not the system's own waits for the disks, and opening it brings the window back
+        assert!(
+            end.contains("RunEvent::Reopen{..}=>h.state::<Arc<App>>().show_again(),"),
+            "{end}"
+        );
+        let menu = between(main, ".on_menu_event(", ".on_window_event(");
+        assert!(menu.contains("ifa.leave(){a.end();}"), "{menu}");
         let app = include_str!("app.rs");
+        let closing = between(app, "fn leave_if_closing(", "\n    }\n");
+        assert!(closing.contains("ifc{self.end();}"), "{closing}");
         let leave = between(app, "pub fn leave(", "\n    }\n");
         assert!(
             leave.contains("Stage::Scanning(_)=>(false,true),"),

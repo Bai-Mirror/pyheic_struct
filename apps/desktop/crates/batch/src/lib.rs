@@ -39,7 +39,7 @@ pub use job::{
     StayRow, Tally, Way,
 };
 pub use pace::Pace;
-pub use pen::{Pen, pen, put_down};
+pub use pen::{Pen, Reading, at_it, pen, pick_up, put_down, reading, stale};
 pub use plan::{Plan, SUFFIXES, Where, Which};
 pub use run::{Live, Phase, Stop};
 pub use scan::{Counts, Found, Progress, ScanEnd, scan};
