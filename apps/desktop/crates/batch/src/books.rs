@@ -229,16 +229,18 @@ impl Imported {
         s.read(&book);
         s
     }
+    /// What a new folder remembers. Read by itself: a `-` settles a `?` of this folder only. The same photo may have
+    /// been cut off on its way from another folder, and only the program's own book knows that.
+    pub fn inside(folder: &Path) -> Self {
+        let mut here = Self::default();
+        if !folder.as_os_str().is_empty() {
+            here.read(&folder.join(IMPORTED));
+        }
+        here
+    }
     /// Also what a new folder remembers itself, in case the program's own book was lost. The other way round, too:
     /// what is learned here goes into the program's book, because the folder may be the next to disappear.
-    pub fn learn(&mut self, folder: &Path) {
-        if folder.as_os_str().is_empty() {
-            return;
-        }
-        // Read by itself first. A `-` settles a `?` of this folder only: the same photo may have been cut off on
-        // its way from another folder, and only the program's own book knows that.
-        let mut here = Self::default();
-        here.read(&folder.join(IMPORTED));
+    pub fn learn(&mut self, here: &Self) {
         for (mark, ids) in [('+', &here.done), ('?', &here.unsure)] {
             for id in ids {
                 let known = match mark {
@@ -280,17 +282,21 @@ impl Imported {
             _ => {}
         }
     }
-    pub fn mark(&mut self, mark: char, id: &str, folder: &Path) -> std::io::Result<()> {
+    /// In the program's own book. The one in the folder is written by [`also`], while nothing is locked.
+    pub fn mark(&mut self, mark: char, id: &str) -> std::io::Result<()> {
         let line = format!("{mark}{id}");
         append(&self.book, &line, mark != '-')?;
-        // a folder that cannot be written to any more is no reason to stop
-        if !folder.as_os_str().is_empty() {
-            let _ = append(&folder.join(IMPORTED), &line, false);
-        }
         self.apply(Some(mark), id);
         Ok(())
     }
     pub fn knows(&self, id: &str) -> bool {
         self.done.contains(id) || self.unsure.contains(id)
+    }
+}
+
+/// A folder that cannot be written to any more is no reason to stop.
+pub(crate) fn also(folder: &Path, mark: char, id: &str) {
+    if !folder.as_os_str().is_empty() {
+        let _ = append(&folder.join(IMPORTED), &format!("{mark}{id}"), false);
     }
 }

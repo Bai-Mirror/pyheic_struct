@@ -115,13 +115,23 @@ impl Job {
                 .collect()
         };
         let start = self.tally();
+        let mut turf = None;
         if !todo.is_empty() {
+            let beside = to.as_os_str().is_empty();
+            let lands = match beside {
+                true => self.roots(),
+                false => vec![to.clone()],
+            };
+            turf = crate::halves::Turf::work(&lands, control);
+            if turf.is_none() {
+                return Stop::Paused;
+            }
+            self.learn(&to);
             self.tidy();
             let resumed = lock(&self.inner).entries.iter().any(|e| {
                 e.state == State::Done && e.dest == d && !e.cleared
                     || e.begun.as_ref().is_some_and(|b| b.1 == d)
             });
-            let beside = to.as_os_str().is_empty();
             // a folder that was there and is not any more has to be put back by the user
             if resumed && !beside && !dest::is_marked(&to) {
                 return Stop::DestGone;
@@ -170,6 +180,7 @@ impl Job {
                 });
             }
         });
+        drop(turf);
         let stop = *lock(&run.stop);
         let noted = self.ran(began.elapsed()).is_ok();
         match stop {

@@ -176,3 +176,94 @@ fn photos_gets_the_rest_once_the_new_files_can_be_read() {
     assert_eq!(shelf.names().len(), 3);
     assert!(p.originals().is_empty());
 }
+
+/// Converted halfway, and what an interrupted conversion leaves: a temporary file, and a movie without its photo.
+fn half_done(p: &Place) -> Job {
+    for (k, n) in ["a", "b"].into_iter().enumerate() {
+        p.put(&format!("{n}.heic"), &samsung(k as u32));
+    }
+    let j = p.job(Plan::default());
+    assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+    drop(j);
+    let log = p.state().join("batch.jsonl");
+    let text = fs::read_to_string(&log).unwrap();
+    let keep = text.lines().filter(|l| {
+        !["\"done\"", "\"ran\""]
+            .iter()
+            .any(|w| l.contains(&format!("\"t\":{w}")))
+    });
+    fs::write(&log, keep.collect::<Vec<_>>().join("\n") + "\n").unwrap();
+    for f in ["a.HEIC", "b.HEIC", "b.MOV", books::RESULTS] {
+        fs::remove_file(p.out().join(f)).unwrap();
+    }
+    fs::write(p.out().join(".stillmoves-1-1.part"), b"half").unwrap();
+    fs::write(p.out().join("mine.part"), b"mine").unwrap();
+    Job::open(&p.state()).unwrap().unwrap()
+}
+
+/// 1.1.1 first cleaned the old place, and that took minutes if its disk was the reason to go elsewhere.
+#[test]
+fn elsewhere_begins_at_once_and_the_old_place_is_cleaned_later() {
+    let p = Place::new("elsewhere");
+    let j = half_done(&p);
+    let there = |n: &str| p.out().join(n).exists();
+    let to = p.top.join("elsewhere");
+    j.set_dest(&to).unwrap();
+    // nothing was touched there, and nothing is while the work goes on in the new place
+    assert!(there(".stillmoves-1-1.part") && there("a.MOV"));
+    assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+    assert!(there(".stillmoves-1-1.part") && there("a.MOV"));
+    assert!(j.half_files().is_empty(), "not tried yet");
+
+    // its disk is away: it is said where something may be left, also in the next window
+    let away = p.top.join("away");
+    fs::rename(p.out(), &away).unwrap();
+    fs::write(p.out(), b"no folder").unwrap();
+    assert!(j.sweep());
+    assert_eq!(j.half_files(), [p.out()]);
+    drop(j);
+    let j = Job::open(&p.state()).unwrap().unwrap();
+    assert!(j.sweep());
+    assert_eq!(j.half_files(), [p.out()]);
+
+    // and once it is back, only what is this program's own goes
+    fs::remove_file(p.out()).unwrap();
+    fs::rename(&away, p.out()).unwrap();
+    assert!(j.sweep());
+    assert!(j.half_files().is_empty() && !j.sweep());
+    assert!(!there(".stillmoves-1-1.part") && !there("a.MOV") && there("mine.part"));
+    assert_eq!(tree(&to).len(), 6);
+}
+
+/// Back in the first place, a complete result has the name that the half one had. It is not half any more.
+#[test]
+fn what_became_whole_is_not_cleaned() {
+    let p = Place::new("whole");
+    let j = half_done(&p);
+    let to = p.top.join("elsewhere");
+    j.set_dest(&to).unwrap();
+    let c = Control::default();
+    c.stop();
+    assert_eq!(j.run(&c, &mut |_| {}), Stop::Paused);
+    j.set_dest(&p.out()).unwrap();
+    assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+    assert!(p.out().join("a.HEIC").is_file());
+    // the user takes the photo out of there
+    fs::remove_file(p.out().join("a.HEIC")).unwrap();
+    j.set_dest(&to).unwrap();
+    for j in [j, Job::open(&p.state()).unwrap().unwrap()] {
+        j.sweep();
+        assert!(p.out().join("a.MOV").is_file());
+        assert!(j.half_files().is_empty());
+    }
+}
+
+/// Leaving the batch cleans up, too, unless that was tried already.
+#[test]
+fn leaving_a_batch_cleans_the_old_place() {
+    let p = Place::new("leave-half");
+    let j = half_done(&p);
+    j.set_dest(&p.top.join("elsewhere")).unwrap();
+    assert_eq!(j.let_go(&Bin::new(&p)), Some(true));
+    assert!(!p.out().join("a.MOV").exists());
+}

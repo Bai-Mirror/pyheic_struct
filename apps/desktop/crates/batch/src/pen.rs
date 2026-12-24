@@ -150,6 +150,7 @@ mod tests {
             include_str!("books.rs"),
             include_str!("dest.rs"),
             include_str!("disk.rs"),
+            include_str!("halves.rs"),
             include_str!("job.rs"),
             include_str!("run.rs"),
             include_str!("scan.rs"),

@@ -106,6 +106,8 @@ pub struct Snapshot {
     ended: bool,
     dest: Option<Place>,
     dests: Vec<String>,
+    /// Folders that new files do not go to any more, and that could not be cleaned.
+    halves: Vec<String>,
     source: String,
     /// The folder that cannot be looked into, if that is why it stopped.
     shut: Option<String>,
@@ -143,6 +145,7 @@ impl Snapshot {
             ended: false,
             dest: None,
             dests: Vec::new(),
+            halves: Vec::new(),
             source: String::new(),
             shut: None,
             plan,
@@ -175,6 +178,7 @@ impl Snapshot {
         // the folder on the way to Photos is gone when it is empty
         let there = |p: &&PathBuf| self.place != Where::Library || p.is_dir();
         self.dests = j.dests().iter().filter(there).map(|p| shown(p)).collect();
+        self.halves = j.half_files().iter().map(|p| shown(p)).collect();
         self.source = shown(&j.source());
         self.shut = j.shut().map(|p| shown(&p));
     }
@@ -1025,6 +1029,7 @@ impl App {
             ..Live::default()
         };
         self.told();
+        self.sweep(&job);
         let me = self.clone();
         std::thread::spawn(move || {
             let mut last = Instant::now();
@@ -1038,6 +1043,8 @@ impl App {
             };
             let stop = job.work(&control, &SystemPhotos, &SystemTrash, &mut told);
             lock(&me.handed).running = false;
+            // that disk may be back by now
+            me.sweep(&job);
             let end = rested(&job, stop);
             let now = match &end {
                 Stage::Stopped(_, s) => *s,
@@ -1049,6 +1056,17 @@ impl App {
             }
             if stop != Stop::Paused {
                 me.call_user(now, &job);
+            }
+        });
+    }
+
+    /// Clean where new files do not go any more. That disk may never answer, so nothing waits for it.
+    fn sweep(self: &Arc<Self>, job: &Arc<Job>) {
+        let (me, job) = (self.clone(), job.clone());
+        std::thread::spawn(move || {
+            let _reads = reading();
+            if job.sweep() && !stale() {
+                me.told();
             }
         });
     }

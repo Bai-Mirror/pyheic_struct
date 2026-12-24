@@ -5,6 +5,7 @@
 //! doing the last step again changes nothing.
 use crate::books::Imported;
 use crate::disk::{Code, Stamp, fault};
+use crate::halves::Half;
 use crate::names::{self, key, numbered};
 use crate::plan::{self, Plan, SUFFIXES, Where, Which, suffixed};
 use crate::run::SPOILED;
@@ -12,7 +13,7 @@ use crate::scan::{
     Buffers, Counts, Dir, Folders, Found, Look, NO_MOVIE, NO_PHOTO, Progress, Start, forecast, go,
     look,
 };
-use crate::{Control, books, dest, lock};
+use crate::{Control, books, lock};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
@@ -20,7 +21,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -349,6 +350,8 @@ pub(crate) struct Inner {
     pub ended: bool,
     /// Names promised to a result, below the new folder.
     pub taken: HashSet<String>,
+    /// What may have been left in folders that new files do not go to any more.
+    pub halves: Vec<Half>,
 }
 
 pub struct Job {
@@ -363,6 +366,8 @@ pub struct Job {
     /// How often anybody has begun to look at originals, and the latest of those looks that was told.
     pub(crate) looks: AtomicU64,
     pub(crate) told: Mutex<u64>,
+    /// It was tried to clean folders that are not used any more.
+    pub(crate) swept: AtomicBool,
 }
 
 /// A new Live Photo for the Photos app.
@@ -661,8 +666,8 @@ impl Job {
             unread: Mutex::default(),
             looks: AtomicU64::default(),
             told: Mutex::default(),
-        }
-        .remember())
+            swept: AtomicBool::default(),
+        })
     }
 
     /// The batch from last time, if there is one.
@@ -727,6 +732,7 @@ impl Job {
                 unread: Mutex::default(),
                 looks: AtomicU64::default(),
                 told: Mutex::default(),
+                swept: AtomicBool::default(),
             }
             .remember(),
         ))
@@ -736,9 +742,14 @@ impl Job {
     fn remember(self) -> Self {
         let dests = lock(&self.inner).dests.clone();
         for d in dests {
-            lock(&self.imported).learn(&d);
+            self.learn(&d);
         }
         self
+    }
+    pub(crate) fn learn(&self, folder: &Path) {
+        // read first: nobody has to wait for that disk to know what is known already
+        let here = Imported::inside(folder);
+        lock(&self.imported).learn(&here);
     }
 
     /// Forget the batch. The files it made stay, and so does the book of imports.
@@ -937,56 +948,9 @@ impl Job {
         if self.dest() == to {
             return Ok(());
         }
-        self.tidy();
-        self.record(Line::Dest { p: to.into() })?;
-        lock(&self.imported).learn(to);
-        Ok(())
-    }
-
-    /// Remove what a killed run left behind: temporary files, and movies whose photo was never written. Only
-    /// looks into folders of its own where work had begun and was not finished.
-    pub fn tidy(&self) {
-        let Ok(_pen) = crate::pen() else {
-            return;
-        };
-        let g = lock(&self.inner);
-        let mut seen = BTreeSet::new();
-        for e in g
-            .entries
-            .iter()
-            .filter(|e| matches!(e.state, State::Pending | State::Left))
-        {
-            let Some((stem, d, fresh)) = &e.begun else {
-                continue;
-            };
-            let beside = |p: &Path| p.as_os_str().is_empty();
-            let Some(root) = g
-                .dests
-                .get(*d as usize)
-                .filter(|p| beside(p) || dest::is_marked(p))
-            else {
-                continue;
-            };
-            if beside(root) && !g.path(&e.file).parent().is_some_and(Path::is_dir) {
-                continue;
-            }
-            let rel = g.home(e, beside(root));
-            let mut folders = vec![root.join(&rel)];
-            if !beside(root) {
-                folders.push(root.join(names::safe_path(&rel)));
-            }
-            for folder in folders {
-                if seen.insert(folder.clone()) {
-                    let _ = motion_core::remove_leftovers(&folder, Duration::ZERO);
-                }
-                if let ([movie, photo], true) = (&*e.results(&folder, stem), *fresh)
-                    && photo.symlink_metadata().is_err()
-                    && made_here(movie)
-                {
-                    let _ = fs::remove_file(movie);
-                }
-            }
-        }
+        // What an interrupted run left in the old place is cleaned later: its disk may be why the user goes elsewhere.
+        // Nothing is read in the new place either, before the work begins there.
+        self.record(Line::Dest { p: to.into() })
     }
 
     pub fn problems(&self, f: &Filter, from: usize, most: usize) -> Page<Row> {
@@ -1122,10 +1086,15 @@ impl Job {
     }
     /// Has to be called, and to succeed, before Photos is asked.
     pub fn importing(&self, x: &Import) -> std::io::Result<()> {
-        lock(&self.imported).mark('?', &x.pair, &x.root)
+        self.mark('?', x)
     }
     pub fn import_ended(&self, x: &Import, taken: bool) -> std::io::Result<()> {
-        lock(&self.imported).mark(if taken { '+' } else { '-' }, &x.pair, &x.root)
+        self.mark(if taken { '+' } else { '-' }, x)
+    }
+    fn mark(&self, mark: char, x: &Import) -> std::io::Result<()> {
+        lock(&self.imported).mark(mark, &x.pair)?;
+        books::also(&x.root, mark, &x.pair);
+        Ok(())
     }
 
     /// Look again at the problems that match and make work of those that are solved. Returns how many. Whatever
@@ -1230,16 +1199,6 @@ impl Job {
         self.record(Line::Set { i, e: fine })?;
         Ok(n)
     }
-}
-
-/// The converter's own identifiers are UUIDs of version 8; phones make version 4. So a movie that somebody else
-/// put under this name is never touched.
-fn made_here(movie: &Path) -> bool {
-    movie.symlink_metadata().is_ok_and(|m| m.is_file())
-        && motion_core::inspect_video_file(movie).is_ok_and(|v| {
-            v.content_id
-                .is_some_and(|id| id.as_bytes().get(14) == Some(&b'8'))
-        })
 }
 
 /// What an entry has become since it failed.
@@ -1485,6 +1444,7 @@ impl Inner {
             Line::Ready => {}
             Line::Dest { p } => {
                 // the rest of a batch that began beside its originals goes into a folder after all
+                self.leave_halves();
                 let moved_in = self.plan.place == Where::Beside && !p.as_os_str().is_empty();
                 self.dests.push(p);
                 if moved_in {
@@ -1501,14 +1461,18 @@ impl Inner {
                 e.stem = n.clone();
                 e.begun = Some((n.clone(), d, fresh || was));
             }),
-            Line::Done { i, n, d, made } => set(&mut self.entries, i, &mut |e| {
-                e.state = State::Done;
-                (e.stem, e.dest) = (n.clone(), d);
-                (e.lost, e.hints) = (made.lost.clone(), made.hints.clone());
-                (e.made, e.pair, e.known) = (made.folder.clone(), made.pair.clone(), made.known);
-                (e.sums, e.from) = (made.sums.clone(), made.from.clone());
-                e.begun = None;
-            }),
+            Line::Done { i, n, d, made } => {
+                self.whole(i, &n, d);
+                set(&mut self.entries, i, &mut |e| {
+                    e.state = State::Done;
+                    (e.stem, e.dest) = (n.clone(), d);
+                    (e.lost, e.hints) = (made.lost.clone(), made.hints.clone());
+                    (e.made, e.pair, e.known) =
+                        (made.folder.clone(), made.pair.clone(), made.known);
+                    (e.sums, e.from) = (made.sums.clone(), made.from.clone());
+                    e.begun = None;
+                });
+            }
             Line::Fail { i, c, m } => set(&mut self.entries, i, &mut |e| {
                 e.state = State::Failed {
                     code: c,

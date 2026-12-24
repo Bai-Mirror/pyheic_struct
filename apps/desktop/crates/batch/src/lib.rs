@@ -14,6 +14,7 @@ mod after;
 pub mod books;
 pub mod dest;
 mod disk;
+mod halves;
 mod job;
 mod names;
 mod pace;

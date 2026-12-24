@@ -427,6 +427,10 @@ impl Job {
         self.recheck();
         let before = bad();
         self.tidy();
+        // what could not be cleaned when that was tried does not have to be waited for now
+        if !self.swept.load(Ordering::SeqCst) {
+            self.sweep();
+        }
         self.settle(trash).then(|| bad() == before)
     }
 

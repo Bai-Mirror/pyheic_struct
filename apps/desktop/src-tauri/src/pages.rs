@@ -805,6 +805,35 @@ fn runs() -> Vec<(String, Make)> {
         );
     }
     add(
+        "the rest went elsewhere, and the old place is away",
+        Box::new(|n| {
+            let p = Place::new(n);
+            fill(&p);
+            let j = p.job(folder(true));
+            assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+            drop(j);
+            // as if killed while it converted
+            let log = p.state().join("batch.jsonl");
+            let text = fs::read_to_string(&log).unwrap();
+            let ended = |l: &&str| {
+                !["done", "ran"]
+                    .iter()
+                    .any(|t| l.contains(&format!("\"t\":\"{t}\"")))
+            };
+            let text = text.lines().filter(ended).collect::<Vec<_>>().join("\n");
+            fs::write(&log, text + "\n").unwrap();
+            let j = Job::open(&p.state()).unwrap().unwrap();
+            let before = p.originals();
+            fs::remove_dir_all(p.out()).unwrap();
+            fs::write(p.out(), b"no folder").unwrap();
+            j.set_dest(&p.top.join("elsewhere")).unwrap();
+            assert!(j.sweep() && j.half_files() == [p.out()]);
+            let bin = Bin::new(&p);
+            let stop = work(&j, &Shelf::default(), &bin);
+            Run::new(p, before, End::Ran(j, stop), Some(bin))
+        }),
+    );
+    add(
         "killed before the last note",
         Box::new(|n| {
             let p = Place::new(n);
