@@ -398,6 +398,7 @@ const QUICK: &[&str] = &[
     "app.rs .set_dest",
     "app.rs .set_plan",
     "app.rs .show_again",
+    "app.rs .shown_spot",
     "app.rs .snapshot",
     "app.rs .start",
     "app.rs .told",

@@ -556,6 +556,7 @@ fn main() {
             h.state::<Arc<App>>().open();
             window(&h, &s)?;
             h.state::<Arc<App>>().told();
+            h.state::<Arc<App>>().watch();
             Ok(())
         })
         .build(tauri::generate_context!());
@@ -622,6 +623,17 @@ mod tests {
             open.contains("beside(&lock(&self.looking).clone(),move||{last_time("),
             "{open}"
         );
+    }
+
+    /// Nobody has to click before the page finds out that a disk is there again.
+    #[test]
+    fn what_cannot_be_used_is_looked_at_again() {
+        let main = include_str!("main.rs");
+        let setup = between(main, ".setup(|t| {", ".build(");
+        assert!(setup.contains(".watch();Ok(())"), "{setup}");
+        let watch = between(include_str!("app.rs"), "pub fn watch(", "\n    }\n");
+        let all = "ifletSome(ask)=me.shown_spot(){me.spots.again(&ask,Duration::from_secs(3),me.teller());}";
+        assert!(watch.contains(all), "{watch}");
     }
 
     /// Every way out makes room for the next program, and that one never ends without a word.

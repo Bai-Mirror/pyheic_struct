@@ -55,6 +55,7 @@ function program({ state, lists, os, zh, me }) {
     core: {
       invoke: async (n, a) => {
         if (n === 'state') return structuredClone(state);
+        if (n === 'try_dest') return new Promise(ok => { (window.__tries ??= []).push([a.parent, ok]); });
         if (n === 'ready') window.__ready = me;
         if (n === 'space') return window.__space;
         if (n === 'stop_here') return window.__noted;
@@ -506,6 +507,7 @@ async function silence(sessionId) {
       const main = document.querySelector('#main');
       return { text: main.innerText, acts: [...main.querySelectorAll('[data-act]')].map(b => b.dataset.act), off: [...main.querySelectorAll('[data-act][disabled]')].map(b => b.dataset.act) };
     }})(${JSON.stringify({ ...state, zh, os, round: 1 })}, ${JSON.stringify(drag)})`);
+    const shot = async name => { if (process.env.STILLMOVES_SHOT) fs.writeFileSync(`${process.env.STILLMOVES_SHOT}-${name}-${zh}-${os}.png`, Buffer.from((await s('Page.captureScreenshot')).data, 'base64')); };
     const must = (what, got, yes, no = []) => {
       for (const x of yes) if (!x.test(got.text)) bad.push(`${what} (${zh ? 'zh' : 'en'}, ${os}) does not say ${x}: ${got.text}`);
       for (const x of [/undefined|null|NaN/].concat(no)) if (x.test(got.text)) bad.push(`${what} (${zh ? 'zh' : 'en'}, ${os}) says ${x}: ${got.text}`);
@@ -516,6 +518,42 @@ async function silence(sessionId) {
     if (leaving.acts.length) bad.push(`leaving offers ${leaving.acts}`);
     for (const [d, zhs, ens] of [[{ all: 3, folders: null }, /拖进来 3 样东西。/, /^3 things\. It/m], [{ all: 1, folders: null }, /1 样东西/, /^one thing\. It/m], [{ all: 3, folders: 1 }, /1 个文件夹、2 个文件/, /1 folder and 2 files/], [{ all: 2, folders: 2 }, /拖进来 2 个文件夹。/, /^2 folders\. It/m]])
       must(`${JSON.stringify(d)} is held over it`, await show(of('review'), d), [zh ? zhs : ens]);
+    // “Convert” cannot be clicked: that is never without a reason, and it is over once the disk is there
+    const fine = { path: '/x/in (new)', parent: null, problem: null, at: null, free: 1 << 30, need: 1 << 20 }, review = of('review');
+    const why = { waiting: zh ? /还不能开始。正在等 .*Net.* 回应/ : /cannot start yet\. Waiting for .*Net.* to answer/, away: zh ? /还不能开始。现在找不到 .*Net/ : /cannot start yet\. .*Net.* cannot be found now/, denied: zh ? /还不能开始。.*Net.* 写不进去/ : /cannot start yet\. Nothing can be written to .*Net/ };
+    for (const place of os === 'mac' ? ['folder', 'beside', 'library'] : ['folder', 'beside']) for (const parent of [null, '/x/Net']) {
+      const plan = { ...review.plan, place, trash: false }, base = { ...review, place, plan, photos: 'yes' };
+      for (const [problem, says] of Object.entries(why)) {
+        const p = await show({ ...base, dest: { ...fine, path: problem === 'waiting' ? '' : '/x/Net/in', parent, problem, at: '/x/Net' } });
+        must(`${place}, ${problem}`, p, [says]);
+        await shot(`${place}-${problem}`);
+        if (!p.off.includes('start')) bad.push(`${place}, ${problem}: it can be started`);
+      }
+      const p = await show({ ...base, dest: { ...fine, parent } });
+      must(`${place}, there again`, p, [], [zh ? /还不能开始|找不到|写不进去/ : /cannot start yet|cannot be found|Nothing can be written/]);
+      if (p.off.length || !p.acts.includes('start')) bad.push(`${place}: it cannot be started: ${p.off}`);
+    }
+    if (os === 'mac') for (const [photos, says] of [['asking', zh ? /还不能开始。先答一下系统的问题/ : /cannot start yet\. First answer/], ['no', zh ? /还不能开始。系统没让/ : /cannot start yet\. Photos does not let/]]) {
+      const p = await show({ ...review, place: 'library', plan: { ...review.plan, place: 'library' }, photos, dest: fine });
+      must(`Photos: ${photos}`, p, [says]);
+      if (!p.off.includes('start')) bad.push(`Photos, ${photos}: it can be started`);
+    }
+    // the dialog is there at once, and fills in what the disks say
+    await show({ ...review, dest: { ...fine, parent: '/x/Net' } });
+    const dialog = await run(`(${async fine => {
+      const nap = async () => { for (let i = 0; i < 4; i++) await new Promise(r => setTimeout(r, 0)); }, box = document.querySelector('#overlay'), out = [];
+      const see = () => out.push({ text: box.innerText, off: !!box.querySelector('[data-act="place"]')?.disabled, usual: !!box.querySelector('[data-act="usual"]')?.disabled });
+      window.__tries = []; document.querySelector('[data-act="dest"]').click(); await nap(); see();
+      const answer = (parent, p) => window.__tries.find(t => t[0] === parent)[1]({ ...fine, parent, ...p });
+      answer(null, {}); await nap(); see();
+      answer('/x/Net', { problem: 'away', at: '/x/Net' }); await nap(); see();
+      window.__tries = []; for (let i = 0; i < 100 && !window.__tries.length; i++) await new Promise(r => setTimeout(r, 50));
+      answer('/x/Net', { path: '/x/Net/in' }); await nap(); see();
+      box.querySelector('[data-act="close"]').click();
+      return out;
+    }})(${JSON.stringify(fine)})`);
+    const says = zh ? [/正在看能不能放[^]*正在等/, /推荐。[^]*正在等/, /现在找不到/, /放得下/] : [/Looking whether[^]*Waiting for/, /Recommended\.[^]*Waiting for/, /cannot be found now/, /free on that disk/];
+    dialog.forEach((d, i) => { must(`the dialog, ${i}`, d, [says[i]]); if (d.off !== i < 3 || d.usual !== i < 1) bad.push(`the dialog, ${i} (${zh}, ${os}): ${JSON.stringify(d)}`); });
     await s('Page.removeScriptToEvaluateOnNewDocument', { identifier });
   }
 }

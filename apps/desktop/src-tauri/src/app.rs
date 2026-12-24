@@ -666,6 +666,20 @@ impl App {
         self.told();
     }
 
+    /// Runs as long as the program does. A place for new files that cannot be used is looked at again and again, so
+    /// that the page changes by itself once its disk is there.
+    pub fn watch(self: &Arc<Self>) {
+        let me = self.clone();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                if let Some(ask) = me.shown_spot() {
+                    me.spots.again(&ask, Duration::from_secs(3), me.teller());
+                }
+            }
+        });
+    }
+
     // ---- looking ----
 
     pub fn begin(self: &Arc<Self>, roots: Vec<PathBuf>) {
@@ -966,15 +980,22 @@ impl App {
         }
     }
 
-    /// Asks whether new files can go where they would go now, unless that is known.
-    fn know_place(&self, patience: Duration) {
+    /// Where new files would go now, if the page shows that.
+    fn shown_spot(&self) -> Option<Ask> {
         let f = match &*lock(&self.stage) {
             Stage::Review(f) => f.clone(),
-            _ => return,
+            _ => return None,
         };
         let to = effective(&lock(&self.plan), &f.tally());
-        let ask = self.spot(&f, lock(&self.parent).clone(), to);
-        if self.spots.known(&ask).is_none() {
+        let parent = lock(&self.parent).clone();
+        Some(self.spot(&f, parent, to))
+    }
+
+    /// Asks whether new files can go where they would go now, unless that is known.
+    fn know_place(&self, patience: Duration) {
+        if let Some(ask) = self.shown_spot()
+            && self.spots.known(&ask).is_none()
+        {
             self.spots.ask(&ask, patience, self.teller());
         }
     }
