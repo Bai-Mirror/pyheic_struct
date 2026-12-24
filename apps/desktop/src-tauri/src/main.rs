@@ -635,8 +635,11 @@ mod tests {
         let all = "ifletSome(ask)=me.shown_spot(){me.spots.again(&ask,Duration::from_secs(3),me.teller());}";
         assert!(watch.contains(all), "{watch}");
         // and what is waited for, until it is over
-        let said = "letwaits=waits().is_some();ifwaits||waited{me.told();}waited=waits;";
+        let said = "letwaits=me.held(stage).is_some();ifwaits||waited{me.told();}waited=waits;";
         assert!(watch.contains(said), "{watch}");
+        // and what could not be cleaned
+        let left = "ifn.is_multiple_of(5)&&letSome(job)=left_over(&me.stage){me.sweep(&job);}";
+        assert!(watch.contains(left), "{watch}");
     }
 
     /// Every way out makes room for the next program, and that one never ends without a word.

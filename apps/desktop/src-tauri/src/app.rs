@@ -17,7 +17,7 @@ use stillmoves_batch::{
 };
 #[cfg(target_os = "macos")]
 use stillmoves_batch::{at_it, pick_up, put_down};
-use stillmoves_batch::{quietly, reading, stale, waits};
+use stillmoves_batch::{quietly, reading, stale, still_waits, waits};
 use stillmoves_trash::Space;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -93,7 +93,11 @@ fn waiting(stage: &str, importing: bool) -> Option<Waiting> {
     if !importing && !matches!(stage, "working" | "scanning" | "opening" | "leaving") {
         return None;
     }
-    let w = waits()?;
+    // the window was closed and opened again meanwhile: the batch can only be opened once that disk has answered
+    let w = match stage {
+        "opening" => still_waits(),
+        _ => waits(),
+    }?;
     Some(Waiting {
         folders: w.folders.iter().map(|p| shown(p)).collect(),
         secs: w.secs,
@@ -423,6 +427,16 @@ fn doubt(by: &BTreeMap<String, u64>, bin: &str) -> (String, String) {
     }
 }
 
+/// The batch on the page, if something could not be cleaned that it had begun elsewhere.
+fn left_over(stage: &Mutex<Stage>) -> Option<Arc<Job>> {
+    let job = match &*lock(stage) {
+        Stage::Leaving(_) => None,
+        s => s.job().cloned(),
+    }?;
+    let any = !job.half_files().is_empty() || !job.unsure_files().is_empty();
+    any.then_some(job)
+}
+
 /// Nothing else can be begun now.
 fn busy(s: &Stage) -> bool {
     matches!(
@@ -625,7 +639,7 @@ impl App {
                 ..self.spots.view(&ask)
             });
         }
-        s.waiting = waiting(stage, s.import.running);
+        s.waiting = self.held(stage);
         if s.place == Where::Library {
             s.photos = if self.asking.load(Ordering::SeqCst) {
                 "asking"
@@ -634,6 +648,12 @@ impl App {
             };
         }
         s
+    }
+
+    /// What the page waits for.
+    fn held(&self, stage: &str) -> Option<Waiting> {
+        let imports = lock(&self.handed).running || self.counting.load(Ordering::SeqCst);
+        waiting(stage, imports)
     }
 
     pub fn told(&self) {
@@ -702,16 +722,25 @@ impl App {
         let me = self.clone();
         std::thread::spawn(move || {
             let mut waited = false;
+            let mut n = 0_u64;
             loop {
+                n += 1;
                 std::thread::sleep(Duration::from_secs(1));
                 // whoever waits for a disk cannot tell the window, neither that it does nor that it is over
-                let waits = waits().is_some();
+                let stage = lock(&me.stage).name();
+                let waits = me.held(stage).is_some();
                 if waits || waited {
                     me.told();
                 }
                 waited = waits;
                 if let Some(ask) = me.shown_spot() {
                     me.spots.again(&ask, Duration::from_secs(3), me.teller());
+                }
+                // the page says that something is left in an earlier place, and that disk may be there again
+                if n.is_multiple_of(5)
+                    && let Some(job) = left_over(&me.stage)
+                {
+                    me.sweep(&job);
                 }
             }
         });
@@ -1813,9 +1842,25 @@ mod tests {
         stillmoves_batch::LOOKING.set(None);
     }
 
+    /// What is waited for is known for the whole program, so nobody else may ask a disk meanwhile.
+    fn in_a_program_of_its_own(test: &str) {
+        let end = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("app::tests::{test}"), "--ignored"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&end.stdout);
+        assert!(end.status.success(), "{text}");
+        assert!(text.contains("1 passed"), "{text}");
+    }
+
     /// A disk that does not answer is on every page that waits for it, and on no other.
     #[test]
     fn the_page_says_what_it_waits_for() {
+        in_a_program_of_its_own("a_disk_is_silent");
+    }
+    #[test]
+    #[ignore = "run by the test above"]
+    fn a_disk_is_silent() {
         let folder = std::env::temp_dir().join("stillmoves-no-such-folder");
         let (tell, asked) = std::sync::mpsc::channel();
         let (go, wait) = std::sync::mpsc::channel::<()>();
@@ -1844,6 +1889,128 @@ mod tests {
             assert!((3600..3700).contains(&w.secs), "{}", w.secs);
         }
         assert_eq!(none, [true; 5]);
+    }
+
+    /// The window is closed while disks do not answer, and opened again. Only in a program of its own: nobody else may
+    /// be at work then.
+    #[test]
+    #[ignore = "run by the test below"]
+    fn the_window_is_closed() {
+        use stillmoves_batch::{ASKED, dest, later, pick_up, put_down};
+        let folder = std::env::temp_dir().join("stillmoves-no-such-folder");
+        let long = Duration::from_secs(20);
+        let (tell, asked) = channel();
+        let (go, gate) = channel::<()>();
+        let (f, both, t) = (folder.clone(), Mutex::new(gate), tell.clone());
+        let t = Mutex::new(t);
+        *lock(&ASKED) = Some(Arc::new(move |p: &Path| {
+            if p == f {
+                let _ = lock(&t).send(());
+                let _ = lock(&both).recv_timeout(long);
+            }
+        }));
+        let f = folder.clone();
+        let opens = std::thread::spawn(move || {
+            let _reads = reading();
+            dest::is_marked(&f)
+        });
+        asked.recv_timeout(long).unwrap();
+        // and somebody asks whether new files can go somewhere
+        let (say, answer) = channel::<()>();
+        let (answer, tell) = (Mutex::new(answer), Mutex::new(tell));
+        let spots = Spots::new(move |a: &Ask| {
+            let _ = lock(&tell).send(());
+            let _ = lock(&answer).recv_timeout(long);
+            Place {
+                problem: None,
+                ..Spots::new(|_| unreachable!()).view(a)
+            }
+        });
+        let place = Ask {
+            source: folder.clone(),
+            base: None,
+            roots: vec![folder.clone()],
+            parent: Some(folder.clone()),
+            pictures: None,
+            suffix: "",
+            beside: false,
+        };
+        let (tell, told) = channel();
+        spots.send(&place, move || {
+            let _ = tell.send(());
+        });
+        asked.recv_timeout(long).unwrap();
+
+        assert!(put_down(Duration::ZERO));
+        pick_up();
+        later(Duration::from_secs(60));
+        // the batch cannot be opened before that disk has answered: the page says so
+        let w = waiting("opening", false).expect("nothing is said");
+        assert_eq!(w.folders, [shown(&folder)]);
+        // nothing else waits for it any more
+        for s in ["working", "scanning", "leaving", "finished"] {
+            assert!(waiting(s, false).is_none(), "{s}");
+        }
+        // what comes now was asked before the window was closed, and is not taken
+        drop(say);
+        assert!(told.recv_timeout(long).is_err(), "told of a late answer");
+        assert_eq!(spots.view(&place).problem, Some("waiting"));
+        assert!(spots.known(&place).is_none());
+        drop(go);
+        opens.join().unwrap();
+        assert!(waiting("opening", false).is_none());
+    }
+    #[test]
+    fn a_window_that_is_opened_again_says_what_it_waits_for() {
+        in_a_program_of_its_own("the_window_is_closed");
+    }
+
+    /// Nothing begins in a place that is not as the page has said.
+    #[test]
+    fn work_only_begins_where_the_page_said() {
+        let at = |to: &str, problem| {
+            let ask = Ask {
+                source: "/in".into(),
+                base: None,
+                roots: vec![],
+                parent: None,
+                pictures: None,
+                suffix: "",
+                beside: false,
+            };
+            Place {
+                to: to.into(),
+                problem,
+                ..Spots::new(|_| unreachable!()).view(&ask)
+            }
+        };
+        let seen = at("/a", None);
+        assert_eq!(fits(&seen, &at("/a", None)), Ok(()));
+        assert_eq!(fits(&seen, &at("/b", None)), Err("changed"));
+        for (problem, says) in [
+            ("waiting", "waiting"),
+            ("crowded", "crowded"),
+            ("away", "away"),
+            ("denied", "place"),
+            ("none", "place"),
+        ] {
+            assert_eq!(fits(&seen, &at("/a", Some(problem))), Err(says));
+        }
+    }
+
+    /// Cleaning is tried again as long as the page says that something is left.
+    #[test]
+    fn what_is_left_elsewhere_is_tried_again() {
+        let (j, _p) = crate::pages::left_elsewhere("again-left");
+        let j = Arc::new(j);
+        assert!(left_over(&Mutex::new(Stage::Resume(j.clone()))).is_none());
+        // its place cannot be looked into
+        assert!(j.sweep() && !j.half_files().is_empty());
+        let finished = Mutex::new(Stage::Resume(j.clone()));
+        assert!(Arc::ptr_eq(&left_over(&finished).unwrap(), &j));
+        let leaving = Stage::Leaving(Box::new(Stage::Resume(j)));
+        assert!(left_over(&Mutex::new(leaving)).is_none());
+        assert!(left_over(&Mutex::new(Stage::Empty)).is_none());
     }
 
     /// Whoever looks at an original now fails if the window or the batch is locked. Counts how often.

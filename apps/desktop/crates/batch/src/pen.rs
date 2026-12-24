@@ -72,6 +72,10 @@ pub fn stale() -> bool {
 pub(crate) fn turn() -> u64 {
     lock(&STATE).turn
 }
+/// The same when this thread began to read.
+pub(crate) fn mine() -> u64 {
+    SINCE.get().unwrap_or_else(turn)
+}
 
 /// How many read, and how many write.
 pub fn at_it() -> (usize, usize) {

@@ -1,7 +1,7 @@
 //! Which disk has not answered for a while. No program can take back a question to a disk, and a network folder that
 //! is not there any more may take minutes until the system gives up. So whoever asks says where, and the window can
 //! tell the user what it waits for.
-use crate::{lock, pen, stale};
+use crate::{lock, pen};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -82,10 +82,10 @@ pub(crate) fn near(file: &Path) -> Asking {
 }
 /// So many bytes are read or written in these folders, and nobody hears how far that is.
 pub(crate) fn taking(folders: &[&Path], bytes: u64) -> Asking {
-    let id = (!QUIET.get() && !stale()).then(|| {
+    let id = (!QUIET.get()).then(|| {
         let mut folders: Vec<PathBuf> = folders.iter().map(PathBuf::from).collect();
         folders.dedup();
-        let turn = pen::turn();
+        let turn = pen::mine();
         let mut g = lock(&ALL);
         let now = Instant::now();
         g.last.retain(|s| now.duration_since(s.ended) < SOON);
@@ -159,9 +159,17 @@ impl Drop for Quiet {
 
 /// The disk that has been silent for the longest time, if there is one that should have answered by now.
 pub fn waits() -> Option<Wait> {
-    let turn = pen::turn();
+    oldest(Some(pen::turn()))
+}
+/// The same, and also what was given up when the window was closed: that disk may still have to answer before anything
+/// can be tried again.
+pub fn still_waits() -> Option<Wait> {
+    oldest(None)
+}
+fn oldest(turn: Option<u64>) -> Option<Wait> {
     let g = lock(&ALL);
-    let late = |o: &&One| o.turn == turn && o.began.elapsed() >= o.after;
+    let mine = |o: &&One| turn.is_none_or(|t| o.turn == t);
+    let late = |o: &&One| mine(o) && o.began.elapsed() >= o.after;
     let o = g.now.iter().filter(late).min_by_key(|o| o.since)?;
     Some(Wait {
         folders: o.folders.clone(),

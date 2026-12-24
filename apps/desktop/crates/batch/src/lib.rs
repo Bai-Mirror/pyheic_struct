@@ -37,7 +37,7 @@ pub use after::LOOKING;
 pub use after::{Handed, Look, NO_TRASH, Photos, Room, STAYS, Trash};
 #[cfg(any(test, feature = "testing"))]
 pub use ask::{ASKED, later};
-pub use ask::{Quiet, Wait, quietly, waits};
+pub use ask::{Quiet, Wait, quietly, still_waits, waits};
 pub use disk::{Code, free_space};
 pub use job::{
     Entry, Fate, Filter, HintRow, Import, Job, LossRow, Note, Page, Row, SkipRow, Src, State,

@@ -233,6 +233,8 @@ fn what_holds_up_nobody_is_not_told() {
         assert!(put_down(Duration::ZERO));
         pick_up();
         assert_eq!(waits(), None);
+        // but whoever cannot begin again before that is over can be told
+        assert_eq!(still_waits().unwrap().folders, std::slice::from_ref(&p.src));
         dead.answer();
     });
 }
@@ -422,4 +424,31 @@ fn nothing_is_cleaned_where_somebody_works() {
     });
     j.sweep();
     assert!(!part.exists() && j.half_files().is_empty());
+}
+
+/// Whoever still reads after the window was closed may come to the next question. That holds up a new beginning, too.
+#[test]
+fn who_goes_on_reading_is_still_waited_for() {
+    let _alone = alone();
+    let p = Place::new("silent-later");
+    let dead = Dead::new(&p.src);
+    let ((tell, begun), (go, closed)) = (channel(), channel::<()>());
+    std::thread::scope(|s| {
+        let _free = Free(&dead);
+        s.spawn(|| {
+            let _reads = reading();
+            tell.send(()).unwrap();
+            let closed = closed;
+            closed.recv().unwrap();
+            dest::is_marked(&p.src)
+        });
+        begun.recv().unwrap();
+        assert!(put_down(Duration::ZERO));
+        pick_up();
+        go.send(()).unwrap();
+        dead.asked.recv_timeout(Duration::from_secs(20)).unwrap();
+        later(Duration::from_secs(30));
+        assert_eq!((waits(), still_waits().is_some()), (None, true));
+        dead.answer();
+    });
 }

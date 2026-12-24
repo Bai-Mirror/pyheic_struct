@@ -142,6 +142,7 @@ const KNOWS: &[&str] = &[
     "later",
     "quietly",
     "shown",
+    "still_waits",
     "waits",
     "stale",
     "stop",
