@@ -36,6 +36,8 @@ thread_local! {
     static WORK: RefCell<Option<Arc<Found>>> = const { RefCell::new(None) };
     /// The last file that the system gave up on for this very thread, when, and what it said.
     static MINE: RefCell<Option<(PathBuf, Instant, String)>> = const { RefCell::new(None) };
+    /// The last one that this thread did not ask about, because its disk was given up.
+    static SPARED: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 
 /// As long as this lives, this thread asks no disk again that was given up.
@@ -124,8 +126,23 @@ pub(crate) fn root_of<'a>(roots: &'a [PathBuf], p: &'a Path) -> &'a Path {
 pub(crate) fn fair<T>(root: &Path, control: &Control, mut f: impl FnMut() -> T) -> T {
     loop {
         let began = Instant::now();
+        SPARED.set(None);
         let r = f();
-        if !silent(root) || control.stopped() || !alive(root) || given_up(began).is_some() {
+        // by now another thread may have found out that the disk is there
+        let spared = SPARED.take();
+        let mine = given_up(began).is_some();
+        if control.stopped() {
+            return r;
+        }
+        let there = match &spared {
+            Some(p) if !same_disk(p, root) => {
+                // the other half of a pair may be on another disk, and a root is not on that of what is above it
+                let up = p.parent().filter(|u| same_disk(u, p));
+                alive(up.unwrap_or(p))
+            }
+            _ => alive(root),
+        };
+        if mine || spared.is_none() || !there {
             return r;
         }
     }
@@ -211,6 +228,7 @@ fn timed<T>(
     f: impl FnOnce() -> io::Result<T>,
 ) -> io::Result<T> {
     if silent(p) {
+        SPARED.set(Some(p.into()));
         return Err(no_answer("not asked again"));
     }
     let began = Instant::now();
@@ -508,6 +526,28 @@ mod tests {
     use super::*;
 
     const NAS: &str = "/Volumes/stillmoves-nowhere/a";
+
+    /// Not asked because of another file, and in the same moment somebody finds out that the disk is there: that is
+    /// not what became of this one. But if the other half is on a disk that is really away, that is the answer.
+    #[test]
+    fn whoever_was_not_asked_is_asked_again() {
+        let (nas, root) = (Path::new(NAS), Path::new("/Volumes/stillmoves-nowhere"));
+        for (root, again) in [(root, 2), (Path::new("/a"), 1)] {
+            let _w = begin(&Lately::default());
+            let w = this().unwrap();
+            lock(&w.lost).push((nas.with_file_name("b"), Instant::now()));
+            let mut n = 0;
+            let r = fair(root, &Control::default(), || {
+                n += 1;
+                let r = timed("test", nas, GIVES_UP, || Ok(()));
+                if again == 2 {
+                    lock(&w.lost).clear();
+                }
+                r
+            });
+            assert_eq!((n, r.is_ok()), (again, again == 2));
+        }
+    }
 
     /// To close a file on a disk that was given up may take minutes as well: nobody waits for that.
     #[test]
