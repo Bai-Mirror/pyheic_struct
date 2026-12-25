@@ -386,6 +386,7 @@ fn split(p: &Path) -> (PathBuf, PathBuf) {
 pub fn scan(roots: &[PathBuf], control: &Control, told: &mut dyn FnMut(&Progress)) -> ScanEnd {
     let began = Instant::now();
     let _work = reach::begin(&reach::Lately::default());
+    reach::about(vec![], Some(control));
     // a link is followed if the user chose it, and only then
     let mut list: Vec<PathBuf> = roots
         .iter()
@@ -409,6 +410,7 @@ pub fn scan(roots: &[PathBuf], control: &Control, told: &mut dyn FnMut(&Progress
     };
     let folder = |r: &PathBuf| if is_dir(r) { r.clone() } else { split(r).0 };
     let folders: Vec<PathBuf> = list.iter().map(folder).collect();
+    reach::about(folders.clone(), Some(control));
     let base = common_parent(&folders);
     let starts = list.iter().zip(&folders).map(|(r, f)| {
         let rel = match &base {

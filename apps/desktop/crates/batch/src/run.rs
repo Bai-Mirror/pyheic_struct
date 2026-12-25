@@ -103,7 +103,7 @@ impl Job {
     /// Work until everything has been tried, something stops the whole batch, or `control` says stop. Files in
     /// progress are always finished. `told` is called a few times per second.
     pub fn run(&self, control: &Control, told: &mut dyn FnMut(&Live)) -> Stop {
-        let _work = reach::begin(&self.lately);
+        let _work = self.at_work(Some(control));
         // the files of one photo belong together, so all of it is one thing
         let Ok(_pen) = crate::pen() else {
             return Stop::Journal;
@@ -127,10 +127,7 @@ impl Job {
         let start = self.tally();
         let mut turf = None;
         if !todo.is_empty() {
-            // given up a moment ago, maybe for one file: then the new folder on that disk is there as well
-            for r in self.folders() {
-                let _ = reach::alive(&r);
-            }
+            self.wake();
             let beside = to.as_os_str().is_empty();
             let lands = match beside {
                 true => self.roots(),
@@ -147,13 +144,18 @@ impl Job {
                     || e.begun.as_ref().is_some_and(|b| b.1 == d)
             });
             // a folder that was there and is not any more has to be put back by the user
+            // but whoever pauses while the disk is asked does not hear that it is gone
+            let gone = || match control.stopped() {
+                true => Stop::Paused,
+                false => Stop::DestGone,
+            };
             if resumed && !beside && !dest::is_marked(&to) {
-                return Stop::DestGone;
+                return gone();
             }
             if !beside && let Err(f) = dest::prepare(&to, &source) {
                 return match f {
                     Fault::Full => Stop::DiskFull,
-                    Fault::Missing | Fault::Silent => Stop::DestGone,
+                    Fault::Missing | Fault::Silent => gone(),
                     _ => Stop::DestDenied,
                 };
             }
@@ -249,7 +251,7 @@ struct Run<'a> {
     later: Mutex<Vec<Later>>,
     /// Some originals are on a disk that does not answer.
     away: AtomicBool,
-    /// How many were done or failed when it was settled last.
+    /// How far it was when it was settled last.
     before: AtomicU64,
     stop: Mutex<Option<Stop>>,
     bytes: AtomicU64,
@@ -258,7 +260,7 @@ struct Run<'a> {
     current: Mutex<PathBuf>,
 }
 
-/// Its disk was given up. If it was this file that the system gave up on: what it said.
+/// Its disk was given up. If it was this original that the system gave up on: what it said.
 struct Later {
     i: u32,
     why: Option<String>,
@@ -278,19 +280,27 @@ impl Run<'_> {
             };
             lock(&self.current).clone_from(&t.file);
             let size = t.size();
+            let later = |why| lock(&self.later).push(Later { i: t.i, why });
+            if self.silent(&t).is_some() {
+                later(None);
+                continue;
+            }
             let began = Instant::now();
-            let made = self.convert(&t);
+            reach::none_spared();
+            let made = {
+                let _off = reach::put_off();
+                self.convert(&t)
+            };
+            let lost = reach::given_up(began);
             // what went wrong after that says nothing about this photo
-            if let (Err(_), Some(_)) = (&made, self.silent(&t)) {
-                let (p, why) = reach::given_up(began).unzip();
-                if !self.beside() && p.is_some_and(|p| p.starts_with(&self.to)) {
-                    self.halt(Stop::DestGone);
-                    return;
-                }
-                if why.is_some() {
+            let unknown = || lost.is_some() || reach::spared() || self.silent(&t).is_some();
+            if made.is_err() && unknown() {
+                if lost.is_some() {
                     lock(&self.job.slow).insert(t.i);
                 }
-                lock(&self.later).push(Later { i: t.i, why });
+                let own = |p: &PathBuf| *p == t.file || Some(p) == t.movie.as_ref();
+                // something else that it needs is known to be bad now, so it goes on as if that had failed at once
+                later(lost.filter(|(p, _)| own(p)).map(|(_, why)| why));
                 continue;
             }
             let written = match made {
@@ -321,7 +331,11 @@ impl Run<'_> {
         let later = std::mem::take(&mut *lock(&self.later));
         let roots = self.job.roots();
         let both = |r: &PathBuf| crate::ask::same_disk(r, &self.to);
-        if !self.beside() && reach::silent(&self.to) && !roots.iter().any(both) {
+        if !self.beside() && !roots.iter().any(both) && !reach::alive(&self.to) {
+            // after a pause nobody was asked
+            if self.control.stopped() {
+                return;
+            }
             return self.halt(Stop::DestGone);
         }
         let mut again = Vec::new();
@@ -330,15 +344,18 @@ impl Run<'_> {
             let mut files = std::iter::once(&t.file).chain(&t.movie);
             if files.all(|f| reach::alive(reach::root_of(&roots, f))) {
                 again.push((l, t.size()));
+            } else if self.control.stopped() {
+                return;
             } else {
                 self.away.store(true, Ordering::Relaxed);
             }
         }
-        if again.is_empty() {
+        if again.is_empty() || self.control.stopped() {
             return;
         }
-        // the originals answer, but not what is needed to begin again
+        // everything answers, and still nothing came of it, and nothing new is known to be bad
         let now = self.done.load(Ordering::Relaxed) + self.failed.load(Ordering::Relaxed);
+        let now = now + reach::bad();
         let same = self.before.swap(now, Ordering::Relaxed) == now;
         if same && again.iter().all(|(l, _)| l.why.is_none()) {
             return self.halt(Stop::DestGone);
@@ -402,7 +419,7 @@ impl Run<'_> {
         if barred(path) {
             return Err(One(Code::BadEnding, String::new()));
         }
-        let bad = |e: std::io::Error| self.source_trouble(fault(&e), e.to_string());
+        let bad = |e: std::io::Error| self.source_trouble(path, fault(&e), e.to_string());
         let m = reach::meta(path).map_err(bad)?;
         if Stamp::of(&m) != want || !m.is_file() {
             return Err(One(Code::Changed, String::new()));
@@ -414,14 +431,24 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn source_trouble(&self, f: Fault, detail: String) -> Trouble {
-        // one missing file, or the whole disk?
-        let roots = lock(&self.job.inner).roots.clone();
-        let there = |r: &PathBuf| reach::meta(r).is_ok();
-        if f != Fault::Denied && !roots.iter().any(there) {
+    fn source_trouble(&self, path: &Path, f: Fault, detail: String) -> Trouble {
+        // nothing is known about it, and whether the disk is there is found out by others
+        if f == Fault::Silent {
             return All(Stop::SourceGone);
         }
-        One(fault_code(f), detail)
+        // one missing file, or the whole disk?
+        let mut roots = lock(&self.job.inner).roots.clone();
+        roots.sort_by_key(|r| !path.starts_with(r));
+        let there =
+            |r: &PathBuf| !self.control.stopped() && !reach::silent(r) && reach::meta(r).is_ok();
+        if f == Fault::Denied || roots.iter().any(there) {
+            return One(fault_code(f), detail);
+        }
+        // whoever has paused does not wait for another disk: this one is looked at again
+        All(match self.control.stopped() {
+            true => Stop::Paused,
+            false => Stop::SourceGone,
+        })
     }
 
     fn unchanged(&self, t: &Task) -> Result<(), Trouble> {
@@ -455,7 +482,7 @@ impl Run<'_> {
         let files = std::iter::once(&t.file).chain(&t.movie);
         let files: Vec<&Path> = files.map(PathBuf::as_path).collect();
         let from: std::io::Result<Vec<_>> = files.iter().map(|f| books::sum(f)).collect();
-        let from = from.map_err(|e| self.source_trouble(fault(&e), e.to_string()))?;
+        let from = from.map_err(|e| self.source_trouble(&t.file, fault(&e), e.to_string()))?;
         let key = books::key(&from);
         let claim = self.results.claim(&key);
         // the other one may have waited for nothing
@@ -516,7 +543,7 @@ impl Run<'_> {
         let place = |f: Fault, m: String| self.dest_trouble(f, m).ok();
         // the originals' own folder is there, or something is wrong
         let made = if self.beside() {
-            reach::list(&folder).map(drop)
+            reach::first(&folder)
         } else {
             reach::make_in(&self.to, &folder)
         };
@@ -562,6 +589,8 @@ impl Run<'_> {
             if self.job.begin(t.i, stem.clone(), self.d, fresh).is_err() {
                 return Err(Some(All(Stop::Journal)));
             }
+            // the original was read, and what is written now would be somebody else's file the next time
+            let _now = reach::at_once();
             match self.call(t, &files) {
                 Ok(s) => return self.finish(t, &files, rel, stem, s),
                 Err(Error::OutputExists) => {
@@ -634,6 +663,9 @@ impl Run<'_> {
 
     /// The converter does not say which side failed, so look.
     fn explain(&self, t: &Task, e: &Error) -> Option<Trouble> {
+        if let Some(s) = self.silent(t) {
+            return Some(All(s));
+        }
         if let Err(x) = self.unchanged(t) {
             return Some(x);
         }

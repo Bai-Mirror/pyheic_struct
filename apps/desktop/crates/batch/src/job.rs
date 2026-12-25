@@ -765,13 +765,29 @@ impl Job {
 
     /// Every new folder also remembers what Photos got from it.
     fn remember(self) -> Self {
-        let _work = reach::begin(&self.lately);
+        let _work = self.at_work(None);
         let dests = lock(&self.inner).dests.clone();
         for d in dests {
             self.learn(&d);
         }
         self.see_gone();
         self
+    }
+    /// This thread begins to ask the disks of this batch, or goes on with that.
+    pub(crate) fn at_work(&self, control: Option<&crate::Control>) -> reach::Work {
+        let work = reach::begin(&self.lately);
+        let mut all = self.folders();
+        all.extend(lock(&self.inner).dests.iter().cloned());
+        reach::about(all, control);
+        work
+    }
+    /// A disk was given up a moment ago, maybe for one file. Those that are needed are asked whether they are there.
+    pub(crate) fn wake(&self) {
+        let mut all = self.folders();
+        all.push(self.dest());
+        for p in all.iter().filter(|p| !p.as_os_str().is_empty()) {
+            let _ = reach::alive(p);
+        }
     }
     pub(crate) fn learn(&self, folder: &Path) {
         // read first: nobody has to wait for that disk to know what is known already
@@ -910,7 +926,7 @@ impl Job {
             let shown: Vec<PathBuf> = shown.map(|(_, p)| p.clone()).collect();
             (g.plan.place == Where::Library, shown)
         };
-        let _work = reach::begin(&self.lately);
+        let _work = self.at_work(None);
         let away = |p: &PathBuf| !reach::is_dir(p);
         let gone = |p: &PathBuf| library && !p.as_os_str().is_empty() && away(p);
         let new = dests.into_iter().filter(gone).collect();
@@ -1187,7 +1203,7 @@ impl Job {
         if !waiting.is_empty() {
             self.hold(false)?;
         }
-        let _work = reach::begin(&self.lately);
+        let _work = self.at_work(Some(control));
         let roots = self.roots();
         let (mut n, mut b, mut near) = (0, Buffers::default(), Folders::default());
         for (i, e, path, movie) in list {

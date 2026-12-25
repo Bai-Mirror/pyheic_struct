@@ -53,11 +53,12 @@ pub use reach::{PLAYED, Play, UNSYNCED};
 pub use run::{Live, Phase, Stop};
 pub use scan::{Counts, Found, Progress, ScanEnd, scan};
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Lets another thread ask a scan or a conversion to stop. Files in progress are finished first.
 #[derive(Debug, Default)]
-pub struct Control(AtomicBool);
+pub struct Control(Arc<AtomicBool>);
 
 impl Control {
     pub fn stop(&self) {
@@ -68,6 +69,10 @@ impl Control {
     }
     pub fn stopped(&self) -> bool {
         self.0.load(Ordering::SeqCst)
+    }
+    /// The very same one, for somebody else who has to know.
+    pub(crate) fn again(&self) -> Self {
+        Self(self.0.clone())
     }
 }
 

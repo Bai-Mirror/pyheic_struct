@@ -280,12 +280,13 @@ impl Job {
         let Ok(_pen) = crate::pen() else {
             return Stop::Journal;
         };
-        let _work = reach::begin(&self.lately);
+        let _work = self.at_work(Some(control));
         let mut handed = Handed::default();
         let stop = self.run(control, &mut |l| told(l, &handed));
         if stop != Stop::Finished {
             return stop;
         }
+        self.wake();
         let began = Instant::now();
         let t = self.tally();
         let mut live = Live {
@@ -335,7 +336,8 @@ impl Job {
         photos: &dyn Photos,
         told: &mut dyn FnMut(&Handed),
     ) -> Handed {
-        let _work = reach::begin(&self.lately);
+        let _work = self.at_work(Some(control));
+        self.wake();
         let list = self.imports();
         // the same content may be in more than one place
         let mut copies: HashMap<&str, u32> = HashMap::new();
@@ -481,7 +483,7 @@ impl Job {
             let by = |why: &str| t.stay_by.get(why).copied().unwrap_or(0);
             t.vanished + by(SPLIT) + by(SWAPPED)
         };
-        let _work = reach::begin(&self.lately);
+        let _work = self.at_work(None);
         self.recheck();
         let before = bad();
         self.tidy();
@@ -501,7 +503,7 @@ impl Job {
 
     /// The first half of [`Job::check`], which may take long. Nothing is locked meanwhile, and nothing is noted.
     pub fn look_at_moves(&self) -> Look {
-        let _work = reach::begin(&self.lately);
+        let _work = self.at_work(None);
         let turn = self.turn();
         let (list, roots) = {
             let g = lock(&self.inner);
@@ -537,7 +539,7 @@ impl Job {
     /// Only looks and reads; that may take long, and nothing is locked meanwhile. What is new has to be
     /// [told](Job::tell).
     pub fn look_again(&self) -> Look {
-        let _work = reach::begin(&self.lately);
+        let _work = self.at_work(None);
         let turn = self.turn();
         let (list, roots) = {
             let g = lock(&self.inner);
@@ -716,7 +718,7 @@ impl Job {
                 g.roots.clone(),
             )
         };
-        let _work = reach::begin(&self.lately);
+        let _work = self.at_work(Some(control));
         let all = list.len() as u64;
         // those that could not be read last time come last, so that they do not hold up the others for ever
         let mut list = list;
@@ -980,7 +982,7 @@ impl Job {
         if self.plan().place != Where::Library {
             return Ok(());
         }
-        let _work = reach::begin(&self.lately);
+        let _work = self.at_work(None);
         let list: Vec<(u32, Entry, PathBuf)> = {
             let g = lock(&self.inner);
             let books = lock(&self.imported);

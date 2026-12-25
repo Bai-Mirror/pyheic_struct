@@ -2,11 +2,14 @@
 //! for every single question. So once it has given up on one, that disk is not asked again before the work that
 //! needs it has ended: whatever would have asked fails at once, as [`Fault::Silent`](crate::disk::Fault).
 //!
+//! But one bad file may take as long as a disk that is away. So the folder of the user that it is in is asked, once: if
+//! that answers, only this one question has failed, as if it had failed at once, and it is not asked again either.
+//!
 //! What was asked last may have been done all the same, only the answer got lost. So a failure of that kind says
 //! nothing about files: they are neither there nor gone, neither made nor moved.
 use crate::ask::{asking, near, same_disk, taking};
 use crate::{Control, lock};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::fs::{self, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
@@ -31,8 +34,31 @@ pub(crate) struct Found {
     lately: Lately,
     /// Folders whose disk was asked once more, in vain. Locked while one is asked: nobody else has to wait as well.
     dead: Mutex<Vec<PathBuf>>,
+    /// The folders of the user that this is about.
+    folders: Mutex<Vec<PathBuf>>,
+    /// Questions about one file that failed after a long time, although its disk is there, and what was said.
+    bad: Mutex<Vec<Bad>>,
+    /// Once the user has paused, nobody asks whether a disk is there.
+    control: Mutex<Control>,
+}
+struct Bad {
+    what: &'static str,
+    path: PathBuf,
+    code: Option<i32>,
+    why: String,
+}
+/// What to do when the system has given up on a file.
+#[derive(Clone, Copy, PartialEq)]
+enum How {
+    /// Find out at once whether its disk is there.
+    Now,
+    /// Somebody does that later, when everything else is done.
+    Later,
+    /// This is how it is found out.
+    Probe,
 }
 thread_local! {
+    static HOW: Cell<How> = const { Cell::new(How::Now) };
     static WORK: RefCell<Option<Arc<Found>>> = const { RefCell::new(None) };
     /// The last file that the system gave up on for this very thread, when, and what it said.
     static MINE: RefCell<Option<(PathBuf, Instant, String)>> = const { RefCell::new(None) };
@@ -68,6 +94,34 @@ pub(crate) fn this() -> Option<Arc<Found>> {
 pub(crate) fn join(work: Option<Arc<Found>>) -> Work {
     Work(WORK.replace(work))
 }
+/// What this work is about, and who may pause it.
+pub(crate) fn about(folders: Vec<PathBuf>, control: Option<&Control>) {
+    let Some(w) = this() else { return };
+    let mut all = lock(&w.folders);
+    for f in folders {
+        if !f.as_os_str().is_empty() && !all.contains(&f) {
+            all.push(f);
+        }
+    }
+    if let Some(c) = control {
+        *lock(&w.control) = c.again();
+    }
+}
+/// As long as this lives, this thread does not find out whether a disk is there: that has to wait.
+#[must_use]
+pub(crate) struct Put(How);
+impl Drop for Put {
+    fn drop(&mut self) {
+        HOW.set(self.0);
+    }
+}
+pub(crate) fn put_off() -> Put {
+    Put(HOW.replace(How::Later))
+}
+/// The other way round, where it cannot wait.
+pub(crate) fn at_once() -> Put {
+    Put(HOW.replace(How::Now))
+}
 /// For the program's own notes, which are where they always are.
 pub(crate) fn apart() -> Work {
     join(None)
@@ -78,15 +132,26 @@ pub(crate) fn silent(p: &Path) -> bool {
     let is = |w: &Found| lock(&w.lost).iter().any(|(q, _)| same_disk(p, q));
     WORK.with_borrow(|w| w.as_deref().is_some_and(is))
 }
-/// What this very thread has given up on since then, and why.
+/// What this very thread has given up on since then, and why, if nobody has found out yet whether its disk is there.
 pub(crate) fn given_up(since: Instant) -> Option<(PathBuf, String)> {
     MINE.with_borrow(|m| {
         let (p, when, why) = m.as_ref()?;
         (*when >= since).then(|| (p.clone(), why.clone()))
     })
 }
-/// One bad file may take as long as a disk that is away. So if this disk was given up, the folder where the user's
-/// files are is asked, once. If it is there, it was only that file, and the disk is asked again as before.
+/// How many questions have failed for good, although the disk is there.
+pub(crate) fn bad() -> u64 {
+    WORK.with_borrow(|w| w.as_ref().map_or(0, |w| lock(&w.bad).len() as u64))
+}
+/// Was anything not asked since then, because its disk was given up? Then what came of it says nothing.
+pub(crate) fn spared() -> bool {
+    SPARED.with_borrow(Option::is_some)
+}
+pub(crate) fn none_spared() {
+    SPARED.set(None);
+}
+/// If this disk was given up, the folder where the user's files are is asked, once. If it is there, it was only one
+/// file, and the disk is asked again as before. After a pause nobody asks, and it is not known.
 pub(crate) fn alive(root: &Path) -> bool {
     let Some(w) = this() else { return true };
     let mut dead = lock(&w.dead);
@@ -94,25 +159,54 @@ pub(crate) fn alive(root: &Path) -> bool {
         return true;
     }
     let itself = lock(&w.lost).iter().any(|(p, _)| p == root);
-    if itself || dead.iter().any(|d| same_disk(d, root)) {
+    if itself || dead.iter().any(|d| same_disk(d, root)) || lock(&w.control).stopped() {
         return false;
     }
-    let there = {
-        let _once = join(Some(Arc::default()));
-        // the name alone may be something that the system remembers
-        let r = meta(root).and_then(|m| match m.is_dir() {
-            true => first(root),
-            false => Ok(()),
-        });
-        let refused = |e: &io::Error| answer(e) && e.kind() == ErrorKind::PermissionDenied;
-        !silent(root) && r.as_ref().err().is_none_or(refused)
-    };
+    let there = probe(root);
     if there {
         for l in [&w.lost, &*w.lately] {
             lock(l).retain(|(p, _)| !same_disk(p, root));
         }
     } else {
         dead.push(root.into());
+    }
+    there
+}
+fn probe(root: &Path) -> bool {
+    let _once = join(Some(Arc::default()));
+    let _how = Put(HOW.replace(How::Probe));
+    let mine = MINE.take();
+    // the name alone may be something that the system remembers
+    let r = meta(root).and_then(|m| match m.is_dir() {
+        true => first(root),
+        false => Ok(()),
+    });
+    MINE.set(mine);
+    let refused = |e: &io::Error| answer(e) && e.kind() == ErrorKind::PermissionDenied;
+    !silent(root) && r.as_ref().err().is_none_or(refused)
+}
+/// Which folder to ask about the disk of this one. `None`: it is that folder.
+fn above(w: &Found, p: &Path) -> Option<PathBuf> {
+    let all = lock(&w.folders);
+    if all.iter().any(|r| r == p) {
+        return None;
+    }
+    let holds = |r: &&PathBuf| p.starts_with(r) && same_disk(r, p);
+    let near = all.iter().filter(holds).max_by_key(|r| r.as_os_str().len());
+    let up = || p.parent().filter(|u| same_disk(u, p)).map(PathBuf::from);
+    near.cloned().or_else(up)
+}
+/// It took very long to close something, and that says nothing else. Is its disk there?
+fn still_there(p: &Path) -> bool {
+    let Some(w) = this() else { return true };
+    let root = above(&w, p).unwrap_or(p.into());
+    let mut dead = lock(&w.dead);
+    if dead.iter().any(|d| same_disk(d, &root)) || lock(&w.control).stopped() {
+        return false;
+    }
+    let there = probe(&root);
+    if !there {
+        dead.push(root);
     }
     there
 }
@@ -125,12 +219,10 @@ pub(crate) fn root_of<'a>(roots: &'a [PathBuf], p: &'a Path) -> &'a Path {
 /// disk is there: once more.
 pub(crate) fn fair<T>(root: &Path, control: &Control, mut f: impl FnMut() -> T) -> T {
     loop {
-        let began = Instant::now();
         SPARED.set(None);
         let r = f();
         // by now another thread may have found out that the disk is there
         let spared = SPARED.take();
-        let mine = given_up(began).is_some();
         if control.stopped() {
             return r;
         }
@@ -142,16 +234,12 @@ pub(crate) fn fair<T>(root: &Path, control: &Control, mut f: impl FnMut() -> T) 
             }
             _ => alive(root),
         };
-        if mine || spared.is_none() || !there {
+        if spared.is_none() || !there {
             return r;
         }
     }
 }
 fn give_up(p: &Path, why: &str) {
-    // the disk that the system runs from is there; whatever took so long was about that file
-    if crate::ask::own_disk(p) {
-        return;
-    }
     WORK.with_borrow(|w| {
         if let Some(w) = w {
             let now = Instant::now();
@@ -220,17 +308,8 @@ type Player = Arc<dyn Fn(&str, &Path) -> Play + Send + Sync>;
 #[cfg(any(test, feature = "testing"))]
 pub static PLAYED: Mutex<Option<Player>> = Mutex::new(None);
 
-/// Runs one question. Whoever calls it has said what is waited for.
-fn timed<T>(
-    what: &str,
-    p: &Path,
-    most: Duration,
-    f: impl FnOnce() -> io::Result<T>,
-) -> io::Result<T> {
-    if silent(p) {
-        SPARED.set(Some(p.into()));
-        return Err(no_answer("not asked again"));
-    }
+/// Runs one question, and says how long it took.
+fn ran<T>(what: &str, p: &Path, f: impl FnOnce() -> io::Result<T>) -> (io::Result<T>, Duration) {
     let began = Instant::now();
     #[cfg(any(test, feature = "testing"))]
     let (r, more) = {
@@ -256,23 +335,69 @@ fn timed<T>(
     };
     #[cfg(not(any(test, feature = "testing")))]
     let (r, more) = (f(), Duration::ZERO);
-    let _ = what;
+    let _ = (what, p);
+    (r, began.elapsed() + more)
+}
+/// The same if it makes sense to ask. Whoever calls it has said what is waited for.
+fn timed<T>(
+    what: &'static str,
+    p: &Path,
+    most: Duration,
+    f: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    if silent(p) {
+        SPARED.set(Some(p.into()));
+        return Err(no_answer("not asked again"));
+    }
+    if let Some(e) = said(what, p) {
+        return Err(e);
+    }
+    let (r, took) = ran(what, p, f);
     match r {
-        Err(e) if began.elapsed() + more >= most && !answer(&e) => {
+        // the disk that the system runs from is there; whatever took so long was about that file
+        Err(e) if took >= most && !answer(&e) && !crate::ask::own_disk(p) => {
             give_up(p, &e.to_string());
-            match crate::ask::own_disk(p) {
-                true => Err(e),
+            let Some(w) = this() else {
+                return Err(no_answer(&e.to_string()));
+            };
+            // the user's folder itself is asked again, and the trash has said more than that it failed
+            let root = above(&w, p);
+            if root.is_some() && what != OTHER {
+                lock(&w.bad).push(Bad {
+                    what,
+                    path: p.into(),
+                    code: e.raw_os_error(),
+                    why: e.to_string(),
+                });
+            }
+            let there = || root.is_some_and(|r| alive(&r));
+            match HOW.get() == How::Now && there() {
+                true => {
+                    MINE.set(None);
+                    Err(e)
+                }
                 false => Err(no_answer(&e.to_string())),
             }
         }
         r => r,
     }
 }
-fn file<T>(what: &str, p: &Path, f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+/// What came of it when just this was asked before, if that took so long.
+fn said(what: &str, p: &Path) -> Option<io::Error> {
+    let w = this()?;
+    let bad = lock(&w.bad);
+    let b = bad.iter().find(|b| b.what == what && b.path == p)?;
+    Some(match b.code {
+        Some(n) => io::Error::from_raw_os_error(n),
+        None => io::Error::other(b.why.clone()),
+    })
+}
+const OTHER: &str = "other";
+fn file<T>(what: &'static str, p: &Path, f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     let _asks = near(p);
     timed(what, p, GIVES_UP, f)
 }
-fn folder<T>(what: &str, p: &Path, f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+fn folder<T>(what: &'static str, p: &Path, f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     let _asks = asking(p);
     timed(what, p, GIVES_UP, f)
 }
@@ -288,7 +413,7 @@ pub(crate) fn other<T>(
     let _asks = taking(&[p.parent().unwrap_or(p)], bytes);
     let most = GIVES_UP + Duration::from_secs(bytes / crate::ask::SLOW);
     let mut got = None;
-    let r = timed("other", p, most, || {
+    let r = timed(OTHER, p, most, || {
         let t = f();
         let no = refused(&t);
         got = Some(t);
@@ -343,26 +468,19 @@ pub(crate) struct Item {
 }
 /// Everything in a folder.
 pub(crate) fn list(p: &Path) -> io::Result<Vec<Item>> {
-    some(p, usize::MAX)
-}
-/// Can anything be read in it?
-fn first(p: &Path) -> io::Result<()> {
-    some(p, 1).map(drop)
-}
-fn some(p: &Path, most: usize) -> io::Result<Vec<Item>> {
     let mut d = folder("list", p, || fs::read_dir(p))?;
     let mut all = Vec::new();
     // a large folder takes long, too, but it says something all the time
     let r = loop {
-        if all.len() == most {
-            break Ok(());
-        }
         match folder("next", p, || d.next().transpose()) {
-            Ok(Some(e)) => all.push(Item {
-                path: e.path(),
-                name: e.file_name(),
-                kind: folder("kind", p, || e.file_type()),
-            }),
+            Ok(Some(e)) => {
+                let path = e.path();
+                all.push(Item {
+                    kind: file("kind", &path, || e.file_type()),
+                    name: e.file_name(),
+                    path,
+                })
+            }
             Ok(None) => break Ok(()),
             Err(e) => break Err(e),
         }
@@ -370,18 +488,31 @@ fn some(p: &Path, most: usize) -> io::Result<Vec<Item>> {
     close(p, p, d);
     r.map(|()| all)
 }
-/// To close something is a question as well, and nobody hears whether it was done. So if it takes that long, it counts
-/// as given up; and what is given up already is closed by somebody who can wait.
+
+/// Can anything be read in it?
+pub(crate) fn first(p: &Path) -> io::Result<()> {
+    let mut d = folder("list", p, || fs::read_dir(p))?;
+    // what that one is does not matter, and it may be the bad one
+    let r = folder("next", p, || d.next().transpose());
+    close(p, p, d);
+    r.map(drop)
+}
+/// To close something is a question as well, and nobody hears whether it was done. So if it takes that long, its folder
+/// is asked; and what is on a disk that was given up is closed by somebody who can wait.
 fn close<T: Send + 'static>(p: &Path, at: &Path, x: T) {
     if silent(p) {
         let _ = std::thread::Builder::new().spawn(move || drop(x));
         return;
     }
     let _asks = asking(at);
-    let _ = timed("close", p, GIVES_UP, || {
+    let (_, took) = ran("close", p, || {
         drop(x);
-        Err::<(), _>(io::Error::other("closing it took too long"))
+        Ok(())
     });
+    let long = took >= GIVES_UP && HOW.get() != How::Probe && !crate::ask::own_disk(p);
+    if long && !still_there(p) {
+        give_up(p, "closing it took too long");
+    }
 }
 pub(crate) fn make(p: &Path) -> io::Result<()> {
     let _pen = crate::pen()?;
@@ -476,7 +607,11 @@ impl Open {
     pub fn old(p: &Path) -> io::Result<Self> {
         Self::with(p, OpenOptions::new().read(true))
     }
-    pub fn ask<T>(&self, what: &str, f: impl FnOnce(&fs::File) -> io::Result<T>) -> io::Result<T> {
+    pub fn ask<T>(
+        &self,
+        what: &'static str,
+        f: impl FnOnce(&fs::File) -> io::Result<T>,
+    ) -> io::Result<T> {
         let Some(x) = &self.file else {
             return Err(ErrorKind::NotFound.into());
         };

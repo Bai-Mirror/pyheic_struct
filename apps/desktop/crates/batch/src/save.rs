@@ -209,16 +209,22 @@ mod tests {
         std::fs::create_dir(&out).unwrap();
         let (video, still) = (out.join("a.MOV"), out.join("a.HEIC"));
         lock(&DISKS).push(out.clone());
-        // nobody answers this question about this file
+        // nobody answers this question about this file, and nothing after it
         let silent = |step: &'static str, file: &Path, all: bool| {
             let _new = begin(&Lately::default());
             let file = file.to_path_buf();
-            let play = move |what: &str, p: &Path| match what == step && p == file {
-                true => Play::Fails {
-                    done: true,
-                    long: true,
-                },
-                false => Play::Go,
+            let (away, disk) = (std::sync::atomic::AtomicBool::new(false), out.clone());
+            let play = move |what: &str, p: &Path| {
+                if what == step && p == file {
+                    away.store(true, Ordering::SeqCst);
+                }
+                match away.load(Ordering::SeqCst) && p.starts_with(&disk) {
+                    true => Play::Fails {
+                        done: true,
+                        long: true,
+                    },
+                    false => Play::Go,
+                }
             };
             *lock(&PLAYED) = Some(Arc::new(play));
             let src = Source::open(&photo).unwrap();

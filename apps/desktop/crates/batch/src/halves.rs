@@ -109,7 +109,7 @@ impl Job {
             let old: Vec<Half> = g.halves.iter().filter(here).cloned().collect();
             (g.begun().collect::<Vec<_>>(), old)
         };
-        let _work = reach::begin(&self.lately);
+        let _work = self.at_work(None);
         let mut seen = BTreeSet::new();
         for h in &now {
             clean(h, &mut seen, true);
@@ -153,7 +153,7 @@ impl Job {
         }
         let _over = Over;
         let _reads = reading();
-        let _work = reach::begin(&self.lately);
+        let _work = self.at_work(None);
         for h in list {
             let folders: Vec<PathBuf> = h.folders.iter().map(|(f, _)| real(f)).collect();
             let Some(_turf) = Turf::sweep(folders) else {
