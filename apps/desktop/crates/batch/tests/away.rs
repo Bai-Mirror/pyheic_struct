@@ -513,3 +513,49 @@ fn a_folder_that_photos_emptied_is_not_shown_any_more() {
     let j = Job::open(&p.state()).unwrap().unwrap();
     assert!(j.dests().is_empty());
 }
+
+/// The batch goes elsewhere and comes back. While there is work left it begins with cleaning there, so nothing is
+/// said about that place. After a crash with no work left nobody would clean it: then it is looked at like any other
+/// place, and what is clean is not spoken of.
+#[test]
+fn back_in_a_place_that_is_clean() {
+    let _alone = alone();
+    let e = Place::new("back-other");
+    e.put("a.heic", &samsung(77));
+    assert_eq!(
+        e.job(Plan::default()).run(&Control::default(), &mut |_| {}),
+        Stop::Finished
+    );
+    let other = fs::read(e.out().join("a.MOV")).unwrap();
+    for theirs in [false, true] {
+        let p = Place::new("back-clean");
+        let j = half_done(&p);
+        let (movie, away) = (p.out().join("a.MOV"), p.top.join("away"));
+        if theirs {
+            fs::write(&movie, &other).unwrap();
+        }
+        j.set_dest(&p.top.join("elsewhere")).unwrap();
+        fs::rename(p.out(), &away).unwrap();
+        fs::write(p.out(), b"no folder").unwrap();
+        assert!(j.sweep());
+        assert_eq!(j.half_files(), [p.out()]);
+        fs::remove_file(p.out()).unwrap();
+        fs::rename(&away, p.out()).unwrap();
+        j.set_dest(&p.out()).unwrap();
+        assert!(j.half_files().is_empty(), "that is about to be cleaned");
+        assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+        assert!(j.half_files().is_empty());
+        // what was cleaned is not in the notes
+        drop(j);
+        let j = Job::open(&p.state()).unwrap().unwrap();
+        j.sweep();
+        assert!(j.half_files().is_empty(), "{theirs}");
+        let listed: &[_] = if theirs {
+            std::slice::from_ref(&movie)
+        } else {
+            &[]
+        };
+        assert_eq!(j.unsure_files(), listed);
+        assert!(!p.out().join(".stillmoves-1-1.part").exists() && movie.exists());
+    }
+}

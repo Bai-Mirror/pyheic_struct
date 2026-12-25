@@ -75,6 +75,11 @@ impl Inner {
             fresh: *fresh,
         })
     }
+    /// Where the work that is left goes. It begins with cleaning there.
+    fn tidied(&self) -> Option<&PathBuf> {
+        let left = self.entries.iter().any(|e| e.state == State::Pending);
+        self.dests.last().filter(|_| left)
+    }
     /// The rest goes somewhere else.
     pub(crate) fn leave_halves(&mut self) {
         let new: Vec<Half> = self.begun().collect();
@@ -116,7 +121,7 @@ impl Job {
         }
     }
 
-    /// The same where new files do not go any more. That disk may never answer, so this runs beside everything else,
+    /// The same where new files do not go any more, or not yet again. That disk may never answer, so this runs beside everything else,
     /// and only once at a time: a second thread would hang as well. True if there is something new to tell.
     pub fn sweep(&self) -> bool {
         static BUSY: AtomicBool = AtomicBool::new(false);
@@ -131,7 +136,8 @@ impl Job {
             let g = lock(&self.inner);
             // also here, if the page says that a movie was left: the user may have seen to it
             let told = |h: &Half| unsure.iter().any(|x| x.0 == *h);
-            let due = |h: &&Half| g.dests.last() != Some(&h.root) || told(h);
+            let tidied = g.tidied();
+            let due = |h: &&Half| tidied != Some(&h.root) || told(h);
             g.halves.iter().filter(due).cloned().collect()
         };
         if list.is_empty() {
@@ -172,8 +178,8 @@ impl Job {
         }
     }
 
-    /// Folders that new files do not go to any more, and where there may still be half a file: cleaning them was
-    /// tried, and is not done.
+    /// Folders where there may still be half a file, although no new files go there: cleaning them was tried, and is
+    /// not done.
     pub fn half_files(&self) -> Vec<PathBuf> {
         if !self.swept.load(Ordering::SeqCst) {
             return vec![];
@@ -181,7 +187,8 @@ impl Job {
         let unsure = lock(&self.unsure);
         let g = lock(&self.inner);
         let mut all: Vec<PathBuf> = Vec::new();
-        for h in &g.halves {
+        let tidied = g.tidied();
+        for h in g.halves.iter().filter(|h| tidied != Some(&h.root)) {
             if !unsure.iter().any(|x| x.0 == *h) && !all.iter().any(|p| p == h.place()) {
                 all.push(h.place().into());
             }
