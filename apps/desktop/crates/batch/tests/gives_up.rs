@@ -10,7 +10,7 @@
 mod util;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{ThreadId, current};
@@ -459,6 +459,8 @@ fn slow_is_not_away() {
 #[test]
 fn whoever_looks_waits_once() {
     let (p, _apart, j) = batch("gives-up-looks", trash());
+    // leaving cleans, too
+    let _one = sweeping();
     let c = Control::default();
     assert_eq!(j.run(&c, &mut |_| {}), Stop::Finished);
     drop(j);
@@ -644,6 +646,53 @@ fn a_batch_for_a_folder_never_asks_what_photos_has() {
         assert_eq!((end, j.tally().done), (Stop::Finished, 3));
         drop(hook);
     }
+}
+
+/// The notes are spoiled, and name files that are not this program's own temporary ones. Those stay, and the page does
+/// not speak of them.
+#[test]
+fn spoiled_notes_delete_nothing_else() {
+    let (p, _apart, j) = batch("bad-notes", Plan::default());
+    assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+    drop(j);
+    let wrong = [
+        "a.HEIC",
+        "a.MOV",
+        "mine.part",
+        ".stillmoves-.part",
+        ".stillmoves-1.part",
+        ".stillmoves-1-.part",
+        ".stillmoves--1.part",
+        ".stillmoves-1-2-3.part",
+        ".stillmoves-1-x.part",
+        ".stillmoves-1-2.part.heic",
+        "x.stillmoves-1-2.part",
+        ".stillmoves-results",
+    ];
+    let right = ".stillmoves-1-2.part";
+    let mut all: Vec<PathBuf> = wrong.iter().map(|n| p.out().join(n)).collect();
+    all.push(p.src.join("b.heic"));
+    for f in all.iter().filter(|f| !f.exists()) {
+        fs::write(f, "mine").unwrap();
+    }
+    fs::write(p.out().join(right), "half").unwrap();
+    let open = |left: &[PathBuf]| {
+        let log = p.state().join("batch.jsonl");
+        let line = serde_json::json!({ "t": "ran", "ms": 0, "left": left });
+        let text = fs::read_to_string(&log).unwrap() + &line.to_string() + "\n";
+        fs::write(&log, text).unwrap();
+        Job::open(&p.state()).unwrap().unwrap()
+    };
+    let _one = sweeping();
+    let j = open(&all);
+    assert!(j.part_files().is_empty());
+    j.sweep();
+    assert!(all.iter().all(|f| f.exists()));
+    drop(j);
+    let j = open(&[p.out().join(right)]);
+    assert_eq!(j.part_files(), [p.out()]);
+    assert!(j.sweep() && j.part_files().is_empty());
+    assert!(!p.out().join(right).exists() && all.iter().all(|f| f.exists()));
 }
 
 /// The program's own work goes on at once when the user tries again, and does not remember what was.

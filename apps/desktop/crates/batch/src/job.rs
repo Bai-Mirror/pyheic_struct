@@ -1605,7 +1605,8 @@ impl Inner {
             Line::Ran { ms, left, clean } => {
                 self.ran += Duration::from_millis(ms);
                 for p in left {
-                    if !self.parts.contains(&p) {
+                    // spoiled notes must not have anything else deleted
+                    if crate::halves::is_ours(&p) && !self.parts.contains(&p) {
                         self.parts.push(p);
                     }
                 }

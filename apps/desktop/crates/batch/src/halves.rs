@@ -353,6 +353,15 @@ fn clean(h: &Half, seen: &mut BTreeSet<PathBuf>, movies: bool, kept: &mut Vec<Pa
     }
 }
 
+/// Has this file a name that this program gives to temporary files: `.stillmoves-<number>-<number>.part`?
+pub(crate) fn is_ours(p: &Path) -> bool {
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let name = p.file_name().and_then(OsStr::to_str);
+    let name = name.and_then(|n| n.strip_prefix(".stillmoves-")?.strip_suffix(".part"));
+    name.and_then(|n| n.split_once('-'))
+        .is_some_and(|(a, b)| number(a) && number(b))
+}
+
 /// The converter's own identifiers are UUIDs of version 8; phones make version 4. So a movie that somebody else
 /// put under this name is never touched.
 fn made_here(movie: &Path) -> bool {
