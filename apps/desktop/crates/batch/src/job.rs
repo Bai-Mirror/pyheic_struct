@@ -746,40 +746,52 @@ impl Job {
             .filter(|e| !e.stem.is_empty())
             .map(|e| inner.key_of(e, &e.stem))
             .collect();
-        Ok(Some(
-            Self {
-                inner: Mutex::new(inner),
-                journal: Mutex::new(Journal {
-                    file: f,
-                    len: good,
-                    #[cfg(any(test, feature = "testing"))]
-                    room: usize::MAX,
-                }),
-                path,
-                imported: Mutex::new(Imported::load(state.join(BOOK))),
-                shut: Mutex::default(),
-                unread: Mutex::default(),
-                gone: Mutex::default(),
-                looks: AtomicU64::default(),
-                told: Mutex::default(),
-                swept: AtomicBool::default(),
-                unsure: Mutex::default(),
-                slow: Mutex::default(),
-                lately: reach::Lately::default(),
-            }
-            .remember(),
-        ))
+        // No disk but the one with the notes is asked here: the window shows nothing before this is over, and a server
+        // that does not answer may take many minutes. See [`Job::look_around`].
+        Ok(Some(Self {
+            inner: Mutex::new(inner),
+            journal: Mutex::new(Journal {
+                file: f,
+                len: good,
+                #[cfg(any(test, feature = "testing"))]
+                room: usize::MAX,
+            }),
+            path,
+            imported: Mutex::new(Imported::load(state.join(BOOK))),
+            shut: Mutex::default(),
+            unread: Mutex::default(),
+            gone: Mutex::default(),
+            looks: AtomicU64::default(),
+            told: Mutex::default(),
+            swept: AtomicBool::default(),
+            unsure: Mutex::default(),
+            slow: Mutex::default(),
+            lately: reach::Lately::default(),
+        }))
     }
 
-    /// Every new folder also remembers what Photos got from it.
-    fn remember(self) -> Self {
+    /// Every new folder also remembers what Photos got from it, in case the program's own book was lost. Asks those
+    /// with something that Photos has not got as far as is known, and whether the folders on the way to Photos are
+    /// there. May take long. Only a Mac has Photos: elsewhere nobody needs this. True if anything is new.
+    pub fn look_around(&self) -> bool {
         let _work = self.at_work(None);
-        let dests = lock(&self.inner).dests.clone();
-        for d in dests {
-            self.learn(&d);
+        let mut roots: Vec<PathBuf> = Vec::new();
+        for x in self.imports() {
+            if !roots.contains(&x.root) {
+                roots.push(x.root);
+            }
+        }
+        let known = || {
+            let books = lock(&self.imported);
+            (books.done.len(), books.unsure.len(), self.dests())
+        };
+        let before = known();
+        for r in roots {
+            // if it cannot be read, that is found out again before Photos is asked
+            self.learn(&r);
         }
         self.see_gone();
-        self
+        before != known()
     }
     /// This thread begins to ask the disks of this batch, or goes on with that.
     pub(crate) fn at_work(&self, control: Option<&crate::Control>) -> reach::Work {
@@ -797,10 +809,14 @@ impl Job {
             let _ = reach::alive(p);
         }
     }
-    pub(crate) fn learn(&self, folder: &Path) {
+    /// False if that folder cannot say it now.
+    pub(crate) fn learn(&self, folder: &Path) -> bool {
         // read first: nobody has to wait for that disk to know what is known already
-        let here = Imported::inside(folder);
+        let Ok(here) = Imported::inside(folder) else {
+            return false;
+        };
         lock(&self.imported).learn(&here);
+        true
     }
 
     /// Forget the batch. The files it made stay, and so does the book of imports.

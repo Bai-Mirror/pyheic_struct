@@ -316,6 +316,15 @@ fn all_of(case: Case) {
                 || moved + u64::from(case == Case::Moving) >= least;
             end && pending == 0 && done >= least && photos && moves
         };
+        // what Photos has is not known without its book: nothing goes there, and then no original goes either
+        let mute = f.ends_with(".stillmoves-imported")
+            && bad.iter().any(|b| ["meta", "open"].contains(&&*b.0));
+        let rest = match mute {
+            true => {
+                last == Stop::DestUnread && (done, pending, moved, imported) == (N.into(), 0, 0, 0)
+            }
+            false => rest,
+        };
         if quick != slow || !rest {
             let short =
                 |e: &End| format!("{:?} {:?} {:?} {:?}", e.stop, e.said, e.stays, e.problems);

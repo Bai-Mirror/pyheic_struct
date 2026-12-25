@@ -137,7 +137,6 @@ impl Job {
             if turf.is_none() {
                 return Stop::Paused;
             }
-            self.learn(&to);
             self.tidy();
             let resumed = lock(&self.inner).entries.iter().any(|e| {
                 e.state == State::Done && e.dest == d && !e.cleared

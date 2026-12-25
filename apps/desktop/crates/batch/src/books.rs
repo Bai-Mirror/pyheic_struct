@@ -232,17 +232,24 @@ impl Imported {
             book: book.clone(),
             ..Self::default()
         };
-        s.read(&book);
+        s.take(&reach::read(&book).unwrap_or_default());
         s
     }
-    /// What a new folder remembers. Read by itself: a `-` settles a `?` of this folder only. The same photo may have
+    /// What a new folder remembers. An error if that cannot be read: nobody may take that for an empty book, or Photos
+    /// would get things twice. Read by itself: a `-` settles a `?` of this folder only. The same photo may have
     /// been cut off on its way from another folder, and only the program's own book knows that.
-    pub fn inside(folder: &Path) -> Self {
+    pub fn inside(folder: &Path) -> std::io::Result<Self> {
         let mut here = Self::default();
-        if !folder.as_os_str().is_empty() {
-            here.read(&folder.join(IMPORTED));
+        if folder.as_os_str().is_empty() {
+            return Ok(here);
         }
-        here
+        let book = folder.join(IMPORTED);
+        match reach::read(&book) {
+            Ok(text) => here.take(&text),
+            Err(e) if reach::missing(&e) && reach::absent(&book) => {}
+            Err(e) => return Err(e),
+        }
+        Ok(here)
     }
     /// Also what a new folder remembers itself, in case the program's own book was lost. The other way round, too:
     /// what is learned here goes into the program's book, because the folder may be the next to disappear.
@@ -261,9 +268,8 @@ impl Imported {
             }
         }
     }
-    fn read(&mut self, path: &Path) {
+    fn take(&mut self, text: &[u8]) {
         // line by line: one that is garbage costs itself and nothing else
-        let text = reach::read(path).unwrap_or_default();
         for l in text.split(|b| *b == b'\n') {
             let l = std::str::from_utf8(l).unwrap_or_default();
             let mut c = l.chars();

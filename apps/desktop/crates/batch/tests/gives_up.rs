@@ -485,7 +485,10 @@ fn whoever_looks_waits_once() {
         f();
         d.once(1, say);
     };
-    look(&|| drop(new()), &p.out(), "open");
+    // the window shows nothing before the batch is opened
+    for place in [&p.out(), &p.src, &p.top.join("elsewhere")] {
+        assert_eq!(Disk::count(place, || drop(new())), 0, "{place:?}");
+    }
     look(
         &|| {
             new().let_go(&bin);
@@ -524,6 +527,123 @@ fn whoever_looks_waits_once() {
         "three movies and two notes: {:?}",
         tree(&p.out()).keys()
     );
+}
+
+/// What Photos has got is noted in the program's own book and in the new folder. The first one is lost here.
+fn some_in_photos(name: &str) -> (Place, Apart) {
+    let plan = Plan {
+        trash: true,
+        ..library()
+    };
+    let (p, apart, j) = batch(name, plan);
+    assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+    let a = j.to_import().into_iter().next().unwrap();
+    j.importing(&a).unwrap();
+    j.import_ended(&a, true).unwrap();
+    drop(j);
+    fs::remove_file(p.state().join("imported.txt")).unwrap();
+    (p, apart)
+}
+const BOOK: &str = ".stillmoves-imported";
+
+/// As long as the folder cannot say what Photos has, nothing goes there: Photos would have it twice. Nobody waits for
+/// that before the batch is on the page, and then once.
+#[test]
+fn a_book_that_cannot_be_read_is_not_an_empty_one() {
+    for step in ["open", "read"] {
+        for long in [false, true] {
+            let say = format!("{step}, {long}");
+            let (p, _apart) = some_in_photos("mute-book");
+            let n = Arc::new(AtomicUsize::new(0));
+            let hook = {
+                let n = n.clone();
+                play(move |what, f, _| {
+                    if name(f) != BOOK || what != step {
+                        return Play::Go;
+                    }
+                    n.fetch_add(1, Ordering::SeqCst);
+                    Play::Fails { done: false, long }
+                })
+            };
+            let (shelf, bin) = (Shelf::default(), Bin::new(&p));
+            let j = Job::open(&p.state()).unwrap().unwrap();
+            assert_eq!(n.load(Ordering::SeqCst), 0, "{say}");
+            assert_eq!(work(&j, &shelf, &bin), Stop::DestUnread, "{say}");
+            assert_eq!(n.load(Ordering::SeqCst), 1, "{say}");
+            assert_eq!(j.shut(), Some(p.out()), "{say}");
+            assert!(shelf.names().is_empty() && bin.names().is_empty(), "{say}");
+            drop(hook);
+            assert_eq!(work(&j, &shelf, &bin), Stop::Finished, "{say}");
+            assert_eq!(shelf.names(), ["b.HEIC", "c.HEIC"], "{say}");
+            assert_eq!(j.tally().imported, 3, "{say}");
+        }
+    }
+}
+
+/// The same content is in two new folders, and the one that is asked later knows that Photos has it, or cannot say it.
+#[test]
+fn every_folder_with_a_copy_is_asked_what_photos_has() {
+    for mute in [false, true] {
+        let p = Place::new("two-books");
+        let _apart = Apart::new(&p);
+        let d = samsung(1);
+        p.put("a.heic", &d);
+        p.put("b.heic", &samsung(2));
+        // broken for now
+        p.put("copy.heic", &d[..d.len() * 2 / 3]);
+        let j = p.job(library());
+        assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+        let a = j.to_import().remove(0);
+        j.importing(&a).unwrap();
+        j.import_ended(&a, true).unwrap();
+        drop(j);
+        fs::remove_file(p.state().join("imported.txt")).unwrap();
+        p.put("copy.heic", &d);
+        let j = Job::open(&p.state()).unwrap().unwrap();
+        j.set_dest(&p.top.join("elsewhere")).unwrap();
+        assert_eq!(j.retry(&all(), &Control::default()).unwrap(), 1);
+        let out = p.out();
+        let hook = play(
+            move |what, f, _| match mute && what == "open" && *f == out.join(BOOK) {
+                true => Play::Fails {
+                    done: false,
+                    long: false,
+                },
+                false => Play::Go,
+            },
+        );
+        let (shelf, bin) = (Shelf::default(), Bin::new(&p));
+        let end = work(&j, &shelf, &bin);
+        assert_eq!(
+            end,
+            if mute {
+                Stop::DestUnread
+            } else {
+                Stop::Finished
+            }
+        );
+        drop(hook);
+        assert_eq!(work(&j, &shelf, &bin), Stop::Finished);
+        assert_eq!(shelf.names(), ["b.HEIC"], "{mute}");
+    }
+}
+
+/// Only a Mac has Photos. What goes into a folder never needs that file, and no disk is asked because of it.
+#[test]
+fn a_batch_for_a_folder_never_asks_what_photos_has() {
+    for plan in [Plan::default(), trash(), beside()] {
+        let (p, _apart, j) = batch("no-book", plan);
+        drop(j);
+        fs::create_dir(p.out()).unwrap();
+        let hook = play(|_, f, _| {
+            assert_ne!(name(f), BOOK);
+            Play::Go
+        });
+        let j = Job::open(&p.state()).unwrap().unwrap();
+        let end = work(&j, &Shelf::default(), &Bin::new(&p));
+        assert_eq!((end, j.tally().done), (Stop::Finished, 3));
+        drop(hook);
+    }
 }
 
 /// The program's own work goes on at once when the user tries again, and does not remember what was.

@@ -113,6 +113,7 @@ fn nothing_is_imported_twice() {
     fs::remove_dir_all(p.top.join("state")).unwrap();
     let j = p.job();
     run(&j);
+    assert!(j.look_around());
     assert_eq!((j.tally().imported, import(&j)), (3, 1));
     drop(j);
 

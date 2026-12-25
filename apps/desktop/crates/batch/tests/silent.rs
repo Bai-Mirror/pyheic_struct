@@ -114,9 +114,9 @@ fn every_step_says_what_it_waits_for() {
     });
     assert_eq!((j.tally().moved, p.originals().len()), (3, 0));
     drop(j);
-    waited(&p.out(), || {
-        assert!(Job::open(&p.state()).unwrap().is_some())
-    });
+    // opening asks no disk, so there is nothing to wait for; what Photos has is looked up after that
+    let j = Job::open(&p.state()).unwrap().unwrap();
+    waited(&p.out(), || j.look_around());
 }
 
 /// Files are only moved once their disk has answered, and nothing is given up or forgotten because it was silent.

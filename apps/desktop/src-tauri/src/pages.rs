@@ -921,6 +921,92 @@ pub fn put_back_unopened(n: &str, last: &'static str) -> (PathBuf, Place) {
     put_back(&p, last, true);
     (p.top.join("frozen"), p)
 }
+/// The window shows the batch of last time before any disk of the user is asked, on Windows and on a Mac. What Photos has
+/// is asked only after that, and only if the batch is on the way there, which never happens on Windows.
+#[test]
+fn opening_asks_no_disk() {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for library in [false, true] {
+        for over in [false, true] {
+            let say = format!("library {library}, over {over}");
+            let p = Place::new("opening");
+            p.put("a.heic", &samsung(1));
+            p.put("b.heic", &samsung(2));
+            let j = p.job(Plan {
+                place: if library {
+                    Where::Library
+                } else {
+                    Where::Folder
+                },
+                ..folder(!over)
+            });
+            j.run(&Control::default(), &mut |_| {});
+            if library {
+                let most = if over { 2 } else { 1 };
+                for x in j.to_import().iter().take(most) {
+                    j.importing(x).unwrap();
+                    j.import_ended(x, true).unwrap();
+                }
+            }
+            assert_eq!(j.closed(), over, "{say}");
+            drop(j);
+            let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+            let list = asked.clone();
+            let (src, out) = (p.src.clone(), p.out());
+            // the server does not answer; a question would take minutes
+            hook(move |what, f| {
+                if f.starts_with(&src) || f.starts_with(&out) {
+                    list.lock().unwrap().push(format!("{what} {}", name(f)));
+                    let (done, long) = (false, true);
+                    return Play::Fails { done, long };
+                }
+                Play::Go
+            });
+            let stage = Mutex::new(Stage::Opening);
+            let (told, first) = (AtomicUsize::new(0), Mutex::new(0));
+            crate::app::last_time(&p.state(), &stage, &|| {}, &|| {
+                if told.fetch_add(1, Ordering::SeqCst) == 0 {
+                    *first.lock().unwrap() = asked.lock().unwrap().len();
+                }
+            });
+            unhook();
+            assert_eq!(*first.lock().unwrap(), 0, "{say}: before it is shown");
+            let shown = matches!(&*stage.lock().unwrap(), Stage::Resume(_));
+            assert_eq!(shown, !over, "{say}");
+            let asked = asked.lock().unwrap();
+            let book = asked.iter().filter(|a| a.contains("-imported")).count();
+            assert_eq!(book, usize::from(library && !over), "{say}: {asked:?}");
+            assert!(library && !over || asked.is_empty(), "{say}: {asked:?}");
+        }
+    }
+}
+
+/// The program's own book is lost. The page finds out from the new folder what Photos has, after it is shown.
+#[test]
+fn what_photos_has_is_seen_after_opening() {
+    let p = Place::new("opening-book");
+    p.put("a.heic", &samsung(1));
+    p.put("b.heic", &samsung(2));
+    let j = p.job(Plan {
+        place: Where::Library,
+        ..folder(true)
+    });
+    j.run(&Control::default(), &mut |_| {});
+    let x = j.to_import().remove(0);
+    j.importing(&x).unwrap();
+    j.import_ended(&x, true).unwrap();
+    drop(j);
+    fs::remove_file(p.state().join("imported.txt")).unwrap();
+    let stage = std::sync::Mutex::new(Stage::Opening);
+    let seen = std::sync::Mutex::new(vec![]);
+    crate::app::last_time(&p.state(), &stage, &|| {}, &|| {
+        let j = stage.lock().unwrap().job().cloned();
+        seen.lock().unwrap().push(j.unwrap().tally().imported);
+    });
+    assert_eq!(*seen.lock().unwrap(), [0, 1]);
+}
+
 /// Killed right after this one had gone; nobody has looked how that ended.
 pub fn cut_off(n: &str, last: &'static str) -> (PathBuf, Place) {
     let p = Place::new(n);

@@ -341,8 +341,14 @@ impl Job {
         let list = self.imports();
         // the same content may be in more than one place
         let mut copies: HashMap<&str, u32> = HashMap::new();
+        // the new folders that may know whether Photos has it
+        let mut places: HashMap<&str, Vec<&Path>> = HashMap::new();
         for x in &list {
             *copies.entry(&x.pair).or_default() += 1;
+            let all = places.entry(&x.pair).or_default();
+            if !all.contains(&x.root()) {
+                all.push(x.root());
+            }
         }
         let mut h = Handed {
             total: copies.len() as u64,
@@ -361,7 +367,8 @@ impl Job {
         let mut in_a_row = 0;
         // new folders that do not answer, and how many in each could not be read in a row
         let mut silent: HashMap<&Path, u32> = HashMap::new();
-        let mut learned = HashSet::from([self.dest()]);
+        // which of them have said what they know, or cannot
+        let mut learned: HashMap<&Path, bool> = HashMap::new();
         let mut seen: HashSet<&str> = HashSet::new();
         // what is still to come, because it could not be read
         let mut open: HashSet<&str> = HashSet::new();
@@ -376,13 +383,26 @@ impl Job {
                 }
                 continue;
             }
-            // that folder may know more than it could tell when the batch was opened
-            if learned.insert(x.root().into()) {
-                self.learn(x.root());
+            // The program's own book may have been lost, and then only these folders know what Photos has. All are
+            // asked, also if the first one cannot say it.
+            let mut mute = None;
+            for r in places.get(&*x.pair).into_iter().flatten() {
+                if !*learned.entry(r).or_insert_with(|| self.learn(r)) {
+                    mute = mute.or(Some(*r));
+                }
             }
             let known = seen.contains(&*x.pair) || lock(&self.imported).knows(&x.pair);
             if known {
                 open.remove(&*x.pair);
+            }
+            // Photos may have it already, and nobody can tell now
+            if !known && let Some(r) = mute {
+                let mut first = lock(&self.shut);
+                *first = first.take().or(Some(r.into()));
+                drop(first);
+                lock(&self.unread).insert(x.i);
+                open.insert(&x.pair);
+                continue;
             }
             if known || !x.may() {
                 let n = copies.entry(&x.pair).or_default();

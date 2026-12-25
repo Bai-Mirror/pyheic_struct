@@ -268,6 +268,13 @@ pub fn last_time(dir: &Path, stage: &Mutex<Stage>, changed: &dyn Fn(), told: &dy
             told();
         }
     }
+    // Last, because it may ask a server for a file. Only what is on the way to Photos needs that, so never on Windows.
+    let library = lock(stage)
+        .job()
+        .is_some_and(|j| j.plan().place == Where::Library);
+    if library && looks(stage, changed, Job::look_around, |_, new| new) {
+        told();
+    }
 }
 
 /// The window of last time once all of that is done.
@@ -329,6 +336,15 @@ fn look_again(stage: &Mutex<Stage>, changed: &dyn Fn()) -> bool {
     look(stage, changed, Job::look_again)
 }
 fn look(stage: &Mutex<Stage>, changed: &dyn Fn(), find: fn(&Job) -> Look) -> bool {
+    looks(stage, changed, find, Job::tell)
+}
+/// `tell` takes what `find` has found, and says whether anything is new.
+fn looks<T>(
+    stage: &Mutex<Stage>,
+    changed: &dyn Fn(),
+    find: fn(&Job) -> T,
+    tell: fn(&Job, T) -> bool,
+) -> bool {
     let rests = |s: &Stage| match s {
         Stage::Working(_) | Stage::Scanning(_) | Stage::Leaving(_) => None,
         s => s.job().cloned(),
@@ -341,7 +357,7 @@ fn look(stage: &Mutex<Stage>, changed: &dyn Fn(), find: fn(&Job) -> Look) -> boo
     let seen = find(&job);
     drop(quiet);
     let mut g = lock(stage);
-    if stale() || !rests(&g).is_some_and(|j| Arc::ptr_eq(&j, &job)) || !job.tell(seen) {
+    if stale() || !rests(&g).is_some_and(|j| Arc::ptr_eq(&j, &job)) || !tell(&job, seen) {
         return false;
     }
     let new = cleared(&g);
@@ -1231,6 +1247,15 @@ impl App {
             }
             if stop != Stop::Paused {
                 me.call_user(now, &job);
+            }
+            // the page offers to add these to Photos, which may have some; on the way to Photos that was asked already
+            let folder = job.plan().place != Where::Library;
+            if cfg!(target_os = "macos") && folder && stop == Stop::Finished {
+                let _reads = reading();
+                let _quiet = quietly();
+                if job.look_around() && !stale() {
+                    me.told();
+                }
             }
         });
     }
@@ -2209,38 +2234,6 @@ mod tests {
         });
         assert!(matches!(end, Stage::Working(_)));
         assert_eq!((missing(&Mutex::new(end)), told), ((1, None), 1));
-    }
-
-    /// The disk with the new files does not even let the batch be opened. A pipe that nobody writes to is as slow.
-    #[cfg(unix)]
-    #[test]
-    fn the_window_does_not_wait_for_the_new_files() {
-        let (dir, p) = crate::pages::put_back_unopened("slow-open", "a.heic");
-        let book = p.out().join(".stillmoves-imported");
-        let _ = std::fs::remove_file(&book);
-        let made = std::process::Command::new("mkfifo").arg(&book).status();
-        assert!(made.unwrap().success());
-        let stage = Mutex::new(begins(&dir));
-        let done = AtomicBool::new(false);
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                last_time(&dir, &stage, &|| {}, &|| {});
-                done.store(true, Ordering::SeqCst);
-            });
-            std::thread::sleep(Duration::from_millis(300));
-            assert!(matches!(&*stage.try_lock().unwrap(), Stage::Opening));
-            assert!(!done.load(Ordering::SeqCst));
-            // both ends, so that this does not wait either; then it is closed, and that is the end of the file
-            let open = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&book);
-            std::thread::sleep(Duration::from_millis(100));
-            drop(open.unwrap());
-        });
-        assert!(matches!(&*lock(&stage), Stage::Resume(_)));
-        let _ = std::fs::remove_file(&book);
-        assert!(matches!(begins(&p.top.join("nothing")), Stage::Empty));
     }
 
     #[test]
