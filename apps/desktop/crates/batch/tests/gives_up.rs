@@ -1083,3 +1083,47 @@ fn what_is_left_when_clearing_is_cut_off_goes_later() {
     assert!(p.files(&p.out()).is_empty(), "{:?}", p.files(&p.out()));
     assert_eq!(shelf.names(), ["a.HEIC", "b.HEIC", "c.HEIC"]);
 }
+
+/// The folder of the originals is there, but every time the new folder on the same disk is to be cleaned before it
+/// goes on, the system gives up. That ends, too.
+#[test]
+fn it_does_not_go_round_for_ever() {
+    let _alone = alone();
+    let (p, _apart, j) = batch("rounds", Plan::default());
+    *DISKS.lock().unwrap() = vec![p.top.clone()];
+    assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+    drop(j);
+    // all three were begun and are not finished
+    let log = p.state().join("batch.jsonl");
+    let text = fs::read_to_string(&log).unwrap();
+    let open = |l: &&str| !l.contains("\"t\":\"done\"") && !l.contains("\"t\":\"ran\"");
+    let text: Vec<&str> = text.lines().filter(open).collect();
+    fs::write(&log, text.join("\n") + "\n").unwrap();
+    let j = Job::open(&p.state()).unwrap().unwrap();
+    let bad = Arc::new(AtomicUsize::new(0));
+    let hook = {
+        let (n, out) = (bad.clone(), p.out());
+        play(move |what, f, _| {
+            let n = |more| n.fetch_add(more, Ordering::SeqCst);
+            match what {
+                "read" if name(f) == "a.heic" => {
+                    n(1);
+                    LONG
+                }
+                "list" if f == out.join("") && n(0) > 0 => {
+                    n(1);
+                    LONG
+                }
+                _ => Play::Go,
+            }
+        })
+    };
+    assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::DestGone);
+    drop(hook);
+    assert_eq!(counts(&j), (0, 1, 2, 0));
+    assert_eq!(bad.load(Ordering::SeqCst), 3);
+    drop(j);
+    let j = Job::open(&p.state()).unwrap().unwrap();
+    assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+    assert_eq!(counts(&j), (2, 1, 0, 0));
+}
