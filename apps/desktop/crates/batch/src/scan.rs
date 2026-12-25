@@ -1,15 +1,14 @@
 //! Look through folders. Reads only the two ends of ordinary files, and never writes anything.
-use crate::ask::{asking, near};
 use crate::disk::{Code, Fault, Stamp, common_parent, core_fault, fault, in_cloud};
 use crate::job::{Entry, Notes, Src, State, Way};
 use crate::pace::{Gate, Pace};
 use crate::plan::{Which, made_beside};
+use crate::reach::{self, Open, Source};
 use crate::{Control, books, dest, lock};
-use motion_core::{Container, Error, FileSource, Kind, QUICK_HEAD, QUICK_TAIL, Source};
+use motion_core::{Container, Error, Kind, QUICK_HEAD, QUICK_TAIL};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -148,7 +147,7 @@ pub(crate) struct Buffers {
     tail: Vec<u8>,
 }
 
-fn fill(f: &mut File, buf: &mut Vec<u8>, at: u64, n: usize) -> std::io::Result<()> {
+fn fill(f: &mut Open, buf: &mut Vec<u8>, at: u64, n: usize) -> std::io::Result<()> {
     buf.resize(n, 0);
     f.seek(SeekFrom::Start(at))?;
     f.read_exact(buf)
@@ -202,8 +201,7 @@ pub(crate) fn look(path: &Path, b: &mut Buffers) -> (Look, Stamp, u64) {
         return (look, Stamp::default(), 0);
     }
     let bad = |e: std::io::Error| Look::Bad(fault_code(fault(&e)), e.to_string());
-    let asks = near(path);
-    let meta = match fs::symlink_metadata(path) {
+    let meta = match reach::meta(path) {
         Ok(m) => m,
         Err(e) => return (bad(e), Stamp::default(), 0),
     };
@@ -221,8 +219,7 @@ pub(crate) fn look(path: &Path, b: &mut Buffers) -> (Look, Stamp, u64) {
         return (look, stamp, 0);
     }
     let r = (|| -> std::io::Result<(Look, u64)> {
-        let mut f = File::open(path)?;
-        asks.going();
+        let mut f = Open::old(path)?;
         let total = stamp.0;
         fill(&mut f, &mut b.head, 0, total.min(4096) as usize)?;
         let jpeg = b.head.starts_with(&[0xff, 0xd8, 0xff]);
@@ -266,14 +263,15 @@ pub(crate) fn look(path: &Path, b: &mut Buffers) -> (Look, Stamp, u64) {
 /// The two ends were not enough: read the file's structure, on demand.
 fn closer(path: &Path) -> Look {
     let fail = |e: Error| Look::Bad(error_code(&e), e.to_string());
-    let i = match motion_core::inspect_file(path) {
-        Ok(i) => i,
+    let file = match Source::open(path) {
+        Ok(f) => f,
         Err(e) => return fail(e),
     };
+    let i = motion_core::inspect_source(&file);
     let jpeg = i.container == Container::Jpeg;
     match i.container {
         Container::Movie => {
-            return match motion_core::inspect_video_file(path) {
+            return match motion_core::inspect_video_source(&file) {
                 Ok(v) => v.content_id.map_or(Look::Video, |id| Look::Movie {
                     id: id.to_ascii_uppercase(),
                 }),
@@ -319,10 +317,12 @@ fn ready(path: &Path, jpeg: bool) -> Look {
 /// What the converter would leave out or point out, from the converter itself.
 pub(crate) fn forecast(photo: &Path, movie: Option<&Path>) -> Result<Notes, (Code, String)> {
     let r = || {
-        let _asks = near(movie.unwrap_or(photo));
-        let photo = FileSource::open(photo)?;
-        let movie = movie.map(FileSource::open).transpose()?;
-        motion_core::forecast(&photo, movie.as_ref().map(|m| m as &dyn Source))
+        let photo = Source::open(photo)?;
+        let movie = movie.map(Source::open).transpose()?;
+        motion_core::forecast(
+            &photo,
+            movie.as_ref().map(|m| m as &dyn motion_core::Source),
+        )
     };
     match r() {
         Ok(r) => Ok(r.into()),
@@ -385,15 +385,13 @@ fn split(p: &Path) -> (PathBuf, PathBuf) {
 /// Look through everything in `roots`. `told` is called a few times per second.
 pub fn scan(roots: &[PathBuf], control: &Control, told: &mut dyn FnMut(&Progress)) -> ScanEnd {
     let began = Instant::now();
+    let _work = reach::begin(&reach::Lately::default());
     // a link is followed if the user chose it, and only then
     let mut list: Vec<PathBuf> = roots
         .iter()
         .map(|r| match barred(r) {
             true => r.clone(),
-            false => {
-                let _asks = asking(r);
-                dunce::canonicalize(r).unwrap_or_else(|_| r.clone())
-            }
+            false => reach::real(r).unwrap_or_else(|_| r.clone()),
         })
         .collect();
     list.sort();
@@ -404,10 +402,7 @@ pub fn scan(roots: &[PathBuf], control: &Control, told: &mut dyn FnMut(&Progress
     let is_dir = |r: &Path| match barred(r) {
         // only its name can tell
         true => !photo_name(&trimmed(r)) && !is_mov(&trimmed(r)),
-        false => {
-            let _asks = asking(r);
-            r.is_dir()
-        }
+        false => reach::is_dir(r),
     };
     let folder = |r: &PathBuf| if is_dir(r) { r.clone() } else { split(r).0 };
     let folders: Vec<PathBuf> = list.iter().map(folder).collect();
@@ -481,14 +476,7 @@ fn walk(starts: Vec<Start>, control: &Control, say: &dyn Fn(Said), work: &dyn Fn
             shut(&mut open, &path, &rel, Code::Library, String::new());
             continue;
         }
-        let asks = asking(&path);
-        // a large folder takes long, too, but it says something all the time
-        let list = fs::read_dir(&path).and_then(|d| {
-            let all = d.inspect(|_| asks.going());
-            all.collect::<std::io::Result<Vec<_>>>()
-        });
-        drop(asks);
-        let mut list = match list {
+        let mut list = match reach::list(&path) {
             Ok(l) => l,
             Err(e) => {
                 let code = fault_code(fault(&e));
@@ -502,10 +490,7 @@ fn walk(starts: Vec<Start>, control: &Control, say: &dyn Fn(Said), work: &dyn Fn
         for e in list {
             let name = e.file_name();
             // some disks have to be asked for that
-            let asks = asking(&path);
-            let kind = e.file_type();
-            drop(asks);
-            match kind {
+            match reach::kind(&path, &e) {
                 Ok(t) if t.is_symlink() => say(Said::Link),
                 Ok(t) if t.is_dir() => {
                     let p = path.join(&name);
@@ -544,16 +529,20 @@ pub(crate) fn go(
     let take = Mutex::new(take);
     let (gate, bytes) = (Gate::new(1), AtomicU64::new(0));
     let mut c = Collect::default();
+    let us = reach::this();
     std::thread::scope(|s| {
-        let walker = say.clone();
+        let (walker, ours) = (say.clone(), us.clone());
         s.spawn(move || {
+            let _us = reach::join(ours);
             walk(starts, control, &|m| drop(walker.send(m)), &|j| {
                 !control.stopped() && give.send(j).is_ok()
             });
         });
         for _ in 0..Pace::most() {
             let (say, take, gate, bytes) = (say.clone(), &take, &gate, &bytes);
+            let ours = us.clone();
             s.spawn(move || {
+                let _us = reach::join(ours);
                 let mut b = Buffers::default();
                 while let Some(_pass) = gate.enter() {
                     let Ok((n, dir, name)) = lock(take).recv() else {
@@ -809,9 +798,11 @@ fn each<T: Sync, R: Send>(
 ) -> Vec<Option<R>> {
     let next = AtomicU64::new(0);
     let out: Vec<Mutex<Option<R>>> = list.iter().map(|_| Mutex::new(None)).collect();
+    let us = reach::this();
     std::thread::scope(|s| {
         for _ in 0..3.min(list.len()) {
             s.spawn(|| {
+                let _us = reach::join(us.clone());
                 while !control.stopped() {
                     let i = next.fetch_add(1, Ordering::Relaxed) as usize;
                     let (Some(x), Some(o)) = (list.get(i), out.get(i)) else {
@@ -854,10 +845,9 @@ impl Folders {
     pub fn partner(&mut self, folder: &Path, id: &str, movie: bool, near: &OsStr) -> Option<Near> {
         let list = self.0.entry(folder.into()).or_insert_with(|| {
             let mut b = Buffers::default();
-            let _asks = asking(folder);
-            let files = fs::read_dir(folder).into_iter().flatten().flatten();
+            let files = reach::list(folder).unwrap_or_default().into_iter();
             let mut v: Vec<Near> = files
-                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                .filter(|e| reach::kind(folder, e).is_ok_and(|t| t.is_file()))
                 .map(|e| {
                     let (l, stamp, _) = look(&e.path(), &mut b);
                     (e.file_name(), stamp, l)
@@ -901,6 +891,7 @@ impl Entry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     /// On Windows, `a.heic.` and `b./a.heic` would be read as `a.heic` and `b/a.heic`, and then be called copies of
     /// those. They have to be named instead, and nothing may be read under their names.

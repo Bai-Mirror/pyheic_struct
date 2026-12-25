@@ -1,4 +1,5 @@
 //! What the operating system says about files, in the few words this program needs.
+use crate::reach;
 use motion_core::Error;
 use serde::{Deserialize, Serialize};
 use std::fs::Metadata;
@@ -102,6 +103,8 @@ pub enum Fault {
     TooLong,
     BadName,
     Busy,
+    /// The system has given up waiting for that disk, see `reach.rs`. It says nothing about files.
+    Silent,
     Other,
 }
 
@@ -144,6 +147,8 @@ pub fn fault(e: &io::Error) -> Fault {
         (_, io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded) => Fault::Full,
         (_, io::ErrorKind::PermissionDenied) => Fault::Denied,
         (_, io::ErrorKind::NotFound) => Fault::Missing,
+        // not what the system itself calls a timeout, which may come at once and be about one file only
+        (None, io::ErrorKind::TimedOut) => Fault::Silent,
         _ => Fault::Other,
     }
 }
@@ -209,20 +214,20 @@ pub fn in_cloud(m: &Metadata) -> bool {
 
 /// Free space for a folder that may not exist yet.
 pub fn free_space(path: &Path) -> Option<u64> {
-    let there = path.ancestors().find(|p| p.is_dir())?;
-    fs4::available_space(there).ok()
+    let _work = reach::begin(&reach::Lately::default());
+    let there = path.ancestors().find(|p| reach::is_dir(p))?;
+    reach::free(there).ok()
 }
 
 /// May new things be made in this folder? Only asks, changes nothing. Windows cannot tell without trying.
 pub fn writable(folder: &Path) -> bool {
     #[cfg(unix)]
     {
-        use rustix::fs::{Access, access};
-        access(folder, Access::WRITE_OK | Access::EXEC_OK).is_ok()
+        reach::may_write(folder).is_ok()
     }
     #[cfg(not(unix))]
     {
-        folder.is_dir()
+        reach::is_dir(folder)
     }
 }
 

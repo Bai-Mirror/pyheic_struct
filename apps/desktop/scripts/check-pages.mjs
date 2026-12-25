@@ -224,6 +224,7 @@ async function look(sessionId, { name, state, lists, truth, then, again, goes, t
     if (half) { seen[`${state.stage}, half files`] = 1; if ((zh ? /没有留下半截/ : /no half-written files are left/i).test(text)) wrong('says both that there are half files and that there are none'); }
   }
   // that they cannot be read is not said to be damage, and there is a way to go on
+  if (state.stop === 'dest_gone' && !(zh ? /网络断了/ : /the network down/).test(text)) wrong('does not say that it may be the network');
   if (state.stop === 'dest_unread') { seen.dest_unread = 1; if (!(zh ? /现在看不了/ : /cannot be read now/).test(text) || !(zh ? /不是说新文件坏了/ : /does not mean that the files are damaged/).test(text) || (zh ? /核对不上|放新文件的地方不见了/ : /not confirmed|folder is gone/).test(text) || !['start', 'here'].every(a => p.acts.includes(a))) wrong('does not say that the new files cannot be read, or no way to go on'); if (!text.includes(st.shut)) wrong(`does not say where: ${st.shut}`); }
   if (state.stop === 'source_denied') { seen.source_denied = 1; if (!(zh ? /看不了/ : /cannot be looked at/).test(text) || (zh ? /拔掉|不见了/ : /unplugged|are gone/).test(text) || !p.acts.includes('here')) wrong('does not say that the originals cannot be looked at, or no way out'); if (!text.includes(st.shut ?? st.source)) wrong(`does not say where: ${st.shut}`); if (st.shut) seen['source_denied, which folder'] = 1; }
   // what is said before starting, and what then happened
@@ -525,12 +526,12 @@ async function silence(sessionId) {
     if (leaving.acts.length) bad.push(`leaving offers ${leaving.acts}`);
     // a disk does not answer: every page that waits says for which, for how long and what can be done, and nothing that is not true then
     const one = { folders: ['/x/Net/in'], secs: 37 }, two = { folders: ['/x/in', '/x/Net/in'], secs: 37 };
-    const note = zh ? /没有回应[^]*\/x\/Net\/in[^]*已经等了 37 秒。看看网络、插头和电源[^]*自己接着来[^]*系统放弃/ : /not answer[^]*\/x\/Net\/in[^]*Waiting for 37 s\. Check the network[^]*by itself[^]*system has to give up/;
+    const note = zh ? /没有回应[^]*\/x\/Net\/in[^]*已经等了 37 秒。看看网络、插头和电源[^]*自己接着来[^]*等系统自己放弃/ : /not answer[^]*\/x\/Net\/in[^]*Waiting for 37 s\. Check the network[^]*by itself[^]*only the system can give up/;
     const soon = zh ? /马上|可以直接关窗口|等手上这几张/ : /You can just close|Finishing the current|Stopping after|right away/, silent = zh ? /没有回应|系统放弃/ : /does not answer|give up/;
     const works = of('working'), import_ = { ...of('finished'), import: { ...of('finished').import, running: true, error: null, done: 1, total: 3 } };
     const held = { working: works, closing: { ...works, closing: true }, scanning: { ...of('review'), stage: 'scanning' }, opening: { ...of('resume'), stage: 'opening' }, leaving: { ...of('resume'), stage: 'leaving' }, ...(os === 'mac' ? { importing: import_ } : {}) };
     for (const [name, state] of Object.entries(held)) for (const waiting of [one, two]) {
-      must(`${name}, a disk is silent`, await show({ ...state, waiting }), [note, waiting === two ? (zh ? /这两个文件夹里，有一个/ : /One of these two/) : (zh ? /这个文件夹没有回应/ : /This folder does not/)], name === 'working' || name === 'closing' ? [soon] : []);
+      must(`${name}, a disk is silent`, await show({ ...state, waiting }), [note, zh ? /可能要好几分钟，有时更久/ : /several minutes, sometimes longer/, waiting === two ? (zh ? /这两个文件夹里，有一个/ : /One of these two/) : (zh ? /这个文件夹没有回应/ : /This folder does not/)], name === 'working' || name === 'closing' ? [soon] : []);
       if (waiting === one) await shot(`silent-${name}`);
       if (!/opening|leaving/.test(name)) must(`${name}, it answers again`, await show({ ...state, waiting: null }), [], [silent]);
     }

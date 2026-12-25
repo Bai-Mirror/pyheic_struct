@@ -4,16 +4,14 @@
 //! Every step is written down before it is taken and again when it is over, so that a program that was killed in
 //! between finds out what happened instead of doing it twice. Nothing in here deletes an original: the only way
 //! an original leaves its place is [`Trash::put`].
-use crate::ask::{asking, near, taking};
 use crate::books::{self, Again};
 use crate::disk::{Fault, Stamp, fault};
 use crate::job::{Entry, Fate, Job, Line, State};
 use crate::plan::Where;
 use crate::run::{Live, Phase, Stop};
-use crate::{Control, dest, lock, shown};
+use crate::{Control, dest, lock, reach, shown};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -138,17 +136,17 @@ enum Now {
 }
 
 fn now(p: &Path, want: Stamp) -> Now {
-    let _asks = near(p);
-    match fs::symlink_metadata(p) {
+    match reach::meta(p) {
         Ok(m) if m.is_file() && Stamp::of(&m) == want => Now::Here,
         Ok(_) => Now::Changed,
         Err(e) if fault(&e) == Fault::Missing => {
-            if p.parent().is_some_and(Path::is_dir) {
+            if p.parent().is_some_and(reach::is_dir) {
                 Now::Gone
             } else {
                 Now::Away
             }
         }
+        Err(e) if fault(&e) == Fault::Silent => Now::Away,
         Err(_) => Now::Hidden,
     }
 }
@@ -180,18 +178,16 @@ fn shut(f: &File) -> Option<PathBuf> {
     if !matches!(now(&f.0, f.1), Now::Hidden) {
         return None;
     }
-    let _asks = near(&f.0);
     let mut on_the_way = f.0.ancestors().skip(1);
     on_the_way
-        .find(|p| p.symlink_metadata().is_ok())
+        .find(|p| reach::meta(p).is_ok())
         .map(PathBuf::from)
 }
 
 /// Is the file really where the system says that it put it? macOS may not let this program look into the trash;
 /// then the place that it named has to do.
 fn landed(to: &Path, size: u64) -> bool {
-    let _asks = near(to);
-    match fs::symlink_metadata(to) {
+    match reach::meta(to) {
         Ok(m) => m.is_file() && m.len() == size,
         Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
     }
@@ -199,25 +195,23 @@ fn landed(to: &Path, size: u64) -> bool {
 
 /// This new file cannot be read. Is it really gone, or does its disk just not say anything now?
 pub(crate) fn is_gone(p: &Path, root: &Path, e: &std::io::Error) -> bool {
-    let _asks = near(p);
     let there = || match root.as_os_str().is_empty() {
-        true => p.parent().is_some_and(Path::is_dir),
+        true => p.parent().is_some_and(reach::is_dir),
         false => dest::is_marked(root),
     };
     // looked at once more after that: the disk may just have come back
-    let still = || {
-        p.symlink_metadata()
-            .is_err_and(|e| fault(&e) == Fault::Missing)
-    };
+    let still = || reach::meta(p).is_err_and(|e| fault(&e) == Fault::Missing);
     fault(e) == Fault::Missing && there() && still()
 }
 
 /// Out of the trash again, to where it was. Never over another file.
 fn put_back(from: &Path, to: &Path, want: Stamp) -> bool {
-    let _asks = near(to);
-    to.symlink_metadata().is_err()
-        && fs::rename(from, to).is_ok()
-        && matches!(now(to, want), Now::Here)
+    if !reach::gone(to) {
+        return false;
+    }
+    // Whatever the system says: what counts is where it is now. One look may fail for no good reason.
+    let _ = reach::rename(from, to);
+    (0..2).any(|_| matches!(now(to, want), Now::Here))
 }
 
 pub(crate) type File = (PathBuf, Stamp);
@@ -225,8 +219,7 @@ pub(crate) type File = (PathBuf, Stamp);
 /// A folder that was renamed or deleted concerns only what was in it; without what the user chose, the whole disk
 /// may be unplugged, and that says nothing.
 fn seen(f: &File, roots: &[PathBuf]) -> Now {
-    let _asks = near(&f.0);
-    let root = |p: &Path| roots.iter().any(|r| p.starts_with(r) && r.is_dir());
+    let root = |p: &Path| roots.iter().any(|r| p.starts_with(r) && reach::is_dir(r));
     match now(&f.0, f.1) {
         Now::Away if root(&f.0) => Now::Gone,
         n => n,
@@ -287,6 +280,7 @@ impl Job {
         let Ok(_pen) = crate::pen() else {
             return Stop::Journal;
         };
+        let _work = reach::begin(&self.lately);
         let mut handed = Handed::default();
         let stop = self.run(control, &mut |l| told(l, &handed));
         if stop != Stop::Finished {
@@ -341,6 +335,7 @@ impl Job {
         photos: &dyn Photos,
         told: &mut dyn FnMut(&Handed),
     ) -> Handed {
+        let _work = reach::begin(&self.lately);
         let list = self.imports();
         // the same content may be in more than one place
         let mut copies: HashMap<&str, u32> = HashMap::new();
@@ -486,6 +481,7 @@ impl Job {
             let by = |why: &str| t.stay_by.get(why).copied().unwrap_or(0);
             t.vanished + by(SPLIT) + by(SWAPPED)
         };
+        let _work = reach::begin(&self.lately);
         self.recheck();
         let before = bad();
         self.tidy();
@@ -505,6 +501,7 @@ impl Job {
 
     /// The first half of [`Job::check`], which may take long. Nothing is locked meanwhile, and nothing is noted.
     pub fn look_at_moves(&self) -> Look {
+        let _work = reach::begin(&self.lately);
         let turn = self.turn();
         let (list, roots) = {
             let g = lock(&self.inner);
@@ -540,6 +537,7 @@ impl Job {
     /// Only looks and reads; that may take long, and nothing is locked meanwhile. What is new has to be
     /// [told](Job::tell).
     pub fn look_again(&self) -> Look {
+        let _work = reach::begin(&self.lately);
         let turn = self.turn();
         let (list, roots) = {
             let g = lock(&self.inner);
@@ -718,6 +716,7 @@ impl Job {
                 g.roots.clone(),
             )
         };
+        let _work = reach::begin(&self.lately);
         let all = list.len() as u64;
         // those that could not be read last time come last, so that they do not hold up the others for ever
         let mut list = list;
@@ -877,16 +876,16 @@ impl Job {
         if shared {
             return no("shared");
         }
-        let room = || {
-            let _asks = files.first().map(|f| near(&f.0));
-            trash.room(&files.iter().map(|f| f.0.as_path()).collect::<Vec<_>>())
-        };
-        match room() {
-            Room::Yes => {}
-            Room::None => return no("no_trash"),
-            Room::Off => return no("bin_off"),
-            Room::Full => return no("bin_full"),
-            Room::Long => return no("path_long"),
+        let first = files.first().map_or(Path::new(""), |f| &f.0);
+        let room = || trash.room(&files.iter().map(|f| f.0.as_path()).collect::<Vec<_>>());
+        match reach::other(first, 0, room, |r| *r != Room::Yes) {
+            // it has not said anything about the trash
+            None => return Err(Stop::SourceGone),
+            Some(Room::Yes) => {}
+            Some(Room::None) => return no("no_trash"),
+            Some(Room::Off) => return no("bin_off"),
+            Some(Room::Full) => return no("bin_full"),
+            Some(Room::Long) => return no("path_long"),
         }
         // Read again from the first to the last byte, at the place where it is going to stay.
         let made: Vec<&Path> = made.iter().map(PathBuf::as_path).collect();
@@ -913,17 +912,18 @@ impl Job {
             let failed = match now(&f.0, f.1) {
                 Now::Here => {
                     // on Windows, and between disks, the system copies it
-                    let folder = f.0.parent().unwrap_or(&f.0);
-                    let asks = taking(&[folder], 2 * f.1.0);
-                    let said = trash.put(&f.0);
-                    drop(asks);
+                    let put = || trash.put(&f.0);
+                    // it may have gone or not; when its disk is back, it will show
+                    let Some(said) = reach::other(&f.0, 2 * f.1.0, put, Result::is_err) else {
+                        return Err(Stop::SourceGone);
+                    };
                     let after = state(f);
                     match said {
                         // somebody may have put something else in its place meanwhile
                         Ok(Some(to))
                             if !matches!(after, Now::Here)
                                 && landed(&to, f.1.0)
-                                && (!matches!(after, Now::Hidden) || to.is_file()) =>
+                                && (!matches!(after, Now::Hidden) || reach::is_file(&to)) =>
                         {
                             self.went(i, &to).map_err(|_| Stop::Journal)?;
                             gone.push((f, Some(to)));
@@ -957,6 +957,10 @@ impl Job {
             if back {
                 return stay(why, detail);
             }
+            // nobody can tell what is where; that is found out like after a crash
+            if files.iter().any(|f| reach::silent(&f.0)) {
+                return Err(Stop::SourceGone);
+            }
             let went = |f: &File| gone.iter().any(|g| g.0.0 == f.0);
             let there = |f: &&File| match now(&f.0, f.1) {
                 Now::Here => true,
@@ -976,6 +980,7 @@ impl Job {
         if self.plan().place != Where::Library {
             return Ok(());
         }
+        let _work = reach::begin(&self.lately);
         let list: Vec<(u32, Entry, PathBuf)> = {
             let g = lock(&self.inner);
             let books = lock(&self.imported);
@@ -993,17 +998,16 @@ impl Job {
                 continue;
             }
             let folder = root.join(&e.made);
-            let _asks = asking(&folder);
             let files = e.results(&folder, &e.stem);
             // from last to first, so that a movie without its photo is the worst that is left
             for (f, s) in files.iter().zip(&e.sums).rev() {
                 if books::intact(&[f], std::slice::from_ref(s))
                     && let Ok(_pen) = crate::pen()
                 {
-                    let _ = fs::remove_file(f);
+                    let _ = reach::remove(f);
                 }
             }
-            if files.iter().any(|f| f.symlink_metadata().is_ok()) {
+            if !files.iter().all(|f| reach::gone(f)) {
                 continue;
             }
             let _pen = crate::pen()?;
@@ -1013,7 +1017,7 @@ impl Job {
                 .ancestors()
                 .take_while(|p| *p != root && p.starts_with(&root))
             {
-                if fs::remove_dir(p).is_err() {
+                if reach::remove_dir(p).is_err() {
                     break;
                 }
             }
@@ -1033,6 +1037,7 @@ impl Job {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use std::fs;
 
     /// The disk was away when the file was asked for, and is there again now.
     #[test]

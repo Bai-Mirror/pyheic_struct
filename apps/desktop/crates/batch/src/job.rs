@@ -3,7 +3,6 @@
 //! The journal is a text file with one JSON object per line that is only ever appended to. If the program is
 //! killed, at worst the last line is missing; the converter recognises files that are finished already, so
 //! doing the last step again changes nothing.
-use crate::ask::{asking, near};
 use crate::books::Imported;
 use crate::disk::{Code, Stamp, fault};
 use crate::halves::Half;
@@ -14,7 +13,7 @@ use crate::scan::{
     Buffers, Counts, Dir, Folders, Found, Look, NO_MOVIE, NO_PHOTO, Progress, Start, forecast, go,
     look,
 };
-use crate::{Control, books, lock};
+use crate::{Control, books, lock, reach};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
@@ -373,6 +372,8 @@ pub struct Job {
     pub(crate) swept: AtomicBool,
     /// Movies that were left there, because they may be the user's.
     pub(crate) unsure: Mutex<Vec<(Half, Vec<PathBuf>)>>,
+    /// Disks that the system has just given up on.
+    pub(crate) lately: reach::Lately,
 }
 
 /// A new Live Photo for the Photos app.
@@ -396,13 +397,12 @@ impl Import {
     }
     /// Are its files there, or can that not be told now?
     pub(crate) fn may(&self) -> bool {
-        [&self.movie, &self.photo].into_iter().all(|f| {
-            let _asks = near(f);
-            match f.symlink_metadata() {
+        [&self.movie, &self.photo]
+            .into_iter()
+            .all(|f| match reach::meta(f) {
                 Ok(m) => m.is_file(),
                 Err(e) => !crate::after::is_gone(f, &self.root, &e),
-            }
-        })
+            })
     }
     /// The new folder it is in.
     pub(crate) fn root(&self) -> &Path {
@@ -684,6 +684,7 @@ impl Job {
             told: Mutex::default(),
             swept: AtomicBool::default(),
             unsure: Mutex::default(),
+            lately: reach::Lately::default(),
         })
     }
 
@@ -752,6 +753,7 @@ impl Job {
                 told: Mutex::default(),
                 swept: AtomicBool::default(),
                 unsure: Mutex::default(),
+                lately: reach::Lately::default(),
             }
             .remember(),
         ))
@@ -759,6 +761,7 @@ impl Job {
 
     /// Every new folder also remembers what Photos got from it.
     fn remember(self) -> Self {
+        let _work = reach::begin(&self.lately);
         let dests = lock(&self.inner).dests.clone();
         for d in dests {
             self.learn(&d);
@@ -903,10 +906,8 @@ impl Job {
             let shown: Vec<PathBuf> = shown.map(|(_, p)| p.clone()).collect();
             (g.plan.place == Where::Library, shown)
         };
-        let away = |p: &PathBuf| {
-            let _asks = asking(p);
-            !p.is_dir()
-        };
+        let _work = reach::begin(&self.lately);
+        let away = |p: &PathBuf| !reach::is_dir(p);
         let gone = |p: &PathBuf| library && !p.as_os_str().is_empty() && away(p);
         let new = dests.into_iter().filter(gone).collect();
         *lock(&self.gone) = new;
@@ -1173,6 +1174,7 @@ impl Job {
         if !waiting.is_empty() {
             self.hold(false)?;
         }
+        let _work = reach::begin(&self.lately);
         let (mut n, mut b, mut near) = (0, Buffers::default(), Folders::default());
         for (i, e, path, movie) in list {
             if control.stopped() {
@@ -1203,9 +1205,7 @@ impl Job {
 
     /// A folder that could not be read before.
     fn reopen(&self, i: u32, e: &Entry, path: PathBuf, control: &Control) -> std::io::Result<u64> {
-        let asks = asking(&path);
-        let there = fs::read_dir(&path).map(drop);
-        drop(asks);
+        let there = reach::list(&path).map(drop);
         if let Err(x) = there {
             let code = crate::scan::fault_code(fault(&x));
             self.record(Line::Fail {

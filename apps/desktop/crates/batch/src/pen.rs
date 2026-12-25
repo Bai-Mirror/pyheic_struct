@@ -141,6 +141,8 @@ mod tests {
             "fn same_time(",
             // of `Job::moves`
             "fn put_back(",
+            // only reads
+            "fn old(",
         ];
         let calls = [
             "File::create",
@@ -161,7 +163,9 @@ mod tests {
             include_str!("disk.rs"),
             include_str!("halves.rs"),
             include_str!("job.rs"),
+            include_str!("reach.rs"),
             include_str!("run.rs"),
+            include_str!("save.rs"),
             include_str!("scan.rs"),
         ] {
             let code = file.split("#[cfg(test)]\nmod tests").next().unwrap();

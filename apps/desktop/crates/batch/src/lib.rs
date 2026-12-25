@@ -21,7 +21,9 @@ mod names;
 mod pace;
 mod pen;
 mod plan;
+mod reach;
 mod run;
+mod save;
 mod scan;
 
 // what the tests outside of this crate play with, under the name that they know
@@ -36,7 +38,7 @@ mod util;
 pub use after::LOOKING;
 pub use after::{Handed, Look, NO_TRASH, Photos, Room, STAYS, Trash};
 #[cfg(any(test, feature = "testing"))]
-pub use ask::{ASKED, later};
+pub use ask::{ASKED, DISKS, later};
 pub use ask::{Quiet, Wait, quietly, still_waits, waits};
 pub use disk::{Code, free_space};
 pub use job::{
@@ -46,6 +48,8 @@ pub use job::{
 pub use pace::Pace;
 pub use pen::{Pen, Reading, at_it, pen, pick_up, put_down, reading, stale};
 pub use plan::{Plan, SUFFIXES, Where, Which};
+#[cfg(any(test, feature = "testing"))]
+pub use reach::{PLAYED, Play};
 pub use run::{Live, Phase, Stop};
 pub use scan::{Counts, Found, Progress, ScanEnd, scan};
 

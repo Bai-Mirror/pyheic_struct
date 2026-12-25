@@ -1,18 +1,19 @@
 //! Convert what is pending.
-use crate::ask::{asking, near, taking};
 use crate::books::{self, Earlier, Results};
 use crate::dest;
 use crate::disk::{Code, Fault, Stamp, core_fault, fault};
 use crate::job::{Entry, Finished, Job, Note, Notes, State, Way};
 use crate::names;
 use crate::pace::{Gate, Pace};
+use crate::reach::{self, Open};
+use crate::save::{self, Saved};
 use crate::scan::{barred, error_code, fault_code};
 use crate::{Control, lock};
-use motion_core::{Error, Outcome, Saved, ToIphone, ToSamsung};
+use motion_core::{Error, Outcome};
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File, FileTimes, OpenOptions};
+use std::fs::{FileTimes, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -102,6 +103,7 @@ impl Job {
     /// Work until everything has been tried, something stops the whole batch, or `control` says stop. Files in
     /// progress are always finished. `told` is called a few times per second.
     pub fn run(&self, control: &Control, told: &mut dyn FnMut(&Live)) -> Stop {
+        let _work = reach::begin(&self.lately);
         // the files of one photo belong together, so all of it is one thing
         let Ok(_pen) = crate::pen() else {
             return Stop::Journal;
@@ -145,7 +147,7 @@ impl Job {
             if !beside && let Err(f) = dest::prepare(&to, &source) {
                 return match f {
                     Fault::Full => Stop::DiskFull,
-                    Fault::Missing => Stop::DestGone,
+                    Fault::Missing | Fault::Silent => Stop::DestGone,
                     _ => Stop::DestDenied,
                 };
             }
@@ -166,11 +168,22 @@ impl Job {
             failed: AtomicU64::new(start.failed),
             current: Mutex::new(PathBuf::new()),
         };
+        let us = reach::this();
+        let work = || {
+            let _us = reach::join(us.clone());
+            run.work();
+        };
         std::thread::scope(|s| {
-            let workers: Vec<_> = (0..Pace::most()).map(|_| s.spawn(|| run.work())).collect();
+            let workers: Vec<_> = (0..Pace::most()).map(|_| s.spawn(work)).collect();
             let mut pace = Pace::new(Instant::now());
-            while !workers.iter().all(|w| w.is_finished()) {
-                std::thread::sleep(Duration::from_millis(100));
+            let over = || workers.iter().all(|w| w.is_finished());
+            while !over() {
+                // told ten times a second, and at once when it is over
+                for _ in 0..20 {
+                    if !over() {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
                 let bytes = run.bytes.load(Ordering::Relaxed);
                 if pace.tick(Instant::now(), bytes) {
                     run.gate.set(pace.width());
@@ -229,7 +242,10 @@ impl Run<'_> {
             };
             lock(&self.current).clone_from(&t.file);
             let size = t.size();
-            let written = match self.convert(&t) {
+            let made = self.convert(&t);
+            // what went wrong after that says nothing about this photo
+            let made = made.map_err(|e| self.silent(&t).map_or(e, All));
+            let written = match made {
                 Ok((stem, made)) => {
                     self.done.fetch_add(1, Ordering::Relaxed);
                     self.job.finished(t.i, stem, self.d, made)
@@ -260,8 +276,16 @@ impl Run<'_> {
     }
 
     fn may_write(&self) -> bool {
-        let _asks = asking(&self.to);
         crate::disk::writable(&self.to)
+    }
+
+    /// Has the system given up on a disk that this one needs? Then nothing more can be done, and nothing taken back.
+    fn silent(&self, t: &Task) -> Option<Stop> {
+        if !self.beside() && reach::silent(&self.to) {
+            return Some(Stop::DestGone);
+        }
+        let mut files = std::iter::once(&t.file).chain(&t.movie);
+        files.any(|f| reach::silent(f)).then_some(Stop::SourceGone)
     }
 
     fn halt(&self, s: Stop) {
@@ -288,13 +312,12 @@ impl Run<'_> {
             return Err(One(Code::BadEnding, String::new()));
         }
         let bad = |e: std::io::Error| self.source_trouble(fault(&e), e.to_string());
-        let _asks = near(path);
-        let m = fs::symlink_metadata(path).map_err(bad)?;
+        let m = reach::meta(path).map_err(bad)?;
         if Stamp::of(&m) != want || !m.is_file() {
             return Err(One(Code::Changed, String::new()));
         }
         let mut one = [0];
-        File::open(path)
+        Open::old(path)
             .and_then(|mut f| f.read(&mut one))
             .map_err(bad)?;
         Ok(())
@@ -303,10 +326,7 @@ impl Run<'_> {
     fn source_trouble(&self, f: Fault, detail: String) -> Trouble {
         // one missing file, or the whole disk?
         let roots = lock(&self.job.inner).roots.clone();
-        let there = |r: &PathBuf| {
-            let _asks = asking(r);
-            r.symlink_metadata().is_ok()
-        };
+        let there = |r: &PathBuf| reach::meta(r).is_ok();
         if f != Fault::Denied && !roots.iter().any(there) {
             return All(Stop::SourceGone);
         }
@@ -332,7 +352,7 @@ impl Run<'_> {
             Fault::Denied if !self.beside() && !self.may_write() => All(Stop::DestDenied),
             Fault::Denied | Fault::Missing => One(Code::DestRefused, detail),
             Fault::Busy => One(Code::Busy, detail),
-            Fault::Other => One(Code::Other, detail),
+            Fault::Other | Fault::Silent => One(Code::Other, detail),
         })
     }
 
@@ -347,6 +367,10 @@ impl Run<'_> {
         let from = from.map_err(|e| self.source_trouble(fault(&e), e.to_string()))?;
         let key = books::key(&from);
         let claim = self.results.claim(&key);
+        // the other one may have waited for nothing
+        if let Some(s) = self.silent(t) {
+            return Err(All(s));
+        }
         let place = |folder: &Path, stem: &OsStr| t.e.results(&self.to.join(folder), stem);
         // the same content has a result already, under whatever name
         let spoiled = match claim.found(&|m| place(&m.folder, &m.stem)) {
@@ -370,19 +394,15 @@ impl Run<'_> {
             Earlier::Spoiled(files) => files,
             Earlier::None => vec![],
         };
+        if let Some(s) = self.silent(t) {
+            return Err(All(s));
+        }
         let (stem, mut made) = match self.attempt(t, false) {
             Err(None) => self.attempt(t, true).map_err(|e| {
                 e.unwrap_or_else(|| One(Code::DestRefused, "name not accepted".into()))
             }),
             r => r.map_err(|e| e.unwrap_or(One(Code::Other, String::new()))),
         }?;
-        // the converter has just compared these files with the original
-        let files = place(&made.folder, &stem);
-        let sums: std::io::Result<Vec<_>> = files.iter().map(|f| books::sum(f)).collect();
-        made.sums = sums.map_err(|e| {
-            let r = self.dest_trouble(fault(&e), e.to_string());
-            r.unwrap_or_else(|()| One(Code::Other, e.to_string()))
-        })?;
         made.from = from;
         claim.note(&stem, &made);
         // The spoiled ones stay where they are; this one has another name. Said once, for this batch.
@@ -403,17 +423,15 @@ impl Run<'_> {
         };
         let folder = self.to.join(&rel);
         let place = |f: Fault, m: String| self.dest_trouble(f, m).ok();
-        let asks = asking(&folder);
         // the originals' own folder is there, or something is wrong
         let made = if self.beside() {
-            fs::read_dir(&folder).map(drop)
+            reach::list(&folder).map(drop)
         } else {
-            fs::create_dir_all(&folder)
+            reach::make_all(&folder)
         };
         if let Err(e) = made {
             return Err(place(fault(&e), e.to_string()));
         }
-        drop(asks);
         let fit = |s: &OsStr| {
             if tame {
                 names::safe(s)
@@ -421,14 +439,8 @@ impl Run<'_> {
                 s.to_os_string()
             }
         };
-        let there = |f: &PathBuf| {
-            let _asks = near(f);
-            f.symlink_metadata().is_ok()
-        };
-        let is_file = |f: &PathBuf| {
-            let _asks = near(f);
-            f.is_file()
-        };
+        let there = |f: &PathBuf| reach::meta(f).is_ok();
+        let is_file = |f: &PathBuf| reach::is_file(f);
         // Results without a line in the book, as after a crash or if it was deleted: compared byte for byte.
         // Beside originals, also under the name that this program gives in its other language.
         let plain = lock(&self.job.inner).bases(&t.e);
@@ -446,13 +458,16 @@ impl Run<'_> {
                 if let Ok(s) = self.call(t, &files) {
                     return self.finish(t, &files, rel, stem, s);
                 }
+                if let Some(s) = self.silent(t) {
+                    return Err(Some(All(s)));
+                }
             }
         }
         let mut stem = fit(&t.e.stem);
         let mut n = 1;
         loop {
             let files = t.e.results(&folder, &stem);
-            let fresh = !files.iter().any(there);
+            let fresh = files.iter().all(|f| reach::gone(f));
             if self.job.begin(t.i, stem.clone(), self.d, fresh).is_err() {
                 return Err(Some(All(Stop::Journal)));
             }
@@ -486,16 +501,18 @@ impl Run<'_> {
         if let Err(x) = self.unchanged(t) {
             if saved.outcome != Outcome::AlreadyDone {
                 for f in files.iter().rev() {
-                    let _asks = near(f);
-                    let _ = fs::remove_file(f);
+                    let _ = reach::remove(f);
                 }
             }
             return Err(Some(x));
         }
-        let _asks = files.first().map(|f| near(f));
         // some network disks refuse; the files are complete all the same
         let dated: std::io::Result<Vec<()>> =
             files.iter().map(|f| same_time(f, t.e.file.stamp)).collect();
+        // One of the last steps may not have been done, or not all of it: the next run looks at what is there.
+        if let Some(s) = self.silent(t) {
+            return Err(Some(All(s)));
+        }
         let Notes { mut lost, hints } = saved.report.into();
         if let Err(e) = dated {
             lost.push(Note {
@@ -508,7 +525,7 @@ impl Run<'_> {
             folder,
             pair: saved.content_id,
             known: saved.outcome == Outcome::AlreadyDone && !self.ours(t),
-            sums: vec![],
+            sums: saved.sums,
             from: vec![],
             lost,
             hints,
@@ -517,18 +534,9 @@ impl Run<'_> {
     }
 
     fn call(&self, t: &Task, files: &[PathBuf]) -> motion_core::Result<Saved> {
-        let up = |p: &Path| p.parent().map(PathBuf::from);
-        let (from, to) = (up(&t.file), files.first().and_then(|f| up(f)));
-        let folders: Vec<&Path> = from.iter().chain(&to).map(PathBuf::as_path).collect();
-        // read, written, and read again to compare
-        let _asks = taking(&folders, 3 * t.size());
         match (t.e.way, &t.movie, files) {
-            (Some(Way::Iphone), _, [video, still]) => {
-                motion_core::to_iphone_file(&t.file, still, video, &ToIphone::default())
-            }
-            (Some(Way::Samsung), Some(movie), [out]) => {
-                motion_core::to_samsung_file(&t.file, movie, out, &ToSamsung::default())
-            }
+            (Some(Way::Iphone), _, [video, still]) => save::iphone(&t.file, [video, still]),
+            (Some(Way::Samsung), Some(movie), [out]) => save::samsung(&t.file, movie, out),
             _ => Err(Error::NotMotionPhoto),
         }
     }
@@ -556,11 +564,11 @@ type Finding = (OsString, Finished);
 /// Give a new file the date of its original.
 fn same_time(path: &Path, stamp: Stamp) -> std::io::Result<()> {
     let Some(t) = stamp.time() else { return Ok(()) };
-    if fs::metadata(path)?.modified().is_ok_and(|m| m == t) {
+    if reach::stat(path)?.modified().is_ok_and(|m| m == t) {
         return Ok(());
     }
-    let f = OpenOptions::new().write(true).open(path)?;
-    f.set_times(FileTimes::new().set_modified(t))
+    let f = Open::with(path, OpenOptions::new().write(true))?;
+    f.ask("date", |f| f.set_times(FileTimes::new().set_modified(t)))
 }
 
 // Windows itself would not let the files be made this way

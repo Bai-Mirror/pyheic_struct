@@ -1,11 +1,11 @@
 //! The new folder: one of its own, next to the originals and never among them.
-use crate::ask::asking;
 use crate::books;
 pub use crate::disk::writable;
 use crate::disk::{Fault, fault};
+use crate::reach::{self, Open};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -21,22 +21,23 @@ struct Mark {
 }
 
 pub fn is_marked(folder: &Path) -> bool {
-    let _asks = asking(folder);
-    fs::symlink_metadata(folder.join(MARKER)).is_ok_and(|m| m.is_file())
+    reach::meta(&folder.join(MARKER)).is_ok_and(|m| m.is_file())
 }
 
 /// Can `folder` hold the results for `source`: free, empty, or already used for the same originals?
 fn usable(folder: &Path, source: &Path) -> bool {
-    match fs::symlink_metadata(folder) {
+    match reach::meta(folder) {
         Err(e) => fault(&e) == Fault::Missing,
         Ok(m) if !m.is_dir() => false,
         Ok(_) if is_marked(folder) => {
-            let text = fs::read(folder.join(MARKER)).unwrap_or_default();
+            let Ok(text) = reach::read(&folder.join(MARKER)) else {
+                return false;
+            };
             // an empty marker: the program was killed while making the folder
             text.is_empty()
                 || serde_json::from_slice::<Mark>(&text).is_ok_and(|m| m.source == source)
         }
-        Ok(_) => fs::read_dir(folder).is_ok_and(|mut d| d.next().is_none()),
+        Ok(_) => reach::list(folder).is_ok_and(|l| l.is_empty()),
     }
 }
 
@@ -46,6 +47,7 @@ pub const ENDINGS: [&str; 2] = ["（转好的）", " (converted)"];
 /// A folder inside `parent`: the one these originals already have, or a new one named after them, such as
 /// `Camera（转好的）`, with a number if that is taken.
 pub fn inside(parent: &Path, source: &Path, ending: &str) -> PathBuf {
+    let _work = reach::begin(&reach::Lately::default());
     let name = source.file_name().unwrap_or("Still Moves".as_ref());
     // room for the ending and a number
     let mut base = name.to_os_string();
@@ -63,13 +65,14 @@ pub fn inside(parent: &Path, source: &Path, ending: &str) -> PathBuf {
     };
     for e in std::iter::once(ending).chain(ENDINGS) {
         let there = (1..999).map(|n| named(e, n));
-        let mut there = there.take_while(|p| p.symlink_metadata().is_ok());
+        let mut there = there.take_while(|p| reach::meta(p).is_ok());
         if let Some(p) = there.find(|p| is_marked(p) && usable(p, source)) {
             return p;
         }
     }
     let mut free = (1..999).map(|n| named(ending, n));
-    free.find(|p| usable(p, source))
+    // nobody can say which of them is free
+    free.find(|p| reach::silent(parent) || usable(p, source))
         .unwrap_or_else(|| named(ending, 999))
 }
 
@@ -82,7 +85,8 @@ pub fn propose(
     ending: &str,
 ) -> Option<PathBuf> {
     // Compared by where folders really are: Pictures may be a link to the very disk with the originals.
-    let real = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let _work = reach::begin(&reach::Lately::default());
+    let real = |p: &Path| reach::real(p).unwrap_or_else(|_| p.to_path_buf());
     let real_roots: Vec<PathBuf> = roots.iter().map(|r| real(r)).collect();
     let named = source.or(roots.first().map(PathBuf::as_path))?;
     let beside = source.and_then(Path::parent);
@@ -93,6 +97,9 @@ pub fn propose(
         .filter_map(|parent| {
             let p = inside(parent, named, ending);
             let place = real(parent).join(p.file_name()?);
+            if reach::silent(parent) {
+                return None;
+            }
             (!real_roots.iter().any(|r| place.starts_with(r))).then_some(p)
         })
         .next()
@@ -100,22 +107,21 @@ pub fn propose(
 
 /// Take a new folder away again if there is nothing in it but this program's own notes.
 pub(crate) fn remove_if_unused(folder: &Path) {
-    let _asks = asking(folder);
     let own = [MARKER, books::RESULTS, books::IMPORTED];
-    let Ok(list) = fs::read_dir(folder) else {
+    let Ok(list) = reach::list(folder) else {
         return;
     };
-    let names: Vec<_> = list.map(|e| e.map(|e| e.file_name())).collect();
-    let mine = |n: &std::io::Result<OsString>| matches!(n, Ok(n) if own.iter().any(|o| n == *o));
+    let names: Vec<_> = list.iter().map(|e| e.file_name()).collect();
+    let mine = |n: &OsString| own.iter().any(|o| n == *o);
     if is_marked(folder)
         && names.iter().all(mine)
         && let Ok(_pen) = crate::pen()
     {
         // the marker last: whatever is left is still known as this program's
         for n in own.iter().rev() {
-            let _ = fs::remove_file(folder.join(n));
+            let _ = reach::remove(&folder.join(n));
         }
-        let _ = fs::remove_dir(folder);
+        let _ = reach::remove_dir(folder);
     }
 }
 
@@ -123,13 +129,16 @@ pub(crate) fn remove_if_unused(folder: &Path) {
 /// an ordinary folder of the same name.
 pub(crate) fn prepare(folder: &Path, source: &Path) -> Result<(), Fault> {
     let _pen = crate::pen().map_err(|e| fault(&e))?;
-    let _asks = asking(folder);
-    match fs::create_dir(folder) {
+    match reach::make(folder) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(fault(&e)),
     }
-    if !usable(folder, source) {
+    let usable = usable(folder, source);
+    if reach::silent(folder) {
+        return Err(Fault::Silent);
+    }
+    if !usable {
         return Err(Fault::BadName);
     }
     let mark = Mark {
@@ -137,8 +146,11 @@ pub(crate) fn prepare(folder: &Path, source: &Path) -> Result<(), Fault> {
         source: source.into(),
     };
     let text = serde_json::to_vec(&mark).unwrap_or_default();
-    let mut o = OpenOptions::new();
-    match o.write(true).create_new(true).open(folder.join(MARKER)) {
+    let new = Open::with(
+        &folder.join(MARKER),
+        OpenOptions::new().write(true).create_new(true),
+    );
+    match new {
         Ok(mut f) => f.write_all(&text).map_err(|e| fault(&e)),
         // from an earlier run; a read-only disk is noticed with the first file
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),

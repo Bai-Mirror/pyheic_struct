@@ -3,10 +3,9 @@
 //! tried beside the work, and what could not be cleaned is told.
 use crate::ask::asking;
 use crate::job::{Entry, Inner, Job, State};
-use crate::{Control, dest, lock, names, reading, stale};
+use crate::{Control, dest, lock, names, reach, reading, stale};
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -105,6 +104,7 @@ impl Job {
             let old: Vec<Half> = g.halves.iter().filter(here).cloned().collect();
             (g.begun().collect::<Vec<_>>(), old)
         };
+        let _work = reach::begin(&self.lately);
         let mut seen = BTreeSet::new();
         for h in &now {
             clean(h, &mut seen, true);
@@ -147,6 +147,7 @@ impl Job {
         }
         let _over = Over;
         let _reads = reading();
+        let _work = reach::begin(&self.lately);
         for h in list {
             let folders: Vec<PathBuf> = h.folders.iter().map(|(f, _)| real(f)).collect();
             let Some(_turf) = Turf::sweep(folders) else {
@@ -203,14 +204,13 @@ impl Job {
 
 /// `movies`: also movies without their photo. Only where the batch has been all the time.
 fn clean(h: &Half, seen: &mut BTreeSet<PathBuf>, movies: bool) -> Swept {
-    let _asks = asking(h.place());
     if h.beside() {
-        if !h.folders.iter().all(|(f, _)| f.is_dir()) {
+        if !h.folders.iter().all(|(f, _)| reach::is_dir(f)) {
             return Swept::Not;
         }
     } else if !dest::is_marked(&h.root) {
         // deleted by the user, or is its disk away?
-        return match gone(&h.root) && h.root.parent().is_some_and(Path::is_dir) {
+        return match reach::gone(&h.root) && h.root.parent().is_some_and(reach::is_dir) {
             true => Swept::Clean,
             false => Swept::Not,
         };
@@ -219,19 +219,17 @@ fn clean(h: &Half, seen: &mut BTreeSet<PathBuf>, movies: bool) -> Swept {
     let mut unsure = Vec::new();
     for (folder, files) in &h.folders {
         // asked first, because whoever has a pen cannot be told to end
-        let temporary = || -> std::io::Result<bool> {
-            let list = match fs::read_dir(folder) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        let temporary = || -> std::io::Result<Vec<PathBuf>> {
+            let list = match reach::list(folder) {
+                Err(_) if reach::gone(folder) => return Ok(vec![]),
                 l => l?,
             };
-            for e in list {
-                let name = e?.file_name();
-                let name = name.to_string_lossy();
-                if name.starts_with(".stillmoves-") && name.ends_with(".part") {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
+            let mut all: Vec<_> = list.iter().map(|e| e.file_name()).collect();
+            all.retain(|n| {
+                let n = n.to_string_lossy();
+                n.starts_with(".stillmoves-") && n.ends_with(".part")
+            });
+            Ok(all.iter().map(|n| folder.join(n)).collect())
         };
         let Ok(some) = temporary() else {
             all = false;
@@ -240,21 +238,31 @@ fn clean(h: &Half, seen: &mut BTreeSet<PathBuf>, movies: bool) -> Swept {
         let Ok(_pen) = crate::pen() else {
             return Swept::Not;
         };
-        if some && seen.insert(folder.clone()) {
-            let _ = motion_core::remove_leftovers(folder, Duration::ZERO);
-            all &= matches!(temporary(), Ok(false));
+        if !some.is_empty() && seen.insert(folder.clone()) {
+            for f in some {
+                // as the converter does it: only files, and none from the future
+                let old = |m: std::fs::Metadata| {
+                    m.is_file() && m.modified().is_ok_and(|t| t.elapsed().is_ok())
+                };
+                if reach::meta(&f).is_ok_and(old) {
+                    let _ = reach::remove(&f);
+                }
+            }
+            all &= temporary().is_ok_and(|l| l.is_empty());
         }
         if let ([movie, photo], true) = (&**files, h.fresh)
-            && gone(photo)
+            && reach::gone(photo)
             && made_here(movie)
         {
             if movies {
-                all &= fs::remove_file(movie).is_ok();
+                all &= reach::remove(movie).is_ok();
             } else {
                 unsure.push(movie.clone());
             }
         }
     }
+    // what nobody could look at is not clean
+    all &= !reach::silent(h.place());
     match all {
         true if unsure.is_empty() => Swept::Clean,
         true => Swept::Unsure(unsure),
@@ -262,16 +270,12 @@ fn clean(h: &Half, seen: &mut BTreeSet<PathBuf>, movies: bool) -> Swept {
     }
 }
 
-fn gone(p: &Path) -> bool {
-    p.symlink_metadata()
-        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-}
-
 /// The converter's own identifiers are UUIDs of version 8; phones make version 4. So a movie that somebody else
 /// put under this name is never touched.
 fn made_here(movie: &Path) -> bool {
-    movie.symlink_metadata().is_ok_and(|m| m.is_file())
-        && motion_core::inspect_video_file(movie).is_ok_and(|v| {
+    let look = |f: reach::Source| motion_core::inspect_video_source(&f);
+    reach::meta(movie).is_ok_and(|m| m.is_file())
+        && reach::Source::open(movie).and_then(look).is_ok_and(|v| {
             v.content_id
                 .is_some_and(|id| id.as_bytes().get(14) == Some(&b'8'))
         })
@@ -279,11 +283,10 @@ fn made_here(movie: &Path) -> bool {
 
 /// Where this really is, also if it is still to be made.
 fn real(p: &Path) -> PathBuf {
-    let _asks = asking(p);
-    if let Ok(p) = dunce::canonicalize(p) {
+    if let Ok(p) = reach::real(p) {
         return p;
     }
-    match (p.parent().map(dunce::canonicalize), p.file_name()) {
+    match (p.parent().map(reach::real), p.file_name()) {
         (Some(Ok(up)), Some(name)) => up.join(name),
         _ => p.into(),
     }

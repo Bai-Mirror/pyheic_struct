@@ -372,7 +372,7 @@
     var w = S.waiting; if (!w) { return ''; }
     var two = w.folders.length > 1, work = S.stage === 'working' || S.stage === 'finished', s = live('wait', num(w.secs));
     return banner('warning', two ? t('这两个文件夹里，有一个没有回应', 'One of these two folders does not answer') : t('这个文件夹没有回应', 'This folder does not answer'),
-      w.folders.map(path).join('') + t('已经等了 ' + s + ' 秒。看看网络、插头和电源。它一有回应，就会自己接着来。一直没有的话，要等系统放弃，可能要几分钟，到时这里会说明。', 'Waiting for ' + s + ' s. Check the network, the plug and the power. Once it answers, this goes on by itself. If it never does, the system has to give up first, which may take minutes; then you will be told here.') +
+      w.folders.map(path).join('') + t('已经等了 ' + s + ' 秒。看看网络、插头和电源。它一有回应，就会自己接着来。一直没有的话，只能等系统自己放弃，可能要好几分钟，有时更久，到时这里会说明。', 'Waiting for ' + s + ' s. Check the network, the plug and the power. Once it answers, this goes on by itself. If it never does, only the system can give up. That may take several minutes, sometimes longer; then you will be told here.') +
       (work ? t('做完的都记下了。', ' What is done is noted.') : S.stage === 'scanning' ? t('现在只是在看，没有改动文件。不想等，可以先关掉窗口。', ' It is only looking and has changed nothing. If you do not want to wait, you can close the window.') : ''));
   }
   function workingView() {
@@ -418,7 +418,7 @@
       var clean = S.halves.length || S.unsure.length ? '' : t('没有留下半截的新文件。', 'No half-written files are left. ');
       var x = {
         dest_denied: [t('新文件夹写不进去', 'The new folder cannot be written to'), t('新文件夹写不进去：没权限', 'No permission to write there'), O + t(clean + '换个地方放，再接着转。', ' ' + clean + 'Choose another place and go on.'), t('换个地方再试', 'Choose Another Place…'), t('再试一次', 'Try Again')],
-        dest_gone: [t('放新文件的地方不见了', 'The new folder is gone'), t('可能是盘拔掉了，或者文件夹被移走了', 'The disk may be unplugged, or the folder was moved'), O + t('把盘接回来接着转，或者换个地方放剩下的。', ' Connect the disk again, or put the rest somewhere else.'), t('换个地方接着转', 'Put the Rest Elsewhere…'), t('接好了，接着转', 'It Is Back, Go On')],
+        dest_gone: [t('放新文件的地方不见了', 'The new folder is gone'), t('可能是盘拔掉了，网络断了，或者文件夹被移走了', 'The disk may be unplugged, the network down, or the folder moved'), O + t('把盘或网络接回来，再接着转，或者换个地方放剩下的。', ' Connect the disk or the network again and go on, or put the rest somewhere else.'), t('换个地方接着转', 'Put the Rest Elsewhere…'), t('接好了，接着转', 'It Is Back, Go On')],
         disk_full: [t('磁盘满了，先停一下', 'The disk is full'), t('新文件夹所在的盘没地方了', 'No space left where the new files go'), safe() + t(clean + O + '腾出大约 ' + bytes(T.bytes_left) + '，或者换个地方放，再接着转。', clean + O + ' Free about ' + bytes(T.bytes_left) + ', or put the rest elsewhere.'), t('换个地方接着转', 'Put the Rest Elsewhere…'), t('腾好了，接着转', 'Made Space, Go On')]
       }[why];
       return stage(kicker(T.done ? stop : t(photos(T.total) + (T.total === 1 ? '，还没转。' : '，一张都还没转。'), plural(T.total, 'The one photo is not converted yet.', 'None of the ' + photos(T.total) + ' yet.'))) + h1(x[0]) + (T.done ? reached('danger', text) : '') + banner('danger', x[1], x[2], 'alert') + well(t('放新文件的地方', 'Place for the new files'), dst) + actions(btn('primary', x[3], act('dest')), btn('outline', x[4], act('start')), here), side);
@@ -441,7 +441,7 @@
     if (why === 'source_gone' || why === 'source_denied' || why === 'journal') {
       var y = why === 'journal' ? [t('记不了账，先停一下', 'Cannot keep notes'), t('这台电脑自己的盘可能满了', 'This computer’s own disk may be full'), t('照样要记下' + (left ? '转' : '做') + '到了哪一张。腾出一点地方，再' + on + '。' + safe() + O, 'Still Moves has to note how far it got. Free some space, then go on. ' + O), t('腾好了，' + on, 'Made Space, Go On')]
         : why === 'source_denied' ? [t('原片现在看不了', 'The originals cannot be looked at'), t('可能没有权限打开那个文件夹，也可能是和那边的连接断了', 'Access to the folder may be denied, or the connection to it lost'), safe() + t('看不了的原片没有再动。等那个文件夹能打开了，再' + on + '。', 'Originals that cannot be looked at are left alone. Once that folder can be opened again, go on.'), t('能打开了，' + on, 'It Opens Again, Go On')]
-        : [t('原片所在的地方不见了', 'The originals are gone'), t('可能是盘拔掉了，或者文件夹被移走了', 'The disk may be unplugged, or the folder was moved'), safe() + t('把盘接回来，再' + on + '。', 'Connect the disk again, then go on.'), t('接好了，' + on, 'It Is Back, Go On')];
+        : [t('原片所在的地方不见了', 'The originals are gone'), t('可能是盘拔掉了，网络断了，或者文件夹被移走了', 'The disk may be unplugged, the network down, or the folder moved'), safe() + t('把盘或网络接回来，再' + on + '。', 'Connect the disk or the network again, then go on.'), t('接好了，' + on, 'It Is Back, Go On')];
       return stage(kicker(stop) + h1(y[0]) + reached('danger', text) + banner('danger', y[1], y[2], 'alert') + (why === 'journal' ? '' : why === 'source_denied' && S.shut ? well(t('看不了的是这个文件夹', 'This folder cannot be looked at'), S.shut) : well(t('原片在', 'Originals'), S.source)) + actions(btn('primary', y[3], act('start'), 'play'), here), side);
     }
     return stage(kicker(t('停在这里也没关系，转好的都能用。', 'It is fine to stop here. Everything converted so far can be used.')) + h1(t('已暂停', 'Paused')) + reached('', text) + actions(btn('primary', go, act('start'), 'play'), here, kbd(W.pause)), side);

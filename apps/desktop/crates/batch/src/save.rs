@@ -1,0 +1,189 @@
+//! Gives new files their names. The converter plans what is to be written and checks the plan against the originals,
+//! see [`motion_core::plan_iphone`]; here it is written to a temporary file (`.stillmoves-….part`), read back and
+//! compared with the plan, and only then gets its real name, as [`motion_core::to_iphone_file`] does it. The
+//! difference: a disk that the system has given up on is not asked again, and nothing is taken back there. What has
+//! its real name is complete, and the photo comes last, so the next run can tell what there is.
+use crate::reach::{self, Open, Source};
+use motion_core::{Error, Outcome, Output, Report, Source as _, ToIphone, ToSamsung};
+use sha2::{Digest, Sha256};
+use std::fs::OpenOptions;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub(crate) struct Saved {
+    pub outcome: Outcome,
+    /// Only for iPhone pairs.
+    pub content_id: Option<String>,
+    pub report: Report,
+    /// Of every file, as it was read back.
+    pub sums: Vec<String>,
+}
+
+pub(crate) fn iphone(photo: &Path, [video, still]: [&Path; 2]) -> motion_core::Result<Saved> {
+    let src = Source::open(photo)?;
+    let p = motion_core::plan_iphone(&src, &ToIphone::default())?;
+    let (outcome, sums) = save(&[(&p.video, video), (&p.still, still)])?;
+    Ok(Saved {
+        outcome,
+        content_id: Some(p.content_id),
+        report: p.report,
+        sums,
+    })
+}
+
+pub(crate) fn samsung(still: &Path, video: &Path, out: &Path) -> motion_core::Result<Saved> {
+    let (s, v) = (Source::open(still)?, Source::open(video)?);
+    let p = motion_core::plan_samsung(&s, &v, &ToSamsung::default())?;
+    let (outcome, sums) = save(&[(&p.photo, out)])?;
+    Ok(Saved {
+        outcome,
+        content_id: None,
+        report: p.report,
+        sums,
+    })
+}
+
+/// Files to delete unless everything worked.
+#[derive(Default)]
+struct Undo(Vec<PathBuf>);
+impl Drop for Undo {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            // not asked if its disk was given up: then it is cleaned later
+            let _ = reach::remove(p);
+        }
+    }
+}
+
+const BLOCK: usize = 1 << 18;
+
+/// The sum of this file if it is exactly what was planned.
+fn compared(data: &Output<'_>, path: &Path) -> motion_core::Result<Option<String>> {
+    let mut f = Open::old(path)?;
+    let m = f.ask("stat", std::fs::File::metadata)?;
+    if !m.is_file() || m.len() != data.size() {
+        return Ok(None);
+    }
+    let (mut a, mut b) = (vec![0; BLOCK], vec![0; BLOCK]);
+    let mut sum = Sha256::new();
+    let mut at = 0;
+    while at < data.size() {
+        let n = (data.size() - at).min(BLOCK as u64) as usize;
+        let (Some(a), Some(b)) = (a.get_mut(..n), b.get_mut(..n)) else {
+            return Ok(None);
+        };
+        f.read_exact(a)?;
+        data.read_at(at, b)?;
+        if a != b {
+            return Ok(None);
+        }
+        sum.update(a);
+        at += n as u64;
+    }
+    // it must not have grown meanwhile
+    let more = f.read(&mut [0])?;
+    Ok((more == 0).then(|| crate::books::hex(sum.finalize())))
+}
+
+/// Is there already exactly this file? Whatever else is there keeps its name.
+fn existing(data: &Output<'_>, path: &Path) -> motion_core::Result<Option<String>> {
+    match reach::meta(path) {
+        Err(e) if reach::silent(path) => return Err(e.into()),
+        Err(_) => return Ok(None),
+        Ok(_) => {}
+    }
+    match compared(data, path) {
+        Ok(Some(s)) => Ok(Some(s)),
+        Err(e) if reach::silent(path) => Err(e),
+        _ => Err(Error::OutputExists),
+    }
+}
+
+fn save(files: &[(&Output<'_>, &Path)]) -> motion_core::Result<(Outcome, Vec<String>)> {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let mut temps = Undo::default();
+    let mut names: Vec<Option<PathBuf>> = Vec::new();
+    let mut sums = Vec::new();
+    for (data, path) in files {
+        if let Some(sum) = existing(data, path)? {
+            sums.push(sum);
+            names.push(None);
+            continue;
+        }
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        let temp = path.with_file_name(format!(".stillmoves-{}-{n}.part", std::process::id()));
+        let _pen = crate::pen()?;
+        // noted first: it may be there although the system says that it could not be made
+        temps.0.push(temp.clone());
+        let mut f = Open::with(&temp, OpenOptions::new().write(true).create_new(true))?;
+        data.write_to(&mut f as &mut dyn Write)?;
+        f.ask("sync", std::fs::File::sync_all)?;
+        // Windows cannot rename open files
+        drop(f);
+        let same = compared(data, &temp)?;
+        sums.push(same.ok_or(Error::SelfCheck("the result cannot be read back"))?);
+        names.push(Some(temp));
+    }
+    let mut done = Undo::default();
+    let (mut kept, mut new) = (0, 0);
+    for (temp, (data, path)) in names.iter().zip(files) {
+        let Some(temp) = temp else {
+            kept += 1;
+            continue;
+        };
+        match publish(temp, path) {
+            Ok(()) => done.0.push(path.to_path_buf()),
+            // It may have its name all the same: nothing had it before, and nobody else has this content.
+            Err(e) => match existing(data, path) {
+                Ok(Some(_)) => done.0.push(path.to_path_buf()),
+                _ => return Err(e),
+            },
+        }
+        new += 1;
+        sync_folder(path);
+        if reach::silent(path) {
+            return Err(Error::Io("no answer".into()));
+        }
+    }
+    done.0.clear();
+    let outcome = match (kept, new) {
+        (_, 0) => Outcome::AlreadyDone,
+        (0, _) => Outcome::Written,
+        _ => Outcome::Resumed,
+    };
+    Ok((outcome, sums))
+}
+
+/// Give a finished file its name in one step, unless the name is taken.
+fn publish(temp: &Path, path: &Path) -> motion_core::Result<()> {
+    for way in [reach::rename_new, reach::link] {
+        match way(temp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists || reach::silent(path) => {
+                return Err(e.into());
+            }
+            // this file system cannot do it
+            Err(_) => {}
+        }
+    }
+    // Memory cards (FAT) know neither way. The name can only be taken between these two lines.
+    match reach::meta(path) {
+        Ok(_) => return Err(Error::OutputExists),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        Err(_) => {}
+    }
+    Ok(reach::rename(temp, path)?)
+}
+
+/// Make the new name survive a power cut, where the system offers a way.
+fn sync_folder(path: &Path) {
+    #[cfg(unix)]
+    if let Some(dir) = path.parent()
+        && let Ok(d) = Open::old(dir)
+    {
+        let _ = d.ask("sync", std::fs::File::sync_all);
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}

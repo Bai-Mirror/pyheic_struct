@@ -1,12 +1,12 @@
 //! Two small lists that outlive a batch: which originals have results in a new folder, and which Live Photos
 //! Photos already has. Lines are only ever added; one that a crash cut off is skipped.
-use crate::ask::{asking, near};
 use crate::job::{Finished, Note};
+use crate::reach::{self, Open};
 use crate::{lock, names};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
@@ -15,19 +15,17 @@ use std::sync::{Condvar, Mutex};
 pub const RESULTS: &str = ".stillmoves-results";
 pub const IMPORTED: &str = ".stillmoves-imported";
 
-fn hex(d: impl AsRef<[u8]>) -> String {
+pub(crate) fn hex(d: impl AsRef<[u8]>) -> String {
     d.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// SHA-256 of a file's content.
 pub(crate) fn sum(p: &Path) -> std::io::Result<String> {
-    let asks = near(p);
-    let mut f = File::open(p)?;
+    let mut f = Open::old(p)?;
     let mut buf = vec![0; 1 << 18];
     let mut h = Sha256::new();
     loop {
         let n = f.read(&mut buf)?;
-        asks.going();
         if n == 0 {
             return Ok(hex(h.finalize()));
         }
@@ -72,15 +70,17 @@ pub(crate) fn intact(files: &[&Path], sums: &[String]) -> bool {
 
 fn append(path: &Path, line: &str, durable: bool) -> std::io::Result<()> {
     let _pen = crate::pen()?;
-    let _asks = near(path);
-    let mut f = OpenOptions::new().append(true).create(true).open(path)?;
-    let len = f.metadata()?.len();
+    let mut f = Open::with(path, OpenOptions::new().append(true).create(true))?;
+    let len = f.ask("stat", std::fs::File::metadata)?.len();
     // A newline first, too: a line that a crash cut off must not swallow this one.
     if let Err(e) = f.write_all(format!("\n{line}\n").as_bytes()) {
-        let _ = f.set_len(len);
+        let _ = f.ask("cut", |f| f.set_len(len));
         return Err(e);
     }
-    if durable { f.sync_data() } else { Ok(()) }
+    match durable {
+        true => f.ask("sync", std::fs::File::sync_data),
+        false => Ok(()),
+    }
 }
 
 /// A finished result below the new folder.
@@ -122,9 +122,8 @@ impl Results {
         if root.as_os_str().is_empty() {
             return Self::default();
         }
-        let _asks = asking(root);
         let path = root.join(RESULTS);
-        let text = fs::read(&path).unwrap_or_default();
+        let text = reach::read(&path).unwrap_or_default();
         let lines = text.split(|b| *b == b'\n');
         let map = lines
             .filter_map(|l| serde_json::from_slice::<Made>(l).ok())
@@ -172,10 +171,7 @@ impl Claim<'_> {
             return Earlier::None;
         };
         let files = files(&m);
-        let is_file = |f: &PathBuf| {
-            let _asks = near(f);
-            f.is_file()
-        };
+        let is_file = |f: &PathBuf| reach::is_file(f);
         let there: Vec<bool> = files.iter().map(is_file).collect();
         let list = files.iter().zip(&m.sums).zip(&there);
         let spoiled: Vec<PathBuf> = list
@@ -231,6 +227,7 @@ pub(crate) struct Imported {
 
 impl Imported {
     pub fn load(book: PathBuf) -> Self {
+        let _own = reach::apart();
         let mut s = Self {
             book: book.clone(),
             ..Self::default()
@@ -250,6 +247,7 @@ impl Imported {
     /// Also what a new folder remembers itself, in case the program's own book was lost. The other way round, too:
     /// what is learned here goes into the program's book, because the folder may be the next to disappear.
     pub fn learn(&mut self, here: &Self) {
+        let _own = reach::apart();
         for (mark, ids) in [('+', &here.done), ('?', &here.unsure)] {
             for id in ids {
                 let known = match mark {
@@ -264,9 +262,8 @@ impl Imported {
         }
     }
     fn read(&mut self, path: &Path) {
-        let _asks = near(path);
         // line by line: one that is garbage costs itself and nothing else
-        let text = fs::read(path).unwrap_or_default();
+        let text = reach::read(path).unwrap_or_default();
         for l in text.split(|b| *b == b'\n') {
             let l = std::str::from_utf8(l).unwrap_or_default();
             let mut c = l.chars();
@@ -295,7 +292,9 @@ impl Imported {
     /// In the program's own book. The one in the folder is written by [`also`], while nothing is locked.
     pub fn mark(&mut self, mark: char, id: &str) -> std::io::Result<()> {
         let line = format!("{mark}{id}");
+        let own = reach::apart();
         append(&self.book, &line, mark != '-')?;
+        drop(own);
         self.apply(Some(mark), id);
         Ok(())
     }

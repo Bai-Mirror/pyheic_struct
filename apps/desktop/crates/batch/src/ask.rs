@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 /// A disk that sleeps, or a slow network, needs a few seconds.
 const PATIENCE: Duration = Duration::from_secs(5);
 /// The least that a disk reads and writes in a second, in bytes.
-const SLOW: u64 = 4 << 20;
+pub(crate) const SLOW: u64 = 4 << 20;
 /// One question after the other to a disk that is away: so soon after the last one, it is still the same wait.
 const SOON: Duration = Duration::from_secs(1);
 
@@ -65,11 +65,25 @@ pub(crate) struct Asking(Option<u64>);
 
 /// The disk of a folder, by its name alone: a drive or a share on Windows, and what is in `/Volumes` on the Mac.
 fn disk(p: &Path) -> PathBuf {
+    #[cfg(any(test, feature = "testing"))]
+    if let Some(d) = lock(&DISKS).iter().find(|d| p.starts_with(d)) {
+        return d.clone();
+    }
     let most = if p.starts_with("/Volumes") { 3 } else { 1 };
     p.components().take(most).collect()
 }
+pub(crate) fn same_disk(a: &Path, b: &Path) -> bool {
+    disk(a) == disk(b)
+}
+/// Is this on the disk that the system runs from? Only a Mac shows that by its name.
+pub(crate) fn own_disk(p: &Path) -> bool {
+    cfg!(unix) && disk(p) == Path::new("/")
+}
+/// Folders that are disks of their own for a test.
+#[cfg(any(test, feature = "testing"))]
+pub static DISKS: Mutex<Vec<PathBuf>> = Mutex::new(vec![]);
 fn same(a: &[PathBuf], b: &[PathBuf]) -> bool {
-    a.iter().any(|a| b.iter().any(|b| disk(a) == disk(b)))
+    a.iter().any(|a| b.iter().any(|b| same_disk(a, b)))
 }
 
 /// Something small is asked about this folder, or something in it.
@@ -115,16 +129,6 @@ pub(crate) fn taking(folders: &[&Path], bytes: u64) -> Asking {
     me
 }
 
-impl Asking {
-    /// Something has come: the disk is there.
-    pub fn going(&self) {
-        let mut g = lock(&ALL);
-        if let Some(o) = g.now.iter_mut().find(|o| Some(o.id) == self.0) {
-            o.began = Instant::now();
-            (o.since, o.after) = (o.began, PATIENCE);
-        }
-    }
-}
 impl Drop for Asking {
     fn drop(&mut self) {
         let mut g = lock(&ALL);
@@ -133,9 +137,18 @@ impl Drop for Asking {
         };
         let o = g.now.swap_remove(k);
         let ended = Instant::now();
-        g.last.retain(|s| !same(&s.folders, &o.folders));
+        // says nothing about the other disk, if there were two
+        for s in &mut g.last {
+            s.folders
+                .retain(|f| !same(std::slice::from_ref(f), &o.folders));
+        }
+        g.last.retain(|s| !s.folders.is_empty());
         // an answer at last, or the system has given up: the next question shows which
         if ended.duration_since(o.began) >= o.after {
+            // whoever began to wait for it meanwhile is part of the same wait
+            for n in g.now.iter_mut().filter(|n| same(&n.folders, &o.folders)) {
+                n.since = n.since.min(o.since);
+            }
             g.last.push(Silent {
                 since: o.since,
                 ended,
@@ -222,40 +235,49 @@ mod tests {
         let (small, large) = (asking(p), taking(&[p], 100 << 20));
         later(Duration::from_secs(20));
         assert_eq!((told(&small), told(&large)), (true, false));
-        small.going();
-        assert!(!told(&small));
-        later(Duration::from_secs(20));
-        assert_eq!((told(&small), told(&large)), (true, true));
-        for (file, f) in [
-            (include_str!("books.rs"), "fn sum("),
-            (include_str!("scan.rs"), "\nfn walk("),
-        ] {
-            let body = file.split(f).nth(1).unwrap().split("\n}\n").next();
-            assert!(body.unwrap().contains("asks.going()"), "{f}");
-        }
+    }
+
+    /// Two folders were asked about at once. When one answers, the other is still as silent as it was; and who began
+    /// to wait for that one later is part of the same wait.
+    #[test]
+    fn one_disk_does_not_answer_for_the_other() {
+        let (nas, usb) = (
+            Path::new("/Volumes/stillmoves-n/a"),
+            Path::new("/Volumes/stillmoves-u/a"),
+        );
+        let since = |p: &Path| {
+            let g = lock(&ALL);
+            let all = g.now.iter().filter(|o| o.folders.contains(&p.into()));
+            all.map(|o| o.since).min().unwrap()
+        };
+        let both = taking(&[usb, nas], 0);
+        let began = since(nas);
+        later(Duration::from_secs(100));
+        let began = began.checked_sub(Duration::from_secs(100)).unwrap();
+        let second = asking(nas);
+        assert!(since(nas) == began);
+        drop(both);
+        assert!(since(nas) == began, "the second one began again");
+        later(Duration::from_secs(100));
+        let began = began.checked_sub(Duration::from_secs(100)).unwrap();
+        drop(second);
+        let quick = asking(usb);
+        drop(quick);
+        let next = asking(nas);
+        assert!(since(nas) == began, "the count went back");
+        drop(next);
+        let after = asking(nas);
+        assert!(since(nas) > began, "it has answered");
+        drop(after);
     }
 
     /// Every function that asks a disk says so, or is only called by one that has.
     #[test]
     fn whoever_asks_a_disk_says_where() {
         let below = [
-            // what a file system has told already, or no file of the user
             ("fn open(", "the program's own notes"),
             ("fn begin_with(", "the program's own notes"),
             ("fn forget(", "the program's own notes"),
-            // the caller says it
-            (
-                "fn writable(",
-                "of `dest_trouble`, and of who looks for a place",
-            ),
-            ("fn free_space(", "of who looks for a place"),
-            ("fn propose(", "of who looks for a place"),
-            ("fn inside(", "of `propose`, and of who looks for a place"),
-            ("fn usable(", "of `prepare`, and of who looks for a place"),
-            ("fn closer(", "of `look`"),
-            ("fn same_time(", "of `finish`"),
-            ("fn gone(", "of `clean`"),
-            ("fn made_here(", "of `clean`"),
         ];
         let calls = [
             "fs::read",
@@ -279,6 +301,9 @@ mod tests {
         ];
         let mut used = Vec::new();
         let mut silent = Vec::new();
+        // What the system has given up on is only left alone if every question goes the same way, so nobody else asks
+        // by himself, but for the program's own notes.
+        let own = [include_str!("job.rs"), include_str!("reach.rs")];
         for file in [
             include_str!("after.rs"),
             include_str!("books.rs"),
@@ -286,12 +311,29 @@ mod tests {
             include_str!("disk.rs"),
             include_str!("halves.rs"),
             include_str!("job.rs"),
+            include_str!("reach.rs"),
             include_str!("run.rs"),
+            include_str!("save.rs"),
             include_str!("scan.rs"),
         ] {
             let code = file.split("\nmod tests").next().unwrap();
             let lines = code.lines().filter(|l| !l.trim_start().starts_with("//"));
-            let code = lines.collect::<Vec<_>>().join("\n");
+            // these say it themselves, and what they return is asked about nothing
+            let mut code = lines.collect::<Vec<_>>().join("\n");
+            for own in [
+                "reach::is_dir",
+                "reach::is_file",
+                "m.is_dir()",
+                "m.is_file()",
+            ]
+            .into_iter()
+            .chain(["t.is_dir()", "t.is_file()", "meta.is_file()"])
+            {
+                code = code.replace(own, "");
+            }
+            for c in calls.iter().filter(|c| **c != "OpenOptions::new") {
+                assert!(own.contains(&file) || !code.contains(c), "by itself: {c}");
+            }
             let mut at: Vec<usize> = code.match_indices("fn ").map(|m| m.0).collect();
             at.retain(|i| *i == 0 || code[..*i].ends_with([' ', '\n']));
             at.push(code.len());
@@ -303,7 +345,15 @@ mod tests {
                     used.push(b.0);
                     continue;
                 }
-                let says = ["asking(", "near(", "taking("];
+                let says = [
+                    "asking(",
+                    "near(",
+                    "taking(",
+                    "file(\"",
+                    "folder(\"",
+                    "Open::with(",
+                    "Self::with(",
+                ];
                 if !says.iter().any(|s| part[..first].contains(s)) {
                     silent.push(part.lines().next().unwrap().to_string());
                 }
