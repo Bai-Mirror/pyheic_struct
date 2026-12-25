@@ -6,6 +6,7 @@
 use crate::reach::{self, Open, Source};
 use motion_core::{Error, Outcome, Output, Report, Source as _, ToIphone, ToSamsung};
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -56,6 +57,30 @@ impl Drop for Undo {
     }
 }
 
+/// Temporary files, and whether they have got their real name instead.
+#[derive(Default)]
+struct Temps(Vec<(PathBuf, bool)>);
+impl Drop for Temps {
+    fn drop(&mut self) {
+        for (p, moved) in &self.0 {
+            let Err(e) = reach::remove(p) else { continue };
+            // it is also not found while its disk is away, and that may be back in a moment
+            let missing = reach::missing(&e) && (*moved || reach::absent(p));
+            // if its disk was given up, this photo is not finished, and that is known already
+            if !missing && !reach::silent(p) {
+                LEFT.with_borrow_mut(|l| l.push(p.clone()));
+            }
+        }
+    }
+}
+thread_local! {
+    static LEFT: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+}
+/// Temporary files that this thread could not delete. Another program may have them open, such as a virus scanner.
+pub(crate) fn left() -> Vec<PathBuf> {
+    LEFT.take()
+}
+
 const BLOCK: usize = 1 << 18;
 
 /// The sum of this file if it is exactly what was planned.
@@ -102,7 +127,7 @@ fn existing(data: &Output<'_>, path: &Path) -> motion_core::Result<Option<String
 
 fn save(files: &[(&Output<'_>, &Path)]) -> motion_core::Result<(Outcome, Vec<String>)> {
     static COUNT: AtomicU64 = AtomicU64::new(0);
-    let mut temps = Undo::default();
+    let mut temps = Temps::default();
     let mut names: Vec<Option<PathBuf>> = Vec::new();
     let mut sums = Vec::new();
     for (data, path) in files {
@@ -115,7 +140,7 @@ fn save(files: &[(&Output<'_>, &Path)]) -> motion_core::Result<(Outcome, Vec<Str
         let temp = path.with_file_name(format!(".stillmoves-{}-{n}.part", std::process::id()));
         let _pen = crate::pen()?;
         // noted first: it may be there although the system says that it could not be made
-        temps.0.push(temp.clone());
+        temps.0.push((temp.clone(), false));
         let mut f = Open::with(&temp, OpenOptions::new().write(true).create_new(true))?;
         data.write_to(&mut f as &mut dyn Write)?;
         f.ask("sync", |f| reach::sync(f, true))?;
@@ -133,7 +158,12 @@ fn save(files: &[(&Output<'_>, &Path)]) -> motion_core::Result<(Outcome, Vec<Str
             continue;
         };
         match publish(temp, path) {
-            Ok(()) => done.0.push(path.to_path_buf()),
+            Ok(moved) => {
+                for t in temps.0.iter_mut().filter(|t| t.0 == *temp) {
+                    t.1 = moved;
+                }
+                done.0.push(path.to_path_buf());
+            }
             // It may have its name all the same: nothing had it before, and nobody else has this content.
             Err(e) => match existing(data, path) {
                 Ok(Some(_)) => done.0.push(path.to_path_buf()),
@@ -155,11 +185,13 @@ fn save(files: &[(&Output<'_>, &Path)]) -> motion_core::Result<(Outcome, Vec<Str
     Ok((outcome, sums))
 }
 
-/// Give a finished file its name in one step, unless the name is taken.
-fn publish(temp: &Path, path: &Path) -> motion_core::Result<()> {
-    for way in [reach::rename_new, reach::link] {
+type Way = fn(&Path, &Path) -> std::io::Result<()>;
+
+/// Give a finished file its name in one step, unless the name is taken. False if it has the old one as well.
+fn publish(temp: &Path, path: &Path) -> motion_core::Result<bool> {
+    for (way, moves) in [(reach::rename_new as Way, true), (reach::link, false)] {
         match way(temp, path) {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(moves),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists || reach::silent(path) => {
                 return Err(e.into());
             }
@@ -173,7 +205,8 @@ fn publish(temp: &Path, path: &Path) -> motion_core::Result<()> {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
         Err(_) => {}
     }
-    Ok(reach::rename(temp, path)?)
+    reach::rename(temp, path)?;
+    Ok(true)
 }
 
 /// Make the new name survive a power cut, where the system offers a way.

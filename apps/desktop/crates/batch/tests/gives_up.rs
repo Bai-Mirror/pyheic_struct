@@ -233,9 +233,11 @@ fn nobody_waits_twice_for_the_new_folder() {
                 sound(&p, &bin, &want, &[], &say);
             }
         }
+        // how a new file gets its name on a disk that can do everything
+        let given = if as_windows() { "link" } else { "rename" };
         let steps: &[&str] = match kind {
             Kind::Good => &[
-                "meta", "open", "write", "sync", "read", "rename", "date", "remove", "make",
+                "meta", "open", "write", "sync", "read", given, "date", "remove", "make",
             ],
             Kind::Links => &["link", "remove"],
             Kind::Plain => &["rename", "remove"],
@@ -741,7 +743,7 @@ fn the_folder_is_asked_once() {
 #[test]
 fn whatever_fails_slowly_costs_one_photo() {
     let want = pairs();
-    let mut failed = 0;
+    let (mut failed, mut stayed) = (0, 0);
     for done in [false, true] {
         for at in 0.. {
             let (p, _apart, j) = batch("slow-once", trash());
@@ -782,10 +784,27 @@ fn whatever_fails_slowly_costs_one_photo() {
             assert!(t.failed <= 1, "{say}");
             failed += t.failed;
             if end == Stop::Finished {
-                assert_eq!((t.done + t.failed, parts(&p)), (3, 0), "{say}");
+                assert_eq!(t.done + t.failed, 3, "{say}");
+                // a temporary file that is not deleted is known, and deleted later, here or in a new window
+                let left = usize::from(what.starts_with("remove") && !done && parts(&p) > 0);
+                assert_eq!(parts(&p), left, "{say}");
+                assert_eq!(j.part_files().len(), left, "{say}");
+                stayed += left;
+                if left > 0 && at % 2 == 0 {
+                    let _one = sweeping();
+                    assert!(j.sweep(), "{say}");
+                    assert_eq!((parts(&p), j.part_files().len()), (0, 0), "{say}");
+                }
             }
             drop(j);
             let j = Job::open(&p.state()).unwrap().unwrap();
+            {
+                let _one = sweeping();
+                j.sweep();
+            }
+            if end == Stop::Finished {
+                assert_eq!((parts(&p), j.part_files().len()), (0, 0), "{say}");
+            }
             j.check();
             j.retry(&all(), &Control::default()).unwrap();
             let end = work(&j, &Shelf::default(), &bin);
@@ -797,6 +816,203 @@ fn whatever_fails_slowly_costs_one_photo() {
         }
     }
     assert!(failed > 5, "{failed}");
+    // in one step they get their name, and nothing has to be deleted
+    assert_eq!(stayed > 3, as_windows(), "{stayed}");
+}
+
+/// Another program has a temporary file open, or its disk is away when it is to be deleted. The photo is finished, and
+/// the file is not forgotten: it goes as soon as that is possible, and with it the folder that was only for Photos.
+#[test]
+fn a_temporary_file_that_stays_is_not_forgotten() {
+    for (case, plan) in [
+        ("soon", trash()),
+        ("later", trash()),
+        ("new window", trash()),
+        ("away", trash()),
+        ("deleted", trash()),
+        ("photos", library()),
+        ("beside", beside()),
+    ] {
+        let p = Place::new("part-stays");
+        let _apart = one_disk(&p);
+        p.put("sub/a.heic", &samsung(1));
+        let j = p.job(plan);
+        let usb = p.top.join("usb");
+        if case == "away" {
+            fs::create_dir(&usb).unwrap();
+            j.set_dest(&usb.join("new")).unwrap();
+        }
+        let (held, n) = (Arc::new(AtomicUsize::new(1)), Arc::new(AtomicUsize::new(0)));
+        let hook = {
+            let (held, n) = (held.clone(), n.clone());
+            play(move |what, f, _| {
+                let part = name(f).ends_with(".part");
+                // as on Windows: a second name, and then the first one is deleted
+                if what == "rename new" {
+                    return Play::Fails {
+                        done: false,
+                        long: false,
+                    };
+                }
+                let tries = match what == "remove" && part {
+                    true => n.fetch_add(1, Ordering::SeqCst),
+                    false => return Play::Go,
+                };
+                let held = held.load(Ordering::SeqCst) == 1;
+                match held && (case != "soon" || tries < 2) {
+                    true => Play::Fails {
+                        done: false,
+                        long: false,
+                    },
+                    false => Play::Go,
+                }
+            })
+        };
+        let (bin, shelf) = (Bin::new(&p), Shelf::default());
+        assert_eq!(work(&j, &shelf, &bin), Stop::Finished, "{case}");
+        let there = |p: &Place| parts_in(&p.top);
+        let _one = sweeping();
+        if case == "soon" {
+            assert_eq!((there(&p), j.part_files().len()), (0, 0));
+            continue;
+        }
+        assert_eq!((there(&p), j.part_files().len()), (2, 1), "{case}");
+        j.sweep();
+        assert_eq!((there(&p), j.part_files().len()), (2, 1), "{case}");
+        held.store(0, Ordering::SeqCst);
+        match case {
+            "away" => {
+                let gone = p.top.join("gone");
+                fs::rename(&usb, &gone).unwrap();
+                assert!(!j.sweep());
+                assert_eq!((there(&p), j.part_files().len()), (2, 1));
+                fs::rename(&gone, &usb).unwrap();
+            }
+            "deleted" => fs::remove_dir_all(p.out()).unwrap(),
+            _ => {}
+        }
+        let j = match case {
+            "new window" | "photos" => {
+                drop(j);
+                Job::open(&p.state()).unwrap().unwrap()
+            }
+            _ => j,
+        };
+        assert!(j.sweep(), "{case}");
+        assert_eq!((there(&p), j.part_files().len()), (0, 0), "{case}");
+        assert_eq!(
+            p.out().exists(),
+            !["photos", "beside", "away", "deleted"].contains(&case),
+            "{case}"
+        );
+        // that is in the notes as well
+        drop(j);
+        let j = Job::open(&p.state()).unwrap().unwrap();
+        assert!(j.part_files().is_empty(), "{case}");
+        drop(hook);
+    }
+}
+
+/// The disk is away in the very moment when a temporary file is to be deleted, and back in the next one. It is not found
+/// then, but it is there.
+#[test]
+fn a_temporary_file_on_a_disk_that_was_away_for_a_moment_goes() {
+    let p = Place::new("part-blink");
+    let _apart = one_disk(&p);
+    p.put("a.heic", &samsung(1));
+    let j = p.job(Plan::default());
+    let (usb, gone, n) = (
+        p.top.join("usb"),
+        p.top.join("gone"),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    fs::create_dir(&usb).unwrap();
+    j.set_dest(&usb.join("new")).unwrap();
+    let hook = {
+        let (usb, gone, n) = (usb.clone(), gone.clone(), n.clone());
+        play(move |what, f, _| {
+            if what == "rename new" {
+                return Play::Fails {
+                    done: false,
+                    long: false,
+                };
+            }
+            if gone.exists() {
+                fs::rename(&gone, &usb).unwrap();
+            }
+            let part = what == "remove" && name(f).ends_with(".part");
+            if part && n.fetch_add(1, Ordering::SeqCst) < 2 {
+                fs::rename(&usb, &gone).unwrap();
+            }
+            Play::Go
+        })
+    };
+    assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+    drop(hook);
+    assert_eq!((n.load(Ordering::SeqCst), parts_in(&usb)), (4, 0));
+    assert!(j.part_files().is_empty() && usb.join("new/a.HEIC").exists());
+}
+fn parts_in(folder: &Path) -> usize {
+    let all = tree(folder).into_keys();
+    all.filter(|f| name(f).ends_with(".part")).count()
+}
+
+/// What a killed program has left cannot be deleted when the work goes on. Everything is finished then, and it is still
+/// known. Something else with such a name is not touched.
+#[test]
+fn what_a_killed_program_left_is_not_forgotten() {
+    let (p, _apart, j) = batch("killed-part", trash());
+    let c = Arc::new(Control::default());
+    let hook = {
+        let c = c.clone();
+        play(move |what, _, _| {
+            if what == "sync" {
+                c.stop();
+            }
+            Play::Go
+        })
+    };
+    assert_eq!(j.run(&c, &mut |_| {}), Stop::Paused);
+    drop((hook, j));
+    // it had begun with all of them
+    let log = p.state().join("batch.jsonl");
+    let text = fs::read_to_string(&log).unwrap();
+    let ended = |l: &&str| {
+        ["done", "ran"]
+            .iter()
+            .any(|t| l.contains(&format!("\"t\":\"{t}\"")))
+    };
+    let text = text
+        .lines()
+        .filter(|l| !ended(l))
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(&log, text + "\n").unwrap();
+    let (half, folder) = (
+        p.out().join(".stillmoves-1-1.part"),
+        p.out().join(".stillmoves-1-2.part"),
+    );
+    fs::write(&half, "half").unwrap();
+    fs::create_dir(&folder).unwrap();
+    let j = Job::open(&p.state()).unwrap().unwrap();
+    let hook = {
+        let half = half.clone();
+        play(move |what, f, _| match what == "remove" && f == half {
+            true => Play::Fails {
+                done: false,
+                long: false,
+            },
+            false => Play::Go,
+        })
+    };
+    assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+    assert!(half.exists());
+    assert_eq!(j.part_files(), [p.out()]);
+    drop((hook, j));
+    let j = Job::open(&p.state()).unwrap().unwrap();
+    let _one = sweeping();
+    assert!(j.sweep() && j.part_files().is_empty());
+    assert!(!half.exists() && folder.is_dir());
 }
 
 /// The same while folders are looked through, and while failed ones are looked at again.
@@ -1149,6 +1365,35 @@ fn a_pause_counts_while_folders_are_asked() {
         (asked.load(Ordering::SeqCst), counts(&j)),
         (1, (0, 0, 3, 0))
     );
+}
+
+/// The new folder does not answer any more, and the user pauses while it is asked whether it is there. That is a pause:
+/// nobody says that the folder is gone.
+#[test]
+fn a_pause_while_the_new_folder_is_asked_is_a_pause() {
+    for pause in [false, true] {
+        let (p, _apart, j) = batch("pause-new", Plan::default());
+        let c = Arc::new(Control::default());
+        let hook = {
+            let (c, out, bad) = (c.clone(), p.out(), AtomicUsize::new(0));
+            play(move |what, f, _| {
+                if what == "meta" && name(f) == "a.MOV" {
+                    bad.store(1, Ordering::SeqCst);
+                }
+                if bad.load(Ordering::SeqCst) == 0 || !f.starts_with(&out) {
+                    return Play::Go;
+                }
+                if pause && f == out {
+                    c.stop();
+                }
+                LONG
+            })
+        };
+        let want = if pause { Stop::Paused } else { Stop::DestGone };
+        assert_eq!(j.run(&c, &mut |_| {}), want);
+        drop(hook);
+        assert_eq!(counts(&j), (0, 0, 3, 0));
+    }
 }
 
 /// The same if they are asked before anything else, or because a file is not there.

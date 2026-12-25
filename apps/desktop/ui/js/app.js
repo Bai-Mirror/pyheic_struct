@@ -401,9 +401,10 @@
   }
   /* 换过地方：旧地方没转完的，另外找时间清。清不掉就说在哪里。那里也可能有别人放的文件，所以不教人照着样子删 */
   function halfNote() {
-    var n = S.halves.length, u = S.unsure.length;
+    var n = S.halves.length, u = S.unsure.length, p = S.parts.length;
     return (n ? banner('warning', t('以前放新文件的地方，可能还有没转完的半截文件', 'Half-written files may be left in the earlier place'), t('还没能清掉，可能是那里现在看不了。照样开着的时候会一直再试，清掉了这里就不再写。想自己删，只删名字用“.stillmoves-”开头、“.part”结尾的，别的都别动，可能是你自己的。', 'They could not be removed yet; perhaps it cannot be reached now. Still Moves keeps trying while it is open, and once they are gone, this note goes too. If you want to delete them yourself, delete only names that begin with “.stillmoves-” and end with “.part”. Leave everything else alone, it may be yours.')) + '<div class="zy-paths">' + S.halves.map(path).join('') + '</div>' : '') +
-      (u ? banner('secondary', t('有 ' + num(u) + ' 个 MOV 旁边没有照片，照样没动', plural(u, '1 MOV has no photo next to it and was left alone', num(u) + ' MOVs have no photo next to them and were left alone')), t('可能是没转完留下的，也可能是你自己放过去的，分不清，所以都留着。它可能是唯一的一份，删之前先打开看看。', plural(u, 'It', 'Each') + ' may be left from work that was cut off, or you may have put ' + plural(u, 'it', 'them') + ' there yourself. That cannot be told, so nothing was deleted. ' + plural(u, 'It', 'Each') + ' may be the only copy: open it before you delete it.')) + '<div class="zy-paths">' + S.unsure.map(path).join('') + '</div>' : '');
+      (u ? banner('secondary', t('有 ' + num(u) + ' 个 MOV 旁边没有照片，照样没动', plural(u, '1 MOV has no photo next to it and was left alone', num(u) + ' MOVs have no photo next to them and were left alone')), t('可能是没转完留下的，也可能是你自己放过去的，分不清，所以都留着。它可能是唯一的一份，删之前先打开看看。', plural(u, 'It', 'Each') + ' may be left from work that was cut off, or you may have put ' + plural(u, 'it', 'them') + ' there yourself. That cannot be told, so nothing was deleted. ' + plural(u, 'It', 'Each') + ' may be the only copy: open it before you delete it.')) + '<div class="zy-paths">' + S.unsure.map(path).join('') + '</div>' : '') +
+      (p ? banner('secondary', t('放新文件的地方，可能还有没删掉的临时文件', 'Temporary files may be left where the new files went'), t('转好的照片不受影响。可能是别的程序正占着它们，也可能是那里现在看不了。照样开着的时候会一直再试，删掉了这里就不再写。想自己删，只删名字用“.stillmoves-”开头、“.part”结尾的。', 'The converted photos are fine. Perhaps another program has these files open, or the place cannot be reached now. Still Moves keeps trying while it is open, and once they are gone, this note goes too. If you want to delete them yourself, delete only names that begin with “.stillmoves-” and end with “.part”.')) + '<div class="zy-paths">' + S.parts.map(path).join('') + '</div>' : '');
   }
   function stoppedView() {
     var T = S.tally, why = S.stop, at = tallyPct() + '%', left = toGo(), O = originals();
@@ -415,7 +416,7 @@
         actions(btn('primary', t('再试一次', 'Try Again'), act('start')), btn('outline', t('留在文件夹里', 'Leave Them in the Folder'), act('keep')), here), side);
     }
     if (why === 'dest_denied' || why === 'dest_gone' || why === 'disk_full') {
-      var clean = S.halves.length || S.unsure.length ? '' : t('没有留下半截的新文件。', 'No half-written files are left. ');
+      var clean = S.halves.length || S.unsure.length || S.parts.length ? '' : t('没有留下半截的新文件。', 'No half-written files are left. ');
       var x = {
         dest_denied: [t('新文件夹写不进去', 'The new folder cannot be written to'), t('新文件夹写不进去：没权限', 'No permission to write there'), O + t(clean + '换个地方放，再接着转。', ' ' + clean + 'Choose another place and go on.'), t('换个地方再试', 'Choose Another Place…'), t('再试一次', 'Try Again')],
         dest_gone: [t('放新文件的地方不见了', 'The new folder is gone'), t('可能是盘拔掉了，网络断了，或者文件夹被移走了', 'The disk may be unplugged, the network down, or the folder moved'), O + t('把盘或网络接回来，再接着转，或者换个地方放剩下的。', ' Connect the disk or the network again and go on, or put the rest somewhere else.'), t('换个地方接着转', 'Put the Rest Elsewhere…'), t('接好了，接着转', 'It Is Back, Go On')],
@@ -536,7 +537,7 @@
     ]);
     if (!T.done) {
       var one = Object.keys(T.failed_by).length === 1;
-      return stage(kicker(one ? t(photos(T.failed) + (T.failed === 1 ? '，卡在这里。' : '，都卡在同一个地方。'), photos(T.failed) + plural(T.failed, ', for this reason.', ', all for the same reason.')) : t('用了 ' + used + '。', 'Took ' + used + '.')) + h1(T.failed ? t(T.failed === 1 && !open ? '这 1 张没转成' : '一张都没转成', T.failed === 1 && !open ? 'Not converted' : 'None were converted') : t('一张都还没转', 'None converted yet')) + (T.failed ? banner('danger', kindsText(T.failed_by), (S.halves.length ? t('原片没动。', 'The originals are untouched. ') : t('原片没动，也没有留下半截的新文件。', 'The originals are untouched and no half-written files are left. ')) + (one ? problem(Object.keys(T.failed_by)[0])[2] : ''), 'alert') : '') + actions(movable() ? btn('primary', t('换个地方再试', 'Try Another Place…'), act('dest')) : '', T.failed ? btn(movable() ? 'outline' : 'primary', t('看问题清单', 'See the Problems'), act('problems')) : '', rest, btn('', t('换一批', 'Choose Others'), act('reset'))), bill);
+      return stage(kicker(one ? t(photos(T.failed) + (T.failed === 1 ? '，卡在这里。' : '，都卡在同一个地方。'), photos(T.failed) + plural(T.failed, ', for this reason.', ', all for the same reason.')) : t('用了 ' + used + '。', 'Took ' + used + '.')) + h1(T.failed ? t(T.failed === 1 && !open ? '这 1 张没转成' : '一张都没转成', T.failed === 1 && !open ? 'Not converted' : 'None were converted') : t('一张都还没转', 'None converted yet')) + (T.failed ? banner('danger', kindsText(T.failed_by), (S.halves.length || S.parts.length ? t('原片没动。', 'The originals are untouched. ') : t('原片没动，也没有留下半截的新文件。', 'The originals are untouched and no half-written files are left. ')) + (one ? problem(Object.keys(T.failed_by)[0])[2] : ''), 'alert') : '') + actions(movable() ? btn('primary', t('换个地方再试', 'Try Another Place…'), act('dest')) : '', T.failed ? btn(movable() ? 'outline' : 'primary', t('看问题清单', 'See the Problems'), act('problems')) : '', rest, btn('', t('换一批', 'Choose Others'), act('reset'))), bill);
     }
     var first = nextRows().filter(Boolean); first = first.length ? h2(t('接下来', 'What next')) + list(first) : '';
     /* 都转好了，但查的时候就挑出来的那些不能只写在下面的账里 */

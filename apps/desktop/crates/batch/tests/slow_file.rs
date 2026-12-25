@@ -110,7 +110,7 @@ fn begin(p: &Place, case: Case) {
             let j = p.job(trash());
             go(&j);
             drop(j);
-            let i = r#"{"t":"moving","i":1}"#;
+            let i = r#"{"t":"move","i":1}"#;
             let log = p.state().join("batch.jsonl");
             let text = fs::read_to_string(&log).unwrap();
             let i = match text.contains(r#""t":"done""#) {
@@ -130,6 +130,8 @@ struct End {
     stays: BTreeMap<String, String>,
     problems: Vec<(String, Code)>,
     halves: usize,
+    /// Folders with temporary files that are known to be there.
+    parts: usize,
     files: BTreeMap<std::path::PathBuf, Vec<u8>>,
     photos: Vec<String>,
     bin: Vec<String>,
@@ -214,6 +216,7 @@ fn go(
     j.sweep();
     drop(one);
     let rows = j.problems(&all(), 0, 99).rows;
+    let parts = j.part_files().len();
     unhook();
     asked
         .lock()
@@ -223,14 +226,31 @@ fn go(
     files.retain(|f, _| {
         let own = ["state", "trash"].iter().any(|s| f.starts_with(s));
         // what is noted there, and in which order, does not matter
-        !own && !name(f).starts_with(".stillmoves-results")
+        !own && !name(f).starts_with(".stillmoves-results") && !name(f).ends_with(".part")
     });
+    // Nothing is bad any more. If everything is done, no temporary file stays, also none that could not be deleted.
+    if long.is_some() {
+        let _one = sweeping();
+        // it was asked a moment ago, and that counts for a while
+        let j = Job::open(&p.state()).unwrap().unwrap();
+        j.sweep();
+        let left: Vec<_> = tree(&p.top)
+            .into_keys()
+            .filter(|f| name(f).ends_with(".part"))
+            .collect();
+        let over = j.tally().pending == 0;
+        assert!(
+            !over || left.is_empty() && j.part_files().is_empty(),
+            "{case:?} {bad:?}: {left:?}"
+        );
+    }
     End {
         stop,
         said,
         stays: why(&j),
         problems: rows.into_iter().map(|r| (r.name, r.code)).collect(),
         halves: j.half_files().len(),
+        parts,
         files,
         photos: shelf.names(),
         bin: bin.names(),

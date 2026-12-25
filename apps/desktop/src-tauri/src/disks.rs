@@ -85,6 +85,7 @@ const KNOWS: &[&str] = &[
     "go_on",
     "half_files",
     "unsure_files",
+    "part_files",
     "going",
     "hints",
     "hold",

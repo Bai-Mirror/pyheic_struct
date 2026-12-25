@@ -134,7 +134,11 @@ fn life(p: &Play) -> Stop {
     let j = Job::open(&p.state()).unwrap().unwrap();
     j.check();
     j.recheck();
-    j.work(&Control::default(), p, p, &mut |_, _| {})
+    // the program cleans before the work and after it
+    j.sweep();
+    let stop = j.work(&Control::default(), p, p, &mut |_, _| {});
+    j.sweep();
+    stop
 }
 
 #[test]

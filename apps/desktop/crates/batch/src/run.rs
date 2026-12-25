@@ -227,6 +227,8 @@ impl Job {
             }
             run.gate.open();
         }
+        // whatever held them may be done with them by now
+        self.clean_parts(|_| !control.stopped());
         drop(turf);
         let away = run.away.load(Ordering::Relaxed);
         let stop = lock(&run.stop).or(away.then_some(Stop::SourceGone));
@@ -654,11 +656,14 @@ impl Run<'_> {
     }
 
     fn call(&self, t: &Task, files: &[PathBuf]) -> motion_core::Result<Saved> {
-        match (t.e.way, &t.movie, files) {
+        let r = match (t.e.way, &t.movie, files) {
             (Some(Way::Iphone), _, [video, still]) => save::iphone(&t.file, [video, still]),
             (Some(Way::Samsung), Some(movie), [out]) => save::samsung(&t.file, movie, out),
             _ => Err(Error::NotMotionPhoto),
-        }
+        };
+        // noted before the photo is: nobody would look for them after that. If it cannot be, that cannot be either.
+        let _ = self.job.parts(save::left(), vec![]);
+        r
     }
 
     /// The converter does not say which side failed, so look.

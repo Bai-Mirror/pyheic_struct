@@ -450,9 +450,15 @@ pub(crate) fn is_dir(p: &Path) -> bool {
 }
 /// Its disk says that there is nothing of this name. Any other failure says nothing about the file.
 pub(crate) fn gone(p: &Path) -> bool {
-    // Windows also calls it "not found" when the server cannot be found
-    let no = |e: io::Error| e.kind() == ErrorKind::NotFound && answer(&e);
-    meta(p).is_err_and(no)
+    meta(p).is_err_and(|e| missing(&e))
+}
+/// It is not in its folder, and that is there: not only away for now.
+pub(crate) fn absent(p: &Path) -> bool {
+    p.parent().is_some_and(is_dir) && gone(p)
+}
+/// It is not there. Windows also calls it "not found" when the server cannot be found.
+pub(crate) fn missing(e: &io::Error) -> bool {
+    e.kind() == ErrorKind::NotFound && answer(e)
 }
 #[cfg(unix)]
 pub(crate) fn may_write(p: &Path) -> io::Result<()> {

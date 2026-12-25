@@ -804,6 +804,39 @@ fn runs() -> Vec<(String, Make)> {
             }),
         );
     }
+    for paused in [false, true] {
+        add(
+            &format!("a temporary file stays, paused {paused}"),
+            Box::new(move |n| {
+                let p = Place::new(n);
+                fill(&p);
+                assert_eq!(
+                    p.job(folder(true)).run(&Control::default(), &mut |_| {}),
+                    Stop::Finished
+                );
+                // nothing deletes a folder as if it was a file
+                let part = p.out().join(".stillmoves-1-1.part");
+                fs::create_dir(&part).unwrap();
+                let log = p.state().join("batch.jsonl");
+                let line = json!({ "t": "ran", "ms": 0, "left": [part] });
+                let text = fs::read_to_string(&log).unwrap() + &line.to_string() + "\n";
+                fs::write(&log, text).unwrap();
+                let j = Job::open(&p.state()).unwrap().unwrap();
+                let (before, mut bin) = (p.originals(), Bin::new(&p));
+                let c = Arc::new(Control::default());
+                let stops = c.clone();
+                bin.after = Some(Box::new(move |f| {
+                    if paused && name(f) == "a.heic" {
+                        stops.stop();
+                    }
+                }));
+                let stop = j.work(&c, &Shelf::default(), &bin, &mut |_, _| {});
+                j.sweep();
+                assert_eq!(j.part_files(), [p.out()]);
+                Run::new(p, before, End::Ran(j, stop), Some(bin))
+            }),
+        );
+    }
     add(
         "the rest went elsewhere, and the old place is away",
         Box::new(|n| {

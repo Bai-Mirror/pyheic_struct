@@ -271,6 +271,12 @@ pub(crate) enum Line {
     },
     Ran {
         ms: u64,
+        /// Temporary files that could not be deleted, and those that are not there any more. In this line, because
+        /// earlier versions take a line that they do not know for the end of the notes, but not a field.
+        #[serde(default, with = "names::list", skip_serializing_if = "Vec::is_empty")]
+        left: Vec<PathBuf>,
+        #[serde(default, with = "names::list", skip_serializing_if = "Vec::is_empty")]
+        clean: Vec<PathBuf>,
     },
     /// What is pending has to wait. `end`: because the user ended the batch.
     Hold {
@@ -352,6 +358,8 @@ pub(crate) struct Inner {
     pub taken: HashSet<String>,
     /// What may have been left in folders that new files do not go to any more.
     pub halves: Vec<Half>,
+    /// Temporary files that could not be deleted when their photo was finished.
+    pub parts: Vec<PathBuf>,
 }
 
 pub struct Job {
@@ -840,8 +848,16 @@ impl Job {
     }
     pub(crate) fn ran(&self, t: Duration) -> std::io::Result<()> {
         let ms = t.as_millis() as u64;
-        self.record(Line::Ran { ms })?;
+        let (left, clean) = (vec![], vec![]);
+        self.record(Line::Ran { ms, left, clean })?;
         reach::sync(&lock(&self.journal).file, false)
+    }
+    /// These temporary files are still there, or are not any more.
+    pub(crate) fn parts(&self, left: Vec<PathBuf>, clean: Vec<PathBuf>) -> std::io::Result<()> {
+        match left.is_empty() && clean.is_empty() {
+            true => Ok(()),
+            false => self.record(Line::Ran { ms: 0, left, clean }),
+        }
     }
     /// Whatever is pending has to wait until [`Job::take`]. `end`: the user does not want it at all.
     /// Like everything else, that counts only once it is written down.
@@ -1570,7 +1586,15 @@ impl Inner {
             }),
             Line::Set { i, e: new } => set(&mut self.entries, i, &mut |e| *e = new.clone()),
             Line::Counts { counts } => self.counts = counts,
-            Line::Ran { ms } => self.ran += Duration::from_millis(ms),
+            Line::Ran { ms, left, clean } => {
+                self.ran += Duration::from_millis(ms);
+                for p in left {
+                    if !self.parts.contains(&p) {
+                        self.parts.push(p);
+                    }
+                }
+                self.parts.retain(|p| !clean.contains(p));
+            }
             Line::Hold { end } => {
                 self.ended |= end;
                 self.swap(&State::Pending, &State::Left);

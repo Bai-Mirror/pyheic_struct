@@ -134,6 +134,8 @@ pub struct Snapshot {
     halves: Vec<String>,
     /// Movies there without their photo, which may be the user's.
     unsure: Vec<String>,
+    /// Folders with temporary files of finished photos that could not be deleted.
+    parts: Vec<String>,
     source: String,
     /// The folder that cannot be looked into, if that is why it stopped.
     shut: Option<String>,
@@ -175,6 +177,7 @@ impl Snapshot {
             dests: Vec::new(),
             halves: Vec::new(),
             unsure: Vec::new(),
+            parts: Vec::new(),
             source: String::new(),
             shut: None,
             plan,
@@ -208,6 +211,7 @@ impl Snapshot {
         self.dests = j.dests().iter().map(|p| shown(p)).collect();
         self.halves = j.half_files().iter().map(|p| shown(p)).collect();
         self.unsure = j.unsure_files().iter().map(|p| shown(p)).collect();
+        self.parts = j.part_files().iter().map(|p| shown(p)).collect();
         self.source = shown(&j.source());
         self.shut = j.shut().map(|p| shown(&p));
     }
@@ -433,7 +437,8 @@ fn left_over(stage: &Mutex<Stage>) -> Option<Arc<Job>> {
         Stage::Leaving(_) => None,
         s => s.job().cloned(),
     }?;
-    let any = !job.half_files().is_empty() || !job.unsure_files().is_empty();
+    let halves = !job.half_files().is_empty() || !job.unsure_files().is_empty();
+    let any = halves || !job.part_files().is_empty();
     any.then_some(job)
 }
 

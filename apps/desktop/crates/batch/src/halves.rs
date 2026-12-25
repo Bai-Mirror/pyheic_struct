@@ -3,7 +3,7 @@
 //! tried beside the work, and what could not be cleaned is told.
 use crate::ask::asking;
 use crate::job::{Entry, Inner, Job, State};
-use crate::{Control, dest, lock, names, reach, reading, stale};
+use crate::{Control, Where, dest, lock, names, reach, reading, stale};
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -111,12 +111,15 @@ impl Job {
         };
         let _work = self.at_work(None);
         let mut seen = BTreeSet::new();
+        let mut kept = Vec::new();
         for h in &now {
-            clean(h, &mut seen, true);
+            clean(h, &mut seen, true, &mut kept);
         }
+        // the work goes on here, and once it is finished, nobody would look for these any more
+        let _ = self.parts(kept, vec![]);
         // the batch has been elsewhere since, and somebody may have put something here
         for h in old {
-            let end = clean(&h, &mut seen, false);
+            let end = clean(&h, &mut seen, false, &mut Vec::new());
             self.cleaned(&h, end);
         }
     }
@@ -140,13 +143,13 @@ impl Job {
             let due = |h: &&Half| tidied != Some(&h.root) || told(h);
             g.halves.iter().filter(due).cloned().collect()
         };
-        if list.is_empty() {
+        if list.is_empty() && lock(&self.inner).parts.is_empty() {
             return false;
         }
-        let told = || (self.half_files(), self.unsure_files());
+        let told = || (self.half_files(), self.unsure_files(), self.part_files());
         // From the first time on, the page may say that something is left, while this is still waiting. So whatever comes
         // of it is new.
-        let first = !self.swept.swap(true, Ordering::SeqCst);
+        let first = !self.swept.swap(true, Ordering::SeqCst) && !list.is_empty();
         let before = told();
         if BUSY.swap(true, Ordering::SeqCst) {
             return first || before != told();
@@ -159,13 +162,80 @@ impl Job {
             let Some(_turf) = Turf::sweep(folders) else {
                 continue;
             };
-            let end = clean(&h, &mut BTreeSet::new(), false);
+            let end = clean(&h, &mut BTreeSet::new(), false, &mut Vec::new());
             if stale() {
                 break;
             }
             self.cleaned(&h, end);
         }
+        let mut turf = None;
+        self.clean_parts(|folder| {
+            turf = None;
+            turf = Turf::sweep(vec![real(folder)]);
+            turf.is_some() && !stale()
+        });
         first || before != told()
+    }
+
+    /// Tries once more to delete temporary files that could not be deleted, where `may` allows it. Only the very ones
+    /// that were noted.
+    pub(crate) fn clean_parts(&self, mut may: impl FnMut(&Path) -> bool) {
+        let (list, dests) = {
+            let g = lock(&self.inner);
+            (g.parts.clone(), g.dests.clone())
+        };
+        let mut clean = Vec::new();
+        for p in list {
+            let Some(folder) = p.parent() else { continue };
+            // the new folder that it is in, or the one of its original
+            let root = dests.iter().filter(|d| !d.as_os_str().is_empty());
+            let root = root.rev().find(|d| p.starts_with(d));
+            let root = root.map_or(folder, PathBuf::as_path);
+            if !may(folder) {
+                continue;
+            }
+            let file = || reach::meta(&p).is_ok_and(|m| m.is_file());
+            let deleted = reach::is_dir(root) && file() && reach::remove(&p).is_ok();
+            // if the whole folder is gone: deleted by the user, or is its disk away?
+            let up = || reach::gone(root) && root.parent().is_some_and(reach::is_dir);
+            // or only the folder in it
+            let inner = || reach::is_dir(root) && reach::gone(folder);
+            if deleted || reach::absent(&p) || inner() || up() {
+                clean.push((p.clone(), folder.to_path_buf(), root.to_path_buf()));
+            }
+        }
+        if clean.is_empty() {
+            return;
+        }
+        let gone = clean.iter().map(|c| c.0.clone()).collect();
+        if self.parts(vec![], gone).is_err() {
+            return;
+        }
+        // It may have been all that kept a folder of files that Photos has now. Only empty ones go this way.
+        let over = || {
+            let t = self.tally();
+            t.pending + t.left + t.failed == 0
+        };
+        if self.plan().place == Where::Library && over() {
+            for (_, folder, root) in clean {
+                for up in folder
+                    .ancestors()
+                    .take_while(|u| *u != root && u.starts_with(&root))
+                {
+                    if reach::remove_dir(up).is_err() {
+                        break;
+                    }
+                }
+                dest::remove_if_unused(&root);
+            }
+        }
+    }
+
+    /// Folders with such files.
+    pub fn part_files(&self) -> Vec<PathBuf> {
+        let g = lock(&self.inner);
+        let all: BTreeSet<_> = g.parts.iter().filter_map(|p| p.parent()).collect();
+        all.into_iter().map(PathBuf::from).collect()
     }
 
     fn cleaned(&self, h: &Half, end: Swept) {
@@ -209,8 +279,9 @@ impl Job {
     }
 }
 
-/// `movies`: also movies without their photo. Only where the batch has been all the time.
-fn clean(h: &Half, seen: &mut BTreeSet<PathBuf>, movies: bool) -> Swept {
+/// `movies`: also movies without their photo. Only where the batch has been all the time. `kept`: temporary files that
+/// could not be deleted.
+fn clean(h: &Half, seen: &mut BTreeSet<PathBuf>, movies: bool, kept: &mut Vec<PathBuf>) -> Swept {
     if h.beside() {
         if !h.folders.iter().all(|(f, _)| reach::is_dir(f)) {
             return Swept::Not;
@@ -251,8 +322,13 @@ fn clean(h: &Half, seen: &mut BTreeSet<PathBuf>, movies: bool) -> Swept {
                 let old = |m: std::fs::Metadata| {
                     m.is_file() && m.modified().is_ok_and(|t| t.elapsed().is_ok())
                 };
-                if reach::meta(&f).is_ok_and(old) {
-                    let _ = reach::remove(&f);
+                let failed = match reach::meta(&f) {
+                    Ok(m) => old(m) && reach::remove(&f).is_err(),
+                    Err(_) => true,
+                };
+                // it was there a moment ago
+                if failed && !reach::absent(&f) {
+                    kept.push(f);
                 }
             }
             all &= temporary().is_ok_and(|l| l.is_empty());
