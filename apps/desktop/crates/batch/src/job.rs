@@ -662,7 +662,7 @@ impl Job {
         put(&Line::Dest { p: to.into() })?;
         put(&Line::Ready)?;
         let f = w.into_inner().map_err(|e| e.into_error())?;
-        f.sync_all()?;
+        reach::sync(&f, true)?;
         // Windows cannot rename open files
         drop(f);
         fs::rename(&temp, &path)?;
@@ -825,7 +825,7 @@ impl Job {
     pub(crate) fn ran(&self, t: Duration) -> std::io::Result<()> {
         let ms = t.as_millis() as u64;
         self.record(Line::Ran { ms })?;
-        lock(&self.journal).file.sync_data()
+        reach::sync(&lock(&self.journal).file, false)
     }
     /// Whatever is pending has to wait until [`Job::take`]. `end`: the user does not want it at all.
     /// Like everything else, that counts only once it is written down.
@@ -868,13 +868,13 @@ impl Job {
     /// On the disk before the original is touched: a power cut must not make this forgotten.
     pub(crate) fn moving(&self, i: u32) -> std::io::Result<()> {
         self.record(Line::Move { i, went: 0 })?;
-        lock(&self.journal).file.sync_data()
+        reach::sync(&lock(&self.journal).file, false)
     }
 
     /// One of its files is in the trash; that is certain. On the disk before the next one is touched.
     pub(crate) fn went(&self, i: u32, to: &Path) -> std::io::Result<()> {
         self.record(Line::Went { i, p: to.into() })?;
-        lock(&self.journal).file.sync_data()
+        reach::sync(&lock(&self.journal).file, false)
     }
 
     /// Did the user stop here? Then no original moves any more, also not of what is tried again, until they

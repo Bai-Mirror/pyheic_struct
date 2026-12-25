@@ -118,7 +118,7 @@ fn save(files: &[(&Output<'_>, &Path)]) -> motion_core::Result<(Outcome, Vec<Str
         temps.0.push(temp.clone());
         let mut f = Open::with(&temp, OpenOptions::new().write(true).create_new(true))?;
         data.write_to(&mut f as &mut dyn Write)?;
-        f.ask("sync", std::fs::File::sync_all)?;
+        f.ask("sync", |f| reach::sync(f, true))?;
         // Windows cannot rename open files
         drop(f);
         let same = compared(data, &temp)?;
@@ -182,7 +182,7 @@ fn sync_folder(path: &Path) {
     if let Some(dir) = path.parent()
         && let Ok(d) = Open::old(dir)
     {
-        let _ = d.ask("sync", std::fs::File::sync_all);
+        let _ = d.ask("sync", |f| reach::sync(f, true));
     }
     #[cfg(not(unix))]
     let _ = path;

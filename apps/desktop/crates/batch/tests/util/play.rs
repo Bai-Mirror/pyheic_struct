@@ -167,6 +167,7 @@ pub fn name(p: &Path) -> String {
 }
 
 pub struct Place {
+    /// Hooks that are set after this one was made are about files in here, see [`hook`].
     pub top: PathBuf,
     pub src: PathBuf,
 }
@@ -175,6 +176,7 @@ impl Place {
         let top = temp(&format!("f-{n}"));
         let src = top.join("in");
         fs::create_dir(&src).unwrap();
+        HERE.set(Some(top.clone()));
         Self { top, src }
     }
     pub fn put(&self, name: &str, d: &[u8]) -> PathBuf {
@@ -252,6 +254,49 @@ impl Drop for Place {
         self.shut(false);
         let _ = fs::remove_dir_all(&self.top);
     }
+}
+
+type Player = std::sync::Arc<dyn Fn(&str, &Path) -> Play + Send + Sync>;
+static PLAYERS: Mutex<Vec<(PathBuf, Player)>> = Mutex::new(vec![]);
+thread_local! {
+    static HERE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+fn here() -> PathBuf {
+    HERE.with_borrow(|t| t.clone().unwrap_or_default())
+}
+/// What the system says to questions about the last place that this test has made. Other tests go on meanwhile.
+pub fn hook(f: impl Fn(&str, &Path) -> Play + Send + Sync + 'static) {
+    UNSYNCED.store(true, Ordering::Relaxed);
+    let top = here();
+    let mut all = PLAYERS.lock().unwrap();
+    all.retain(|x| x.0 != top);
+    all.push((top, std::sync::Arc::new(f)));
+    drop(all);
+    *PLAYED.lock().unwrap() = Some(std::sync::Arc::new(|what: &str, p: &Path| {
+        let all = PLAYERS.lock().unwrap();
+        let f = all.iter().find(|x| p.starts_with(&x.0));
+        let f = f.map(|x| x.1.clone());
+        drop(all);
+        f.map_or(Play::Go, |f| f(what, p))
+    }));
+}
+/// Real disks again, also after a test has failed.
+pub fn unhook() {
+    let top = here();
+    let mut all = PLAYERS.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|x| x.0 != top);
+}
+/// These folders there are on disks of their own.
+pub fn apart(folders: Vec<PathBuf>) {
+    let top = here();
+    let mut all = DISKS.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|d| !d.starts_with(&top));
+    all.extend(folders);
+}
+/// Only one at a time cleans old folders, and whoever comes second does nothing.
+pub fn sweeping() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub fn look(roots: &[PathBuf]) -> Found {

@@ -234,7 +234,9 @@ fn timed<T>(
     let began = Instant::now();
     #[cfg(any(test, feature = "testing"))]
     let (r, more) = {
-        let play = lock(&PLAYED).clone().map_or(Play::Go, |h| h(what, p));
+        // not locked while it answers
+        let hook = lock(&PLAYED).clone();
+        let play = hook.map_or(Play::Go, |h| h(what, p));
         let long = Duration::from_secs(300);
         match play {
             Play::Go => (f(), Duration::ZERO),
@@ -440,6 +442,22 @@ pub(crate) fn read(p: &Path) -> io::Result<Vec<u8>> {
     let mut all = Vec::new();
     f.read_to_end(&mut all)?;
     Ok(all)
+}
+
+/// A test in which the power stays on does not wait until everything is really on the disk.
+#[cfg(any(test, feature = "testing"))]
+pub static UNSYNCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What is in this file has to survive a power cut. `all`: also its date and the like.
+pub(crate) fn sync(f: &fs::File, all: bool) -> io::Result<()> {
+    #[cfg(any(test, feature = "testing"))]
+    if UNSYNCED.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(());
+    }
+    match all {
+        true => f.sync_all(),
+        false => f.sync_data(),
+    }
 }
 
 /// An open file. Every read and write is a question of its own.

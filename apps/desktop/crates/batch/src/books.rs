@@ -78,7 +78,7 @@ fn append(path: &Path, line: &str, durable: bool) -> std::io::Result<()> {
         return Err(e);
     }
     match durable {
-        true => f.ask("sync", std::fs::File::sync_data),
+        true => f.ask("sync", |f| reach::sync(f, false)),
         false => Ok(()),
     }
 }
