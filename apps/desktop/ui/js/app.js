@@ -431,7 +431,7 @@
     /* 文件夹好好的，只有记着“哪些已经放进照片”的那个文件读不了：不是新文件的事，也不是盘的事 */
     if (why === 'book_unread') {
       return stage(kicker(stop) + h1(t('先不往“照片”里放了', 'Stopped adding to Photos')) + reached('danger', text) + banner('danger', t('记着哪些已放进“照片”的文件读不了', 'The file that notes what is in Photos cannot be read'), bookText() + O, 'alert') + well(t('读不了的是这个文件', 'This file cannot be read'), S.shut) +
-        (S.plan.trash && !S.ended && T.to_move ? '<p class="rn-caption">' + t('这一批选了移走原片：留在文件夹里的话，核对过、能移的原片还是会' + W.toTrash + '。', 'This batch moves originals: if you leave the new files in the folder, originals that are checked and can be moved still go to the ' + W.trash + '.') + '</p>' : '') +
+        (S.plan.trash && !S.ended && (T.to_move || T.not_in_photos) ? '<p class="rn-caption">' + t('这一批选了移走原片：留在文件夹里的话，核对过、能移的原片还是会' + W.toTrash + '。', 'This batch moves originals: if you leave the new files in the folder, originals that are checked and can be moved still go to the ' + W.trash + '.') + '</p>' : '') +
         actions(btn('primary', t('弄好了，接着放', 'It Is Fixed, Go On'), act('start'), 'play'), btn('outline', t('留在文件夹里', 'Leave Them in the Folder'), act('keep')), here), side);
     }
     if (why === 'vanished') {

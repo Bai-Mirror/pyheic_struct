@@ -859,12 +859,19 @@ fn runs() -> Vec<(String, Make)> {
         );
     }
     for way in BOOK_WAYS {
-        for trash in [false, true] {
+        // all for iPhone: no original can be moved before Photos has them, or they are left in the folder
+        for (trash, all) in [(false, false), (true, false), (true, true)] {
             add(
-                &format!("the book cannot be read, {way}, {trash}"),
+                &format!("the book cannot be read, {way}, {trash}, all for iPhone {all}"),
                 Box::new(move |n| {
                     let p = Place::new(n);
-                    fill(&p);
+                    match all {
+                        true => ["a.heic", "d.heic"]
+                            .iter()
+                            .zip([1, 4])
+                            .for_each(|(f, k)| drop(p.put(f, &samsung(k)))),
+                        false => fill(&p),
+                    }
                     let before = p.originals();
                     let j = p.job(Plan { trash, ..library() });
                     assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
