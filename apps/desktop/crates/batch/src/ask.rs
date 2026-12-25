@@ -42,6 +42,18 @@ static ALL: Mutex<All> = Mutex::new(All {
     now: vec![],
     last: vec![],
 });
+#[cfg(test)]
+thread_local! {
+    /// A test that measures time has a clock of its own, so it does not matter what else goes on.
+    static CLOCK: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+fn now() -> Instant {
+    #[cfg(test)]
+    if let Some(t) = CLOCK.get() {
+        return t;
+    }
+    Instant::now()
+}
 thread_local! {
     static QUIET: Cell<bool> = const { Cell::new(false) };
 }
@@ -101,7 +113,7 @@ pub(crate) fn taking(folders: &[&Path], bytes: u64) -> Asking {
         folders.dedup();
         let turn = pen::mine();
         let mut g = lock(&ALL);
-        let now = Instant::now();
+        let now = now();
         g.last.retain(|s| now.duration_since(s.ended) < SOON);
         let before = g.last.iter().filter(|s| same(&s.folders, &folders));
         let before = before.map(|s| s.since).min();
@@ -136,7 +148,7 @@ impl Drop for Asking {
             return;
         };
         let o = g.now.swap_remove(k);
-        let ended = Instant::now();
+        let ended = now();
         // says nothing about the other disk, if there were two
         for s in &mut g.last {
             s.folders
@@ -182,11 +194,12 @@ pub fn still_waits() -> Option<Wait> {
 fn oldest(turn: Option<u64>) -> Option<Wait> {
     let g = lock(&ALL);
     let mine = |o: &&One| turn.is_none_or(|t| o.turn == t);
-    let late = |o: &&One| mine(o) && o.began.elapsed() >= o.after;
+    let now = now();
+    let late = |o: &&One| mine(o) && now.duration_since(o.began) >= o.after;
     let o = g.now.iter().filter(late).min_by_key(|o| o.since)?;
     Some(Wait {
         folders: o.folders.clone(),
-        secs: o.since.elapsed().as_secs(),
+        secs: now.duration_since(o.since).as_secs(),
     })
 }
 
@@ -207,6 +220,19 @@ pub fn later(by: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The clock of this thread stands still, but for this. It is ahead of the others, so that they throw nothing
+    /// away that this test still needs.
+    struct Clock;
+    impl Clock {
+        fn new() -> Self {
+            CLOCK.set(Some(Instant::now() + Duration::from_secs(3600)));
+            Self
+        }
+        fn on(&self, secs: u64) {
+            CLOCK.set(CLOCK.get().map(|t| t + Duration::from_secs(secs)));
+        }
+    }
 
     #[test]
     fn disks_by_name() {
@@ -230,10 +256,11 @@ mod tests {
         let told = |a: &Asking| {
             let g = lock(&ALL);
             let o = g.now.iter().find(|o| Some(o.id) == a.0).unwrap();
-            o.began.elapsed() >= o.after
+            now().duration_since(o.began) >= o.after
         };
+        let clock = Clock::new();
         let (small, large) = (asking(p), taking(&[p], 100 << 20));
-        later(Duration::from_secs(20));
+        clock.on(20);
         assert_eq!((told(&small), told(&large)), (true, false));
     }
 
@@ -250,16 +277,15 @@ mod tests {
             let all = g.now.iter().filter(|o| o.folders.contains(&p.into()));
             all.map(|o| o.since).min().unwrap()
         };
+        let clock = Clock::new();
         let both = taking(&[usb, nas], 0);
         let began = since(nas);
-        later(Duration::from_secs(100));
-        let began = began.checked_sub(Duration::from_secs(100)).unwrap();
+        clock.on(100);
         let second = asking(nas);
         assert!(since(nas) == began);
         drop(both);
         assert!(since(nas) == began, "the second one began again");
-        later(Duration::from_secs(100));
-        let began = began.checked_sub(Duration::from_secs(100)).unwrap();
+        clock.on(100);
         drop(second);
         let quick = asking(usb);
         drop(quick);
@@ -269,6 +295,19 @@ mod tests {
         let after = asking(nas);
         assert!(since(nas) > began, "it has answered");
         drop(after);
+        // the same wait, as long as one question follows the other at once
+        let first = asking(nas);
+        let began = since(nas);
+        clock.on(60);
+        drop(first);
+        let next = asking(nas);
+        assert!(since(nas) == began, "one after the other");
+        clock.on(60);
+        drop(next);
+        clock.on(1);
+        let late = asking(nas);
+        assert!(since(nas) > began, "that is a new wait");
+        drop(late);
     }
 
     /// Every function that asks a disk says so, or is only called by one that has.
