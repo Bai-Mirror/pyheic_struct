@@ -1,5 +1,6 @@
 //! Many batches whose program is killed at any moment, and whose disks go away and come back meanwhile. Takes long, so
 //! only by hand: `STILLMOVES_SEEDS=0..400 cargo test -p stillmoves-batch --test random -- --ignored many --nocapture`.
+//! With `STILLMOVES_AS_WINDOWS=1`, new files get their names as on Windows; other tests know that as well.
 //! With `STILLMOVES_LIES=1`, Photos sometimes says that it did not take what it took.
 #![allow(
     clippy::unwrap_used,

@@ -291,6 +291,13 @@ fn answer(e: &io::Error) -> bool {
     false
 }
 
+/// Tests go the way that new files go on Windows, wherever they run: no name in one step, and folders are not synced.
+#[cfg(any(test, feature = "testing"))]
+pub fn as_windows() -> bool {
+    static SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cfg!(windows) || *SET.get_or_init(|| std::env::var_os("STILLMOVES_AS_WINDOWS").is_some())
+}
+
 /// What a test makes of a question.
 #[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -552,6 +559,10 @@ pub(crate) fn rename(from: &Path, to: &Path) -> io::Result<()> {
 /// Fails if the name is taken, or if the disk cannot do that.
 pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     let _pen = crate::pen()?;
+    #[cfg(any(test, feature = "testing"))]
+    if as_windows() {
+        return Err(ErrorKind::Unsupported.into());
+    }
     #[cfg(unix)]
     let r = file("rename new", to, || {
         use rustix::fs::{CWD, RenameFlags, renameat_with};
@@ -700,6 +711,20 @@ mod tests {
             });
             assert_eq!((n, r.is_ok()), (again, again == 2));
         }
+    }
+
+    /// The trash says more than that it failed, and it is asked again. A file that failed slowly is not.
+    #[test]
+    fn what_the_trash_refuses_is_not_a_bad_file() {
+        let _w = begin(&Lately::default());
+        let refused = || Err::<(), _>(io::Error::other("it failed"));
+        let (nas, usb) = (Path::new(NAS), Path::new("/Volumes/stillmoves-other/a"));
+        assert!(timed(OTHER, nas, Duration::ZERO, refused).is_err());
+        assert!(silent(nas) && said(OTHER, nas).is_none());
+        assert_eq!(bad(), 0);
+        assert!(timed("read", usb, Duration::ZERO, refused).is_err());
+        assert!(said("read", usb).is_some());
+        assert_eq!(bad(), 1);
     }
 
     /// To close a file on a disk that was given up may take minutes as well: nobody waits for that.

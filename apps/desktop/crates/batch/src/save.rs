@@ -178,6 +178,10 @@ fn publish(temp: &Path, path: &Path) -> motion_core::Result<()> {
 
 /// Make the new name survive a power cut, where the system offers a way.
 fn sync_folder(path: &Path) {
+    #[cfg(all(unix, any(test, feature = "testing")))]
+    if reach::as_windows() {
+        return;
+    }
     #[cfg(unix)]
     if let Some(dir) = path.parent()
         && let Ok(d) = Open::old(dir)
@@ -202,6 +206,10 @@ mod tests {
     /// else's; and what may not have its name for good is not called done.
     #[test]
     fn no_answer_is_not_a_result() {
+        // the last question is about the folder, and nobody asks that there
+        if reach::as_windows() {
+            return;
+        }
         let dir = temp("save-silent");
         let photo = dir.join("a.heic");
         write(&photo, &samsung(1));

@@ -49,7 +49,7 @@ pub use pace::Pace;
 pub use pen::{Pen, Reading, at_it, pen, pick_up, put_down, reading, stale};
 pub use plan::{Plan, SUFFIXES, Where, Which};
 #[cfg(any(test, feature = "testing"))]
-pub use reach::{PLAYED, Play, UNSYNCED};
+pub use reach::{PLAYED, Play, UNSYNCED, as_windows};
 pub use run::{Live, Phase, Stop};
 pub use scan::{Counts, Found, Progress, ScanEnd, scan};
 
