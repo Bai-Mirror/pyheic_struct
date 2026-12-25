@@ -187,3 +187,58 @@ fn sync_folder(path: &Path) {
     #[cfg(not(unix))]
     let _ = path;
 }
+
+// the samples are not there on Windows
+#[cfg(all(test, not(windows)))]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::reach::{Lately, Play, begin};
+    use crate::util::{samsung, temp, write};
+    use crate::{DISKS, PLAYED, lock};
+    use std::sync::Arc;
+
+    /// A disk that does not answer: what is there under that name is not known, so it is neither free nor somebody
+    /// else's; and what may not have its name for good is not called done.
+    #[test]
+    fn no_answer_is_not_a_result() {
+        let dir = temp("save-silent");
+        let photo = dir.join("a.heic");
+        write(&photo, &samsung(1));
+        let out = dir.join("out");
+        std::fs::create_dir(&out).unwrap();
+        let (video, still) = (out.join("a.MOV"), out.join("a.HEIC"));
+        lock(&DISKS).push(out.clone());
+        // nobody answers this question about this file
+        let silent = |step: &'static str, file: &Path, all: bool| {
+            let _new = begin(&Lately::default());
+            let file = file.to_path_buf();
+            let play = move |what: &str, p: &Path| match what == step && p == file {
+                true => Play::Fails {
+                    done: true,
+                    long: true,
+                },
+                false => Play::Go,
+            };
+            *lock(&PLAYED) = Some(Arc::new(play));
+            let src = Source::open(&photo).unwrap();
+            let p = motion_core::plan_iphone(&src, &ToIphone::default()).unwrap();
+            let r = match all {
+                true => iphone(&photo, [&video, &still]).map(drop),
+                false => existing(&p.video, &video).map(drop),
+            };
+            *lock(&PLAYED) = None;
+            r
+        };
+        // the folder is brought to the disk when the movie has its name, and the second time when the photo has
+        assert!(silent("sync", &out, true).is_err());
+        assert!(video.exists() && !still.exists());
+        assert!(silent("sync", &out, true).is_err());
+        assert!(video.exists() && still.exists());
+        assert!(silent("meta", &video, false).is_err());
+        let r = silent("read", &video, false);
+        assert!(matches!(r, Err(Error::Io(_))), "{r:?}");
+        lock(&DISKS).retain(|d| *d != out);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

@@ -168,7 +168,7 @@ mod tests {
             include_str!("save.rs"),
             include_str!("scan.rs"),
         ] {
-            let code = file.split("#[cfg(test)]\nmod tests").next().unwrap();
+            let code = file.split("\nmod tests").next().unwrap();
             for part in code
                 .split("\n    fn ")
                 .flat_map(|p| p.split("\nfn "))
