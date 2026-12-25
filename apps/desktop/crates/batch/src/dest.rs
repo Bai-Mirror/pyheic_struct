@@ -111,7 +111,7 @@ pub(crate) fn remove_if_unused(folder: &Path) {
     let Ok(list) = reach::list(folder) else {
         return;
     };
-    let names: Vec<_> = list.iter().map(|e| e.file_name()).collect();
+    let names: Vec<_> = list.into_iter().map(|e| e.name).collect();
     let mine = |n: &OsString| own.iter().any(|o| n == *o);
     if is_marked(folder)
         && names.iter().all(mine)

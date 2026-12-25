@@ -92,6 +92,10 @@ impl Gate {
         lock(&self.state).0 = width;
         self.changed.notify_all();
     }
+    /// There is work again.
+    pub fn open(&self) {
+        lock(&self.state).2 = false;
+    }
     /// No more work will be handed out.
     pub fn close(&self) {
         lock(&self.state).2 = true;

@@ -17,7 +17,7 @@ use std::fs::{FileTimes, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Why a run ended. After anything but `Finished` the rest is still pending and can go on.
@@ -116,15 +116,21 @@ impl Job {
         };
         let todo: VecDeque<u32> = {
             let g = lock(&self.inner);
-            let pending = g.entries.iter().enumerate();
-            pending
-                .filter(|(_, e)| e.state == State::Pending)
-                .map(|(i, _)| i as u32)
-                .collect()
+            let pending = (0..).zip(&g.entries);
+            let pending = pending.filter(|(_, e)| e.state == State::Pending);
+            // whatever may take minutes again comes when everything else is done
+            let slow = lock(&self.slow);
+            let (last, first): (Vec<u32>, _) =
+                pending.map(|(i, _)| i).partition(|i| slow.contains(i));
+            first.into_iter().chain(last).collect()
         };
         let start = self.tally();
         let mut turf = None;
         if !todo.is_empty() {
+            // given up a moment ago, maybe for one file: then the new folder on that disk is there as well
+            for r in self.folders() {
+                let _ = reach::alive(&r);
+            }
             let beside = to.as_os_str().is_empty();
             let lands = match beside {
                 true => self.roots(),
@@ -162,6 +168,9 @@ impl Job {
             control,
             gate: Gate::new(1),
             todo: Mutex::new(todo),
+            later: Mutex::default(),
+            away: AtomicBool::new(false),
+            before: AtomicU64::new(u64::MAX),
             stop: Mutex::new(None),
             bytes: AtomicU64::new(0),
             done: AtomicU64::new(start.done),
@@ -169,40 +178,56 @@ impl Job {
             current: Mutex::new(PathBuf::new()),
         };
         let us = reach::this();
-        let work = || {
-            let _us = reach::join(us.clone());
-            run.work();
-        };
-        std::thread::scope(|s| {
-            let workers: Vec<_> = (0..Pace::most()).map(|_| s.spawn(work)).collect();
-            let mut pace = Pace::new(Instant::now());
-            let over = || workers.iter().all(|w| w.is_finished());
-            while !over() {
-                // told ten times a second, and at once when it is over
-                for _ in 0..20 {
-                    if !over() {
-                        std::thread::sleep(Duration::from_millis(5));
+        let mut pace = Pace::new(Instant::now());
+        // so many threads do this, and the user is told how far it is
+        let mut busy = |threads: usize, f: &(dyn Fn() + Sync)| {
+            std::thread::scope(|s| {
+                let work = || {
+                    let _us = reach::join(us.clone());
+                    f();
+                };
+                let workers: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
+                let over = || workers.iter().all(|w| w.is_finished());
+                while !over() {
+                    // told ten times a second, and at once when it is over
+                    for _ in 0..20 {
+                        if !over() {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
                     }
+                    let bytes = run.bytes.load(Ordering::Relaxed);
+                    if pace.tick(Instant::now(), bytes) {
+                        run.gate.set(pace.width());
+                    }
+                    told(&Live {
+                        done: run.done.load(Ordering::Relaxed),
+                        failed: run.failed.load(Ordering::Relaxed),
+                        total: start.total,
+                        bytes,
+                        bytes_left: start.bytes_left.saturating_sub(bytes),
+                        current: crate::shown(&lock(&run.current)),
+                        width: pace.width(),
+                        ms: began.elapsed().as_millis() as u64,
+                        ..Live::default()
+                    });
                 }
-                let bytes = run.bytes.load(Ordering::Relaxed);
-                if pace.tick(Instant::now(), bytes) {
-                    run.gate.set(pace.width());
-                }
-                told(&Live {
-                    done: run.done.load(Ordering::Relaxed),
-                    failed: run.failed.load(Ordering::Relaxed),
-                    total: start.total,
-                    bytes,
-                    bytes_left: start.bytes_left.saturating_sub(bytes),
-                    current: crate::shown(&lock(&run.current)),
-                    width: pace.width(),
-                    ms: began.elapsed().as_millis() as u64,
-                    ..Live::default()
-                });
+            })
+        };
+        loop {
+            busy(Pace::most(), &|| run.work());
+            if lock(&run.later).is_empty() || lock(&run.stop).is_some() || control.stopped() {
+                break;
             }
-        });
+            // nobody writes anything now
+            busy(1, &|| run.settle());
+            if lock(&run.todo).is_empty() {
+                break;
+            }
+            run.gate.open();
+        }
         drop(turf);
-        let stop = *lock(&run.stop);
+        let away = run.away.load(Ordering::Relaxed);
+        let stop = lock(&run.stop).or(away.then_some(Stop::SourceGone));
         let noted = self.ran(began.elapsed()).is_ok();
         match stop {
             Some(s) => s,
@@ -221,11 +246,22 @@ struct Run<'a> {
     control: &'a Control,
     gate: Gate,
     todo: Mutex<VecDeque<u32>>,
+    later: Mutex<Vec<Later>>,
+    /// Some originals are on a disk that does not answer.
+    away: AtomicBool,
+    /// How many were done or failed when it was settled last.
+    before: AtomicU64,
     stop: Mutex<Option<Stop>>,
     bytes: AtomicU64,
     done: AtomicU64,
     failed: AtomicU64,
     current: Mutex<PathBuf>,
+}
+
+/// Its disk was given up. If it was this file that the system gave up on: what it said.
+struct Later {
+    i: u32,
+    why: Option<String>,
 }
 
 impl Run<'_> {
@@ -242,9 +278,21 @@ impl Run<'_> {
             };
             lock(&self.current).clone_from(&t.file);
             let size = t.size();
+            let began = Instant::now();
             let made = self.convert(&t);
             // what went wrong after that says nothing about this photo
-            let made = made.map_err(|e| self.silent(&t).map_or(e, All));
+            if let (Err(_), Some(_)) = (&made, self.silent(&t)) {
+                let (p, why) = reach::given_up(began).unzip();
+                if !self.beside() && p.is_some_and(|p| p.starts_with(&self.to)) {
+                    self.halt(Stop::DestGone);
+                    return;
+                }
+                if why.is_some() {
+                    lock(&self.job.slow).insert(t.i);
+                }
+                lock(&self.later).push(Later { i: t.i, why });
+                continue;
+            }
             let written = match made {
                 Ok((stem, made)) => {
                     self.done.fetch_add(1, Ordering::Relaxed);
@@ -263,6 +311,49 @@ impl Run<'_> {
             if written.is_err() {
                 self.halt(Stop::Journal);
                 return;
+            }
+        }
+    }
+
+    /// Everything that could be done is done, but for what is on disks that were given up. It may have been only one
+    /// file that cannot be read: then its folder is there, that file has failed, and the others are done after all.
+    fn settle(&self) {
+        let later = std::mem::take(&mut *lock(&self.later));
+        let roots = self.job.roots();
+        let both = |r: &PathBuf| crate::ask::same_disk(r, &self.to);
+        if !self.beside() && reach::silent(&self.to) && !roots.iter().any(both) {
+            return self.halt(Stop::DestGone);
+        }
+        let mut again = Vec::new();
+        for l in later {
+            let Some(t) = self.task(l.i) else { continue };
+            let mut files = std::iter::once(&t.file).chain(&t.movie);
+            if files.all(|f| reach::alive(reach::root_of(&roots, f))) {
+                again.push((l, t.size()));
+            } else {
+                self.away.store(true, Ordering::Relaxed);
+            }
+        }
+        if again.is_empty() {
+            return;
+        }
+        // the originals answer, but not what is needed to begin again
+        let now = self.done.load(Ordering::Relaxed) + self.failed.load(Ordering::Relaxed);
+        let same = self.before.swap(now, Ordering::Relaxed) == now;
+        if same && again.iter().all(|(l, _)| l.why.is_none()) {
+            return self.halt(Stop::DestGone);
+        }
+        // as after a crash; and it must know what was begun, also of those that have failed
+        self.job.tidy();
+        for (l, size) in again {
+            let Some(why) = l.why else {
+                lock(&self.todo).push_back(l.i);
+                continue;
+            };
+            self.failed.fetch_add(1, Ordering::Relaxed);
+            self.bytes.fetch_add(size, Ordering::Relaxed);
+            if self.job.failed(l.i, Code::Other, why).is_err() {
+                return self.halt(Stop::Journal);
             }
         }
     }
@@ -427,7 +518,7 @@ impl Run<'_> {
         let made = if self.beside() {
             reach::list(&folder).map(drop)
         } else {
-            reach::make_all(&folder)
+            reach::make_in(&self.to, &folder)
         };
         if let Err(e) = made {
             return Err(place(fault(&e), e.to_string()));

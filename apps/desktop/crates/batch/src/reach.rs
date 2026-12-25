@@ -4,10 +4,11 @@
 //!
 //! What was asked last may have been done all the same, only the answer got lost. So a failure of that kind says
 //! nothing about files: they are neither there nor gone, neither made nor moved.
-use crate::ask::{asking, near, taking};
-use crate::lock;
+use crate::ask::{asking, near, same_disk, taking};
+use crate::{Control, lock};
 use std::cell::RefCell;
-use std::fs::{self, DirEntry, Metadata, OpenOptions};
+use std::ffi::OsString;
+use std::fs::{self, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -18,18 +19,23 @@ const GIVES_UP: Duration = Duration::from_secs(20);
 /// What begins so soon after something else has ended was not asked for by the user in between.
 const JUST_NOW: Duration = Duration::from_secs(1);
 
-/// Disks that the system has given up on, and when.
+/// Files that the system has given up on, and when.
 type Lost = Mutex<Vec<(PathBuf, Instant)>>;
 /// Of a batch: what came out last. The next step begins with it if it follows at once.
 pub(crate) type Lately = Arc<Lost>;
 
 /// What one piece of work has found out, for all of its threads.
+#[derive(Default)]
 pub(crate) struct Found {
     lost: Lost,
     lately: Lately,
+    /// Folders whose disk was asked once more, in vain. Locked while one is asked: nobody else has to wait as well.
+    dead: Mutex<Vec<PathBuf>>,
 }
 thread_local! {
     static WORK: RefCell<Option<Arc<Found>>> = const { RefCell::new(None) };
+    /// The last file that the system gave up on for this very thread, when, and what it said.
+    static MINE: RefCell<Option<(PathBuf, Instant, String)>> = const { RefCell::new(None) };
 }
 
 /// As long as this lives, this thread asks no disk again that was given up.
@@ -48,6 +54,7 @@ pub(crate) fn begin(lately: &Lately) -> Work {
         Arc::new(Found {
             lost: Mutex::new(old),
             lately: lately.clone(),
+            ..Found::default()
         })
     });
     join(Some(now))
@@ -66,24 +73,76 @@ pub(crate) fn apart() -> Work {
 
 /// Has the system given up on the disk of this file or folder, during this work?
 pub(crate) fn silent(p: &Path) -> bool {
-    let is = |w: &Found| {
-        lock(&w.lost)
-            .iter()
-            .any(|(q, _)| crate::ask::same_disk(p, q))
-    };
+    let is = |w: &Found| lock(&w.lost).iter().any(|(q, _)| same_disk(p, q));
     WORK.with_borrow(|w| w.as_deref().is_some_and(is))
 }
-fn give_up(p: &Path) {
+/// What this very thread has given up on since then, and why.
+pub(crate) fn given_up(since: Instant) -> Option<(PathBuf, String)> {
+    MINE.with_borrow(|m| {
+        let (p, when, why) = m.as_ref()?;
+        (*when >= since).then(|| (p.clone(), why.clone()))
+    })
+}
+/// One bad file may take as long as a disk that is away. So if this disk was given up, the folder where the user's
+/// files are is asked, once. If it is there, it was only that file, and the disk is asked again as before.
+pub(crate) fn alive(root: &Path) -> bool {
+    let Some(w) = this() else { return true };
+    let mut dead = lock(&w.dead);
+    if !silent(root) {
+        return true;
+    }
+    let itself = lock(&w.lost).iter().any(|(p, _)| p == root);
+    if itself || dead.iter().any(|d| same_disk(d, root)) {
+        return false;
+    }
+    let there = {
+        let _once = join(Some(Arc::default()));
+        // the name alone may be something that the system remembers
+        let r = meta(root).and_then(|m| match m.is_dir() {
+            true => first(root),
+            false => Ok(()),
+        });
+        let refused = |e: &io::Error| answer(e) && e.kind() == ErrorKind::PermissionDenied;
+        !silent(root) && r.as_ref().err().is_none_or(refused)
+    };
+    if there {
+        for l in [&w.lost, &*w.lately] {
+            lock(l).retain(|(p, _)| !same_disk(p, root));
+        }
+    } else {
+        dead.push(root.into());
+    }
+    there
+}
+/// The folder of the user that this file was found in. A file that was chosen by itself: the folder it is in.
+pub(crate) fn root_of<'a>(roots: &'a [PathBuf], p: &'a Path) -> &'a Path {
+    let mut all = roots.iter().filter(|r| *r != p && p.starts_with(r));
+    all.next().map_or(p.parent().unwrap_or(p), |r| r)
+}
+/// Find something out about one file. If nobody could, because the system gave up on another one meanwhile, and the
+/// disk is there: once more.
+pub(crate) fn fair<T>(root: &Path, control: &Control, mut f: impl FnMut() -> T) -> T {
+    loop {
+        let began = Instant::now();
+        let r = f();
+        if !silent(root) || control.stopped() || !alive(root) || given_up(began).is_some() {
+            return r;
+        }
+    }
+}
+fn give_up(p: &Path, why: &str) {
     // the disk that the system runs from is there; whatever took so long was about that file
     if crate::ask::own_disk(p) {
         return;
     }
     WORK.with_borrow(|w| {
         if let Some(w) = w {
-            lock(&w.lost).push((p.into(), Instant::now()));
+            let now = Instant::now();
+            MINE.set(Some((p.into(), now, why.into())));
+            lock(&w.lost).push((p.into(), now));
             let mut l = lock(&w.lately);
             l.retain(|(_, t)| t.elapsed() < JUST_NOW);
-            l.push((p.into(), Instant::now()));
+            l.push((p.into(), now));
         }
     });
 }
@@ -180,7 +239,7 @@ fn timed<T>(
     let _ = what;
     match r {
         Err(e) if began.elapsed() + more >= most && !answer(&e) => {
-            give_up(p);
+            give_up(p, &e.to_string());
             match crate::ask::own_disk(p) {
                 true => Err(e),
                 false => Err(no_answer(&e.to_string())),
@@ -255,27 +314,76 @@ pub(crate) fn free(p: &Path) -> io::Result<u64> {
 pub(crate) fn real(p: &Path) -> io::Result<PathBuf> {
     folder("real", p, || dunce::canonicalize(p))
 }
+/// Something in a folder. Does not keep that open, as the system's own entry does.
+pub(crate) struct Item {
+    pub path: PathBuf,
+    pub name: OsString,
+    /// Some disks have to be asked for that.
+    pub kind: io::Result<fs::FileType>,
+}
 /// Everything in a folder.
-pub(crate) fn list(p: &Path) -> io::Result<Vec<DirEntry>> {
+pub(crate) fn list(p: &Path) -> io::Result<Vec<Item>> {
+    some(p, usize::MAX)
+}
+/// Can anything be read in it?
+fn first(p: &Path) -> io::Result<()> {
+    some(p, 1).map(drop)
+}
+fn some(p: &Path, most: usize) -> io::Result<Vec<Item>> {
     let mut d = folder("list", p, || fs::read_dir(p))?;
     let mut all = Vec::new();
     // a large folder takes long, too, but it says something all the time
-    while let Some(e) = folder("next", p, || d.next().transpose())? {
-        all.push(e);
-    }
-    Ok(all)
+    let r = loop {
+        if all.len() == most {
+            break Ok(());
+        }
+        match folder("next", p, || d.next().transpose()) {
+            Ok(Some(e)) => all.push(Item {
+                path: e.path(),
+                name: e.file_name(),
+                kind: folder("kind", p, || e.file_type()),
+            }),
+            Ok(None) => break Ok(()),
+            Err(e) => break Err(e),
+        }
+    };
+    close(p, p, d);
+    r.map(|()| all)
 }
-/// What this is that was found in that folder. Some disks have to be asked for that.
-pub(crate) fn kind(p: &Path, e: &DirEntry) -> io::Result<fs::FileType> {
-    folder("kind", p, || e.file_type())
+/// To close something is a question as well, and nobody hears whether it was done. So if it takes that long, it counts
+/// as given up; and what is given up already is closed by somebody who can wait.
+fn close<T: Send + 'static>(p: &Path, at: &Path, x: T) {
+    if silent(p) {
+        let _ = std::thread::Builder::new().spawn(move || drop(x));
+        return;
+    }
+    let _asks = asking(at);
+    let _ = timed("close", p, GIVES_UP, || {
+        drop(x);
+        Err::<(), _>(io::Error::other("closing it took too long"))
+    });
 }
 pub(crate) fn make(p: &Path) -> io::Result<()> {
     let _pen = crate::pen()?;
     folder("make", p, || fs::create_dir(p))
 }
-pub(crate) fn make_all(p: &Path) -> io::Result<()> {
-    let _pen = crate::pen()?;
-    folder("make", p, || fs::create_dir_all(p))
+/// With everything above it that is missing, but only inside `top`. If that is not there any more, its disk was pulled
+/// out, and to make it again would put new files where nobody looks for them.
+pub(crate) fn make_in(top: &Path, p: &Path) -> io::Result<()> {
+    if p == top {
+        return stat(p).map(drop);
+    }
+    let up = p.parent().filter(|u| !u.as_os_str().is_empty());
+    let made = match (make(p), up) {
+        // only if the disk itself says that something above is missing, not if nobody finds the disk
+        (Err(e), Some(up)) if e.kind() == ErrorKind::NotFound && answer(&e) => {
+            make_in(top, up)?;
+            make(p)
+        }
+        (r, _) => r,
+    };
+    // it is there already, or somebody else was faster
+    made.or_else(|e| if is_dir(p) { Ok(()) } else { Err(e) })
 }
 pub(crate) fn remove(p: &Path) -> io::Result<()> {
     let _pen = crate::pen()?;
@@ -359,11 +467,8 @@ impl Write for Open {
 }
 impl Drop for Open {
     fn drop(&mut self) {
-        // to close it is a question as well, and nobody needs the answer
-        if silent(&self.path)
-            && let Some(f) = self.file.take()
-        {
-            std::thread::spawn(move || drop(f));
+        if let Some(f) = self.file.take() {
+            close(&self.path, self.path.parent().unwrap_or(&self.path), f);
         }
     }
 }
@@ -403,6 +508,29 @@ mod tests {
     use super::*;
 
     const NAS: &str = "/Volumes/stillmoves-nowhere/a";
+
+    /// To close a file on a disk that was given up may take minutes as well: nobody waits for that.
+    #[test]
+    fn what_was_given_up_is_closed_by_somebody_else() {
+        use std::thread::{ThreadId, current};
+        struct Tell(std::sync::mpsc::Sender<ThreadId>);
+        impl Drop for Tell {
+            fn drop(&mut self) {
+                let _ = self.0.send(current().id());
+            }
+        }
+        let (tell, told) = std::sync::mpsc::channel();
+        let nas = Path::new(NAS);
+        let _w = begin(&Lately::default());
+        close(nas, nas, Tell(tell.clone()));
+        assert_eq!(told.recv().unwrap(), current().id());
+        assert!(!silent(nas), "that was quick");
+        let _ = timed("test", nas, Duration::ZERO, || {
+            Err::<(), _>(io::Error::other("it failed"))
+        });
+        close(nas, nas, Tell(tell));
+        assert_ne!(told.recv().unwrap(), current().id());
+    }
 
     /// Only a failure after a long time counts, and only on that disk and during that work.
     #[test]

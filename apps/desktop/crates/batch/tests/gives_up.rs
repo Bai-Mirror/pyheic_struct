@@ -11,6 +11,7 @@ mod util;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{ThreadId, current};
 use std::time::Duration;
@@ -69,7 +70,7 @@ impl Disk {
             if s.asked < at && same {
                 return Play::Go;
             }
-            if s.asked < at && matches!(what, "read" | "seek" | "write") {
+            if s.asked < at && matches!(what, "read" | "seek" | "write" | "close") {
                 s.bulk += 1;
                 if s.bulk % 9 != 1 {
                     return Play::Go;
@@ -109,7 +110,8 @@ impl Disk {
 }
 impl Drop for Disk {
     fn drop(&mut self) {
-        *PLAYED.lock().unwrap() = None;
+        // also after a test has failed
+        *PLAYED.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
 
@@ -264,7 +266,8 @@ fn nobody_waits_twice_for_the_originals() {
                 assert_eq!(end, Stop::Finished, "{say}");
                 break;
             }
-            disk.once(most(), &say);
+            // and one more to find out whether it is only that file
+            disk.once(most() + 1, &say);
             sound(&p, &bin, &want, &[], &say);
             // after the last one has gone, nothing more is needed
             let over = end == Stop::Finished && j.tally().moved == 3;
@@ -439,7 +442,11 @@ fn nobody_waits_twice_on_the_way_to_photos() {
 fn slow_is_not_away() {
     let _alone = alone();
     let (p, _apart, j) = batch("slow", trash());
-    *PLAYED.lock().unwrap() = Some(Arc::new(|_, _| Play::Slow));
+    *PLAYED.lock().unwrap() = Some(Arc::new(|what, _| match what {
+        // nobody can tell whether that was done
+        "close" => Play::Go,
+        _ => Play::Slow,
+    }));
     let bin = Bin::new(&p);
     let end = work(&j, &Shelf::default(), &bin);
     *PLAYED.lock().unwrap() = None;
@@ -530,4 +537,549 @@ fn a_new_try_asks_again() {
     drop(d);
     std::thread::sleep(Duration::from_millis(1100));
     assert_eq!(run(&j), Stop::Finished);
+}
+
+/// What the system says to each question: the question, the file or folder, and how many were asked before.
+fn play(f: impl Fn(&str, &Path, usize) -> Play + Send + Sync + 'static) -> Played {
+    let n = AtomicUsize::new(0);
+    let f = move |what: &str, p: &Path| f(what, p, n.fetch_add(1, Ordering::SeqCst));
+    *PLAYED.lock().unwrap() = Some(Arc::new(f));
+    Played
+}
+struct Played;
+impl Drop for Played {
+    fn drop(&mut self) {
+        // also after a test has failed
+        *PLAYED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+const LONG: Play = Play::Fails {
+    done: false,
+    long: true,
+};
+fn dozen(p: &Place) {
+    for k in 1..=12 {
+        p.put(&format!("{k:02}.heic"), &samsung(k));
+    }
+}
+fn one_disk(p: &Place) -> Apart {
+    let a = Apart::new(p);
+    *DISKS.lock().unwrap() = vec![p.top.clone()];
+    a
+}
+fn counts(j: &Job) -> (u64, u64, u64, u64) {
+    let t = j.tally();
+    (t.done, t.failed, t.pending, t.moved)
+}
+
+/// A bad sector: the system tries for a long time before it says that one file cannot be read. The disk is fine, so
+/// all the others are done, and only that one has failed. It is not said that the originals' folder is gone.
+#[test]
+fn a_file_that_fails_slowly_is_only_one_file() {
+    let _alone = alone();
+    for step in ["meta", "open", "read"] {
+        for same in [false, true] {
+            for bad in [
+                &["04.heic"][..],
+                &["01.heic", "04.heic", "05.heic", "12.heic"],
+            ] {
+                let say = format!("{step}, {same}, {bad:?}");
+                let p = Place::new("bad-file");
+                let _apart = if same { one_disk(&p) } else { Apart::new(&p) };
+                dozen(&p);
+                let j = p.job(trash());
+                let bin = Bin::new(&p);
+                let waits = Arc::new(AtomicUsize::new(0));
+                let (n, src) = (waits.clone(), p.src.clone());
+                let hook = play(move |what, f, _| {
+                    let it = f.starts_with(&src) && bad.contains(&&*name(f));
+                    if !it || what != step {
+                        return Play::Go;
+                    }
+                    n.fetch_add(1, Ordering::SeqCst);
+                    LONG
+                });
+                assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished, "{say}");
+                let (b, n) = (bad.len() as u64, waits.load(Ordering::SeqCst));
+                assert_eq!(counts(&j), (12 - b, b, 0, 12 - b), "{say}");
+                assert_eq!(n, bad.len(), "{say}: asked again");
+                assert_eq!(parts(&p), 0, "{say}");
+                assert_eq!(p.files(&p.out()).len(), 2 * (12 - bad.len()), "{say}");
+                let rows = j.problems(&all(), 0, 99).rows;
+                assert!(
+                    rows.iter().all(|r| r.code == Code::Other && r.retry),
+                    "{say}"
+                );
+                let names: Vec<_> = rows.iter().map(|r| &*r.name).collect();
+                assert_eq!(names, bad, "{say}");
+                assert_eq!(p.originals(), bad, "{say}");
+                drop(hook);
+                // it can be read after all
+                assert_eq!(j.retry(&all(), &Control::default()).unwrap(), b, "{say}");
+                assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished, "{say}");
+                assert_eq!(counts(&j), (12, 0, 0, 12), "{say}");
+            }
+        }
+    }
+}
+
+/// Originals on two disks, and one does not answer: those on the other are done. Then it is back.
+#[test]
+fn the_disk_that_answers_is_done_first() {
+    let _alone = alone();
+    for lost in ["one", "two"] {
+        let p = Place::new("two-disks");
+        let _apart = Apart::new(&p);
+        let roots = ["one", "two"].map(|r| p.src.join(r));
+        *DISKS.lock().unwrap() = vec![roots[0].clone(), roots[1].clone(), p.out()];
+        for k in 1..=12 {
+            let r = if k <= 6 { "one" } else { "two" };
+            p.put(&format!("{r}/{k:02}.heic"), &samsung(k));
+        }
+        let f = look(&roots);
+        let source = f.source();
+        let j = Job::begin_with(&p.state(), f, &source, &p.out(), Plan::default()).unwrap();
+        for _ in 0..2 {
+            let disk = Disk::new(&p.src.join(lost), 1, false, true, Kind::Good);
+            assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::SourceGone);
+            disk.once(most() + 1, lost);
+            assert_eq!(counts(&j), (6, 0, 6, 0), "{lost}");
+            assert_eq!(parts(&p), 0, "{lost}");
+            drop(disk);
+            std::thread::sleep(Duration::from_millis(1100));
+        }
+        assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+        assert_eq!(counts(&j), (12, 0, 0, 0), "{lost}");
+    }
+}
+
+/// The user pauses while the system tries to read a bad file: nothing more is asked after that, also not whether the
+/// folder is there. And the next time this file comes last.
+#[test]
+fn to_pause_waits_for_nothing_more() {
+    let _alone = alone();
+    let p = Place::new("bad-pause");
+    let _apart = one_disk(&p);
+    dozen(&p);
+    let j = p.job(Plan::default());
+    let c = Arc::new(Control::default());
+    let after = Arc::new(Mutex::new(Vec::new()));
+    let hook = {
+        let (c, after, src) = (c.clone(), after.clone(), p.src.clone());
+        play(move |what, f, _| {
+            if c.stopped() && f == src {
+                after.lock().unwrap().push(what.to_string());
+            }
+            if what == "read" && f == src.join("01.heic") {
+                c.stop();
+                return LONG;
+            }
+            Play::Go
+        })
+    };
+    assert_eq!(j.run(&c, &mut |_| {}), Stop::Paused);
+    assert!(after.lock().unwrap().is_empty(), "{after:?}");
+    let (done, failed, ..) = counts(&j);
+    assert!(done < 12 && failed == 0);
+    drop(hook);
+    c.clear();
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let hook = {
+        let (order, src) = (order.clone(), p.src.clone());
+        play(move |_, f, _| {
+            let mut o = order.lock().unwrap();
+            if f.parent() == Some(&*src) && !o.contains(&name(f)) {
+                o.push(name(f));
+            }
+            match name(f) == "01.heic" {
+                true => LONG,
+                false => Play::Go,
+            }
+        })
+    };
+    assert_eq!(j.run(&c, &mut |_| {}), Stop::Finished);
+    assert_eq!(counts(&j), (11, 1, 0, 0));
+    drop(hook);
+    let order = order.lock().unwrap();
+    assert_eq!(order.last().unwrap(), "01.heic", "{order:?}");
+}
+
+/// The folder of the originals is asked once whether it is there. If the system does not know it any more, or it
+/// gives up on that as well, it is not the fault of a file.
+#[test]
+fn the_folder_is_asked_once() {
+    let _alone = alone();
+    for (long, step) in [
+        (true, "meta"),
+        (true, "list"),
+        (true, "next"),
+        (false, "meta"),
+    ] {
+        let p = Place::new("bad-root");
+        let _apart = Apart::new(&p);
+        dozen(&p);
+        let j = p.job(Plan::default());
+        let asked = Arc::new(AtomicUsize::new(0));
+        let hook = {
+            let (n, src) = (asked.clone(), p.src.clone());
+            play(move |what, f, _| match () {
+                () if f == src && what == step => {
+                    n.fetch_add(1, Ordering::SeqCst);
+                    Play::Fails { done: false, long }
+                }
+                () if what == "read" && f.starts_with(&src) => LONG,
+                () => Play::Go,
+            })
+        };
+        assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::SourceGone);
+        assert_eq!(counts(&j), (0, 0, 12, 0));
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "{long}, {step}");
+        drop(hook);
+    }
+}
+
+/// One question of all fails, after a long time, and everything is on one disk that is there. At most one photo has
+/// failed, or the folder itself did not answer; and nothing is lost.
+#[test]
+fn whatever_fails_slowly_costs_one_photo() {
+    let _alone = alone();
+    let want = pairs();
+    let mut failed = 0;
+    for done in [false, true] {
+        for at in 0.. {
+            let (p, _apart, j) = batch("slow-once", trash());
+            *DISKS.lock().unwrap() = vec![p.top.clone()];
+            let bin = Bin::new(&p);
+            let what = Arc::new(Mutex::new((String::new(), 0, 0)));
+            let hook = {
+                let (w, state) = (what.clone(), p.state());
+                play(move |what, f, _| {
+                    let mut w = w.lock().unwrap();
+                    if f.starts_with(&state) {
+                        return Play::Go;
+                    }
+                    if matches!(what, "read" | "seek" | "write" | "close") {
+                        w.2 += 1;
+                        if w.2 % 9 != 1 {
+                            return Play::Go;
+                        }
+                    }
+                    w.1 += 1;
+                    if w.1 != at + 1 {
+                        return Play::Go;
+                    }
+                    w.0 = format!("{what} {}", f.display());
+                    Play::Fails { done, long: true }
+                })
+            };
+            let end = work(&j, &Shelf::default(), &bin);
+            drop(hook);
+            let what = what.lock().unwrap().0.clone();
+            let say = format!("{at}, {what}, done: {done}, {end:?}");
+            sound(&p, &bin, &want, &[], &say);
+            if what.is_empty() {
+                assert_eq!(end, Stop::Finished);
+                break;
+            }
+            let t = j.tally();
+            assert!(t.failed <= 1, "{say}");
+            failed += t.failed;
+            if end == Stop::Finished {
+                assert_eq!((t.done + t.failed, parts(&p)), (3, 0), "{say}");
+            }
+            drop(j);
+            let j = Job::open(&p.state()).unwrap().unwrap();
+            j.check();
+            j.retry(&all(), &Control::default()).unwrap();
+            let end = work(&j, &Shelf::default(), &bin);
+            assert!(matches!(end, Stop::Finished | Stop::Vanished), "{say}");
+            assert_eq!((j.tally().done, parts(&p)), (3, 0), "{say}");
+            sound(&p, &bin, &want, &[], &say);
+            let six = ["a.HEIC", "a.MOV", "b.HEIC", "b.MOV", "c.HEIC", "c.MOV"];
+            assert_eq!(p.files(&p.out()), six, "{say}");
+        }
+    }
+    assert!(failed > 5, "{failed}");
+}
+
+/// The same while folders are looked through, and while failed ones are looked at again.
+#[test]
+fn a_look_goes_on_after_a_bad_file() {
+    let _alone = alone();
+    let p = Place::new("bad-look");
+    let _apart = one_disk(&p);
+    dozen(&p);
+    for k in 0..6 {
+        live(&p, &format!("sub{k}/l"), 20 + k);
+        p.put(&format!("sub{k}/copy.heic"), &samsung(1));
+    }
+    let clean = {
+        let n = Arc::new(AtomicUsize::new(0));
+        let (c, src) = (n.clone(), p.src.clone());
+        let _hook = play(move |_, f, _| {
+            c.fetch_add(usize::from(f.starts_with(&src)), Ordering::SeqCst);
+            Play::Go
+        });
+        let c = p.look().counts;
+        (c, n.load(Ordering::SeqCst))
+    };
+    assert_eq!(clean.0.twins, 6);
+    let mut some = 0;
+    for at in (0..clean.1).step_by(3) {
+        let hit = Arc::new(Mutex::new(String::new()));
+        let (h, src, n) = (hit.clone(), p.src.clone(), AtomicUsize::new(0));
+        let hook = play(move |what, f, _| {
+            if !f.starts_with(&src) || n.fetch_add(1, Ordering::SeqCst) != at {
+                return Play::Go;
+            }
+            *h.lock().unwrap() = format!("{what} {}", f.display());
+            LONG
+        });
+        let f = p.look();
+        drop(hook);
+        let hit = hit.lock().unwrap();
+        if hit.ends_with(&*p.src.to_string_lossy()) {
+            continue;
+        }
+        let rows = f.problems(&all(), 0, 999).rows;
+        let bad: Vec<_> = rows.iter().map(|r| (&*r.name, r.code)).collect();
+        // half of a pair that is not known makes the other half a problem as well
+        assert!(bad.len() <= 2, "{at} {hit}: {bad:?}");
+        some += usize::from(!bad.is_empty());
+    }
+    assert!(some > 10, "{some}");
+}
+
+/// Everybody who looks through a large folder knows it when the disk is given up.
+#[test]
+fn a_scan_does_not_wait_for_every_file() {
+    let _alone = alone();
+    let p = Place::new("dead-look");
+    let _apart = Apart::new(&p);
+    for k in 0..30 {
+        p.put(&format!("{k}.heic"), &samsung(k));
+        live(&p, &format!("sub{k}/l"), 100 + k);
+        p.put(&format!("sub{k}/x.heic"), &samsung(k));
+    }
+    let n = Disk::count(&p.src, || drop(p.look()));
+    let mut at = 1;
+    while at < n {
+        let d = Disk::new(&p.src, at, false, true, Kind::Good);
+        drop(p.look());
+        let waits: u32 = d.0.lock().unwrap().waits.values().sum();
+        assert!(waits as usize <= most() + 3, "{at} of {n}: {waits}");
+        at += n / 40;
+    }
+}
+
+/// The first one that is tried again takes long and fails. The others are not said to have failed for that.
+#[test]
+fn to_try_again_goes_on_after_a_bad_file() {
+    let _alone = alone();
+    let p = Place::new("bad-retry");
+    let _apart = one_disk(&p);
+    dozen(&p);
+    let j = p.job(Plan::default());
+    let src = p.src.clone();
+    let hook = play(
+        move |what, f, _| match what == "read" && f.starts_with(&src) {
+            true => Play::Fails {
+                done: false,
+                long: false,
+            },
+            false => Play::Go,
+        },
+    );
+    assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+    assert_eq!(counts(&j), (0, 12, 0, 0));
+    drop(hook);
+    let hook = play(|what, f, _| match what == "read" && name(f) == "01.heic" {
+        true => LONG,
+        false => Play::Go,
+    });
+    assert_eq!(j.retry(&all(), &Control::default()).unwrap(), 11);
+    assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+    assert_eq!(counts(&j), (11, 1, 0, 0));
+    drop(hook);
+}
+
+/// The disk says that it has written everything, and what can be read afterwards is something else. That is no
+/// result, and its original stays.
+#[test]
+fn what_was_written_is_read_again() {
+    let _alone = alone();
+    for (n, ending) in [(0, ".HEIC"), (1, ".MOV")] {
+        let (p, _apart, j) = batch("bad-write", trash());
+        let bin = Bin::new(&p);
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let hook = {
+            let (order, out, k) = (order.clone(), p.out(), AtomicUsize::new(0));
+            play(move |what, f, _| {
+                let part = f.starts_with(&out) && name(f).ends_with(".part");
+                if part && what == "sync" {
+                    order.lock().unwrap().push(name(f));
+                    // the first movie or the first photo of all
+                    if k.fetch_add(1, Ordering::SeqCst) == 1 - n {
+                        let mut d = fs::read(f).unwrap();
+                        let i = d.len() / 2;
+                        d[i] ^= 1;
+                        fs::write(f, d).unwrap();
+                    }
+                }
+                Play::Go
+            })
+        };
+        assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
+        drop(hook);
+        assert_eq!(counts(&j), (2, 1, 0, 2), "{ending}");
+        assert_eq!((p.files(&p.out()).len(), parts(&p)), (4, 0), "{ending}");
+        assert_eq!(p.originals().len(), 1);
+        sound(&p, &bin, &pairs(), &[], ending);
+    }
+}
+
+/// Everything is on the disk before it gets its name, and what could not be brought there gets none.
+#[test]
+fn it_is_on_the_disk_before_it_has_its_name() {
+    let _alone = alone();
+    let (p, _apart, j) = batch("synced", trash());
+    let bin = Bin::new(&p);
+    let hook = play(
+        |what, f, _| match what == "sync" && name(f).ends_with(".part") {
+            true => Play::Fails {
+                done: true,
+                long: false,
+            },
+            false => Play::Go,
+        },
+    );
+    assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
+    drop(hook);
+    assert_eq!(counts(&j), (0, 3, 0, 0));
+    assert!(p.files(&p.out()).is_empty() && parts(&p) == 0);
+}
+
+/// A half result from before a crash is compared, and the disk goes away meanwhile. It is not taken for a file of
+/// somebody else, so the new one does not get another name.
+#[test]
+fn a_half_result_keeps_its_name() {
+    let _alone = alone();
+    for at in 1.. {
+        let (p, _apart, j) = batch("half-name", Plan::default());
+        let run = |j: &Job| j.run(&Control::default(), &mut |_| {});
+        assert_eq!(run(&j), Stop::Finished);
+        drop(j);
+        for f in ["a.HEIC", "b.HEIC", "c.HEIC", ".stillmoves-results"] {
+            fs::remove_file(p.out().join(f)).unwrap();
+        }
+        fs::remove_dir_all(p.state()).unwrap();
+        let j = p.job(Plan::default());
+        let disk = Disk::new(&p.out(), at, false, true, Kind::Good);
+        run(&j);
+        let what = disk.what();
+        drop(disk);
+        if what.is_empty() {
+            break;
+        }
+        drop(j);
+        let j = Job::open(&p.state()).unwrap().unwrap();
+        assert_eq!(run(&j), Stop::Finished, "{at} {what}");
+        let six = ["a.HEIC", "a.MOV", "b.HEIC", "b.MOV", "c.HEIC", "c.MOV"];
+        assert_eq!(p.files(&p.out()), six, "{at} {what}");
+    }
+}
+
+/// The disk with the new files is pulled out just before a folder is made there. That folder is not made again in
+/// the empty place: the new files would be where nobody looks for them.
+#[test]
+fn nothing_is_made_where_the_disk_was() {
+    let _alone = alone();
+    let p = Place::new("pulled");
+    p.put("d/e/a.heic", &samsung(1));
+    let j = p.job(trash());
+    let (out, away) = (p.top.join("nas/out"), p.top.join("away"));
+    fs::create_dir(p.top.join("nas")).unwrap();
+    j.set_dest(&out).unwrap();
+    let hook = {
+        let (nas, out, away) = (p.top.join("nas"), out.clone(), away.clone());
+        play(move |what, f, _| {
+            if what == "make" && f.starts_with(out.join("d")) && nas.exists() {
+                fs::rename(&nas, &away).unwrap();
+            }
+            Play::Go
+        })
+    };
+    let bin = Bin::new(&p);
+    assert_eq!(work(&j, &Shelf::default(), &bin), Stop::DestGone);
+    drop(hook);
+    assert!(!p.top.join("nas").exists());
+    assert_eq!(counts(&j), (0, 0, 1, 0));
+    fs::rename(&away, p.top.join("nas")).unwrap();
+    assert_eq!(work(&j, &Shelf::default(), &bin), Stop::Finished);
+    assert_eq!(p.files(&out), ["d/e/a.HEIC", "d/e/a.MOV"]);
+}
+
+/// To close a file or a folder is a question like any other: if it takes minutes, nothing more is asked.
+#[test]
+fn to_close_a_file_is_a_question_too() {
+    let _alone = alone();
+    for (step, ending) in [("folder", "in"), ("file", "a.heic")] {
+        let p = Place::new("closing");
+        let _apart = Apart::new(&p);
+        p.put("a.heic", &samsung(1));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let hook = {
+            let (a, src) = (asked.clone(), p.src.clone());
+            play(move |what, f, _| {
+                if !f.starts_with(&src) {
+                    return Play::Go;
+                }
+                a.lock().unwrap().push(format!("{what} {}", name(f)));
+                match what == "close" && name(f) == ending {
+                    true => LONG,
+                    false => Play::Go,
+                }
+            })
+        };
+        drop(p.look());
+        drop(hook);
+        let asked = asked.lock().unwrap();
+        let i = asked.iter().position(|a| *a == format!("close {ending}"));
+        let after: Vec<_> = asked[i.expect(step) + 1..].iter().collect();
+        // but for the folder itself, once, if it was about a file
+        let own = after.iter().all(|a| a.ends_with(" in"));
+        assert!(own && after.len() <= 5, "{step}: {asked:?}");
+    }
+}
+
+/// Photos has them, so the new files are cleared away, and the disk is pulled out in the middle of that. The movie
+/// that is left is not forgotten.
+#[test]
+fn what_is_left_when_clearing_is_cut_off_goes_later() {
+    let _alone = alone();
+    let (p, _apart, j) = batch("clear-cut", library());
+    let (photo, away) = (p.out().join("b.HEIC"), p.top.join("away"));
+    let made = Arc::new(AtomicUsize::new(0));
+    let hook = {
+        let (out, photo, away, made) = (p.out(), photo, away.clone(), made.clone());
+        play(move |what, f, _| {
+            if what == "remove" && *f == photo {
+                made.store(1, Ordering::SeqCst);
+            }
+            if made.load(Ordering::SeqCst) == 1 && f == out.join("b.MOV") {
+                made.store(2, Ordering::SeqCst);
+                fs::rename(&out, &away).unwrap();
+            }
+            Play::Go
+        })
+    };
+    let (shelf, bin) = (Shelf::default(), Bin::new(&p));
+    work(&j, &shelf, &bin);
+    drop(hook);
+    assert_eq!(made.load(Ordering::SeqCst), 2);
+    assert!(away.join("b.MOV").exists() && !away.join("b.HEIC").exists());
+    fs::rename(&away, p.out()).unwrap();
+    assert_eq!(work(&j, &shelf, &bin), Stop::Finished);
+    assert!(p.files(&p.out()).is_empty(), "{:?}", p.files(&p.out()));
+    assert_eq!(shelf.names(), ["a.HEIC", "b.HEIC", "c.HEIC"]);
 }

@@ -372,6 +372,8 @@ pub struct Job {
     pub(crate) swept: AtomicBool,
     /// Movies that were left there, because they may be the user's.
     pub(crate) unsure: Mutex<Vec<(Half, Vec<PathBuf>)>>,
+    /// Originals that the system gave up on while it was asked for them. They come last.
+    pub(crate) slow: Mutex<HashSet<u32>>,
     /// Disks that the system has just given up on.
     pub(crate) lately: reach::Lately,
 }
@@ -684,6 +686,7 @@ impl Job {
             told: Mutex::default(),
             swept: AtomicBool::default(),
             unsure: Mutex::default(),
+            slow: Mutex::default(),
             lately: reach::Lately::default(),
         })
     }
@@ -753,6 +756,7 @@ impl Job {
                 told: Mutex::default(),
                 swept: AtomicBool::default(),
                 unsure: Mutex::default(),
+                slow: Mutex::default(),
                 lately: reach::Lately::default(),
             }
             .remember(),
@@ -933,6 +937,15 @@ impl Job {
     }
     pub fn roots(&self) -> Vec<PathBuf> {
         lock(&self.inner).roots.clone()
+    }
+    /// The same, but for a file that was chosen by itself, the folder it is in.
+    pub(crate) fn folders(&self) -> Vec<PathBuf> {
+        let g = lock(&self.inner);
+        let folder = |r: &PathBuf| match g.dirs.iter().any(|d| d.path == *r) {
+            true => r.clone(),
+            false => reach::root_of(&[], r).to_path_buf(),
+        };
+        g.roots.iter().map(folder).collect()
     }
     /// Which folder nobody may look into, if [`crate::Stop::SourceDenied`] was the last word.
     pub fn shut(&self) -> Option<PathBuf> {
@@ -1175,6 +1188,7 @@ impl Job {
             self.hold(false)?;
         }
         let _work = reach::begin(&self.lately);
+        let roots = self.roots();
         let (mut n, mut b, mut near) = (0, Buffers::default(), Folders::default());
         for (i, e, path, movie) in list {
             if control.stopped() {
@@ -1184,7 +1198,10 @@ impl Job {
                 n += self.reopen(i, &e, path, control)?;
                 continue;
             }
-            let new = again(&e, &path, &mut b, &mut near, movie);
+            let root = reach::root_of(&roots, &path);
+            let new = reach::fair(root, control, || {
+                again(&e, &path, &mut b, &mut near, movie.clone(), control)
+            });
             let new = {
                 let mut g = lock(&self.inner);
                 g.named(new)
@@ -1260,6 +1277,7 @@ fn again(
     b: &mut Buffers,
     near: &mut Folders,
     movie: Option<PathBuf>,
+    control: &Control,
 ) -> Entry {
     let folder = path.parent().unwrap_or(path);
     let (l, stamp, _) = look(path, b);
@@ -1298,24 +1316,26 @@ fn again(
             (n.lost, n.hints) = (notes.lost, notes.hints);
             ok(n)
         }
-        Look::Still { jpeg, id, .. } => match near.partner(folder, &id, true, &n.file.name) {
-            Some((name, stamp, _)) => {
-                let dir = n.file.dir;
-                let notes = forecast(path, Some(&folder.join(&name)));
-                (n.way, n.jpeg) = (Some(Way::Samsung), jpeg);
-                n.movie = Some(Src { dir, name, stamp });
-                pair(n, notes)
-            }
-            // its movie may be in another folder, as it was before
-            None => match (&mut n.movie, movie.map(|p| (look(&p, b), p))) {
-                (Some(m), Some(((Look::Movie { id: i }, stamp, _), p))) if i == id => {
-                    m.stamp = stamp;
-                    pair(n, forecast(path, Some(&p)))
+        Look::Still { jpeg, id, .. } => {
+            match near.partner(folder, &id, true, &n.file.name, control) {
+                Some((name, stamp, _)) => {
+                    let dir = n.file.dir;
+                    let notes = forecast(path, Some(&folder.join(&name)));
+                    (n.way, n.jpeg) = (Some(Way::Samsung), jpeg);
+                    n.movie = Some(Src { dir, name, stamp });
+                    pair(n, notes)
                 }
-                _ => half(n, NO_MOVIE),
-            },
-        },
-        Look::Movie { id } => match near.partner(folder, &id, false, &n.file.name) {
+                // its movie may be in another folder, as it was before
+                None => match (&mut n.movie, movie.map(|p| (look(&p, b), p))) {
+                    (Some(m), Some(((Look::Movie { id: i }, stamp, _), p))) if i == id => {
+                        m.stamp = stamp;
+                        pair(n, forecast(path, Some(&p)))
+                    }
+                    _ => half(n, NO_MOVIE),
+                },
+            }
+        }
+        Look::Movie { id } => match near.partner(folder, &id, false, &n.file.name, control) {
             Some((name, stamp, Look::Still { jpeg, .. })) => {
                 let dir = n.file.dir;
                 let notes = forecast(&folder.join(&name), Some(path));

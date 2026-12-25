@@ -1007,7 +1007,8 @@ impl Job {
                     let _ = reach::remove(f);
                 }
             }
-            if !files.iter().all(|f| reach::gone(f)) {
+            // if the whole folder is gone, its disk was pulled out, and that says nothing about them
+            if !files.iter().all(|f| reach::gone(f)) || !dest::is_marked(&root) {
                 continue;
             }
             let _pen = crate::pen()?;

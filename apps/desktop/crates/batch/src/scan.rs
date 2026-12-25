@@ -391,7 +391,10 @@ pub fn scan(roots: &[PathBuf], control: &Control, told: &mut dyn FnMut(&Progress
         .iter()
         .map(|r| match barred(r) {
             true => r.clone(),
-            false => reach::real(r).unwrap_or_else(|_| r.clone()),
+            false => {
+                let real = reach::fair(split(r).0.as_path(), control, || reach::real(r));
+                real.unwrap_or_else(|_| r.clone())
+            }
         })
         .collect();
     list.sort();
@@ -402,7 +405,7 @@ pub fn scan(roots: &[PathBuf], control: &Control, told: &mut dyn FnMut(&Progress
     let is_dir = |r: &Path| match barred(r) {
         // only its name can tell
         true => !photo_name(&trimmed(r)) && !is_mov(&trimmed(r)),
-        false => reach::is_dir(r),
+        false => reach::fair(split(r).0.as_path(), control, || reach::is_dir(r)),
     };
     let folder = |r: &PathBuf| if is_dir(r) { r.clone() } else { split(r).0 };
     let folders: Vec<PathBuf> = list.iter().map(folder).collect();
@@ -436,6 +439,7 @@ pub fn scan(roots: &[PathBuf], control: &Control, told: &mut dyn FnMut(&Progress
 /// Folders and files, in order, handed out one at a time.
 fn walk(starts: Vec<Start>, control: &Control, say: &dyn Fn(Said), work: &dyn Fn(Job) -> bool) {
     let mut dirs = 0u32;
+    let roots: Vec<PathBuf> = starts.iter().map(|s| s.path.clone()).collect();
     let mut open = |path: &Path, rel: &Path| {
         say(Said::Dir(path.into(), rel.into()));
         dirs += 1;
@@ -476,7 +480,11 @@ fn walk(starts: Vec<Start>, control: &Control, say: &dyn Fn(Said), work: &dyn Fn
             shut(&mut open, &path, &rel, Code::Library, String::new());
             continue;
         }
-        let mut list = match reach::list(&path) {
+        let root = match roots.contains(&path) {
+            true => &path,
+            false => reach::root_of(&roots, &path),
+        };
+        let mut list = match reach::fair(root, control, || reach::list(&path)) {
             Ok(l) => l,
             Err(e) => {
                 let code = fault_code(fault(&e));
@@ -484,20 +492,24 @@ fn walk(starts: Vec<Start>, control: &Control, say: &dyn Fn(Said), work: &dyn Fn
                 continue;
             }
         };
-        list.sort_by_key(|e| e.file_name());
+        list.sort_by(|a, b| a.name.cmp(&b.name));
         let (n, dir) = open(&path, &rel);
         let mut below = Vec::new();
         for e in list {
-            let name = e.file_name();
-            // some disks have to be asked for that
-            match reach::kind(&path, &e) {
+            let name = e.name;
+            match e.kind {
                 Ok(t) if t.is_symlink() => say(Said::Link),
                 Ok(t) if t.is_dir() => {
                     let p = path.join(&name);
+                    let asked = Instant::now();
+                    let ours = || reach::fair(root, control, || dest::is_marked(&p));
                     if skip(&name) {
                         say(Said::Hidden);
-                    } else if !barred(&p) && dest::is_marked(&p) {
+                    } else if !barred(&p) && ours() {
                         say(Said::Ours);
+                    } else if let Some((_, why)) = reach::given_up(asked) {
+                        // its files may be results of this program
+                        shut(&mut open, &p, &rel.join(&name), Code::Other, why);
                     } else {
                         below.push((p, rel.join(&name)));
                     }
@@ -528,7 +540,11 @@ pub(crate) fn go(
     let (give, take) = sync_channel::<Job>(256);
     let take = Mutex::new(take);
     let (gate, bytes) = (Gate::new(1), AtomicU64::new(0));
-    let mut c = Collect::default();
+    let mut c = Collect {
+        roots: starts.iter().map(|s| s.path.clone()).collect(),
+        ..Collect::default()
+    };
+    let roots = c.roots.clone();
     let us = reach::this();
     std::thread::scope(|s| {
         let (walker, ours) = (say.clone(), us.clone());
@@ -540,6 +556,7 @@ pub(crate) fn go(
         });
         for _ in 0..Pace::most() {
             let (say, take, gate, bytes) = (say.clone(), &take, &gate, &bytes);
+            let roots = &roots;
             let ours = us.clone();
             s.spawn(move || {
                 let _us = reach::join(ours);
@@ -552,7 +569,9 @@ pub(crate) fn go(
                     if control.stopped() {
                         continue;
                     }
-                    let (l, stamp, used) = look(&dir.join(&name), &mut b);
+                    let p = dir.join(&name);
+                    let root = reach::root_of(roots, &p);
+                    let (l, stamp, used) = reach::fair(root, control, || look(&p, &mut b));
                     // small files cost time, too
                     bytes.fetch_add(used + 100_000, Ordering::Relaxed);
                     let _ = say.send(Said::File(n, name, l, stamp));
@@ -574,6 +593,8 @@ struct Half {
 
 #[derive(Default)]
 struct Collect {
+    /// The folders that are looked through.
+    roots: Vec<PathBuf>,
     dirs: Vec<Dir>,
     entries: Vec<Entry>,
     counts: Counts,
@@ -716,7 +737,9 @@ impl Collect {
             d.map_or_else(PathBuf::new, |d| d.path.join(&s.name))
         };
         let notes = each(&pairs, control, |(s, m, _)| {
-            forecast(&path(s), Some(&path(m)))
+            let p = path(s);
+            let root = reach::root_of(&self.roots, &p);
+            reach::fair(root, control, || forecast(&p, Some(&path(m))))
         });
         for ((s, m, jpeg), notes) in pairs.into_iter().zip(notes) {
             self.entries.push(match notes? {
@@ -767,7 +790,10 @@ impl Collect {
             let movie = e.movie.as_ref().and_then(path);
             let files: Vec<PathBuf> = path(&e.file).into_iter().chain(movie).collect();
             let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-            let sums: std::io::Result<Vec<_>> = files.iter().map(|f| books::sum(f)).collect();
+            let sum =
+                || -> std::io::Result<Vec<_>> { files.iter().map(|f| books::sum(f)).collect() };
+            let root = reach::root_of(&self.roots, files.first()?);
+            let sums = reach::fair(root, control, sum);
             sums.ok().map(|s| books::key(&s))
         });
         let (mut seen, mut twins) = (HashSet::new(), HashSet::new());
@@ -842,15 +868,24 @@ pub(crate) struct Folders(HashMap<PathBuf, Vec<Near>>);
 
 impl Folders {
     /// After the user put the other half back: look for it in the same folder.
-    pub fn partner(&mut self, folder: &Path, id: &str, movie: bool, near: &OsStr) -> Option<Near> {
+    pub fn partner(
+        &mut self,
+        folder: &Path,
+        id: &str,
+        movie: bool,
+        near: &OsStr,
+        control: &Control,
+    ) -> Option<Near> {
         let list = self.0.entry(folder.into()).or_insert_with(|| {
             let mut b = Buffers::default();
-            let files = reach::list(folder).unwrap_or_default().into_iter();
+            let files = reach::fair(folder, control, || reach::list(folder));
             let mut v: Vec<Near> = files
-                .filter(|e| reach::kind(folder, e).is_ok_and(|t| t.is_file()))
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|e| e.kind.as_ref().is_ok_and(|t| t.is_file()))
                 .map(|e| {
-                    let (l, stamp, _) = look(&e.path(), &mut b);
-                    (e.file_name(), stamp, l)
+                    let (l, stamp, _) = reach::fair(folder, control, || look(&e.path, &mut b));
+                    (e.name, stamp, l)
                 })
                 .filter(|x| matches!(x.2, Look::Movie { .. } | Look::Still { .. }))
                 .collect();

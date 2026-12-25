@@ -224,7 +224,7 @@ fn clean(h: &Half, seen: &mut BTreeSet<PathBuf>, movies: bool) -> Swept {
                 Err(_) if reach::gone(folder) => return Ok(vec![]),
                 l => l?,
             };
-            let mut all: Vec<_> = list.iter().map(|e| e.file_name()).collect();
+            let mut all: Vec<_> = list.into_iter().map(|e| e.name).collect();
             all.retain(|n| {
                 let n = n.to_string_lossy();
                 n.starts_with(".stillmoves-") && n.ends_with(".part")
