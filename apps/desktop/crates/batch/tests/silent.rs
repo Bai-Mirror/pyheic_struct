@@ -401,6 +401,41 @@ fn cleaning_ends_with_the_window_and_is_tried_again() {
     assert!(!part.exists() && p.out().join("a.MOV").exists());
 }
 
+/// The page is drawn while the place of before is cleaned for the first time, and says that something may be left. When
+/// that is over, the window is told. As long as nothing changes, it is not told again.
+#[test]
+fn what_the_page_said_while_cleaning_is_taken_back() {
+    let _alone = alone();
+    let p = Place::new("silent-first");
+    let (j, part) = left(&p);
+    let dead = Dead::new(&p.out());
+    std::thread::scope(|s| {
+        let _free = Free(&dead);
+        assert!(j.half_files().is_empty());
+        let first = s.spawn(|| j.sweep());
+        dead.asked.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(j.half_files(), [p.out()], "what the page says now");
+        assert!(!first.is_finished());
+        dead.answer();
+        assert!(first.join().unwrap(), "nobody tells the window");
+    });
+    assert!(j.half_files().is_empty() && !part.exists());
+    for _ in 0..3 {
+        assert!(!j.sweep(), "nothing is new");
+    }
+    // the same if it is not there: said once
+    let p = Place::new("silent-first-away");
+    let (j, _) = left(&p);
+    let away = p.top.join("away");
+    fs::create_dir(&away).unwrap();
+    fs::rename(p.out(), away.join("out")).unwrap();
+    fs::write(p.out(), "in the way").unwrap();
+    assert!(j.sweep() && j.half_files() == [p.out()]);
+    for _ in 0..3 {
+        assert!(!j.sweep(), "nothing is new");
+    }
+}
+
 /// What that thread finds out later does not count either, not even that the place is gone.
 #[test]
 fn a_late_look_at_the_old_place_does_not_count() {

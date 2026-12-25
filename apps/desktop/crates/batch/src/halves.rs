@@ -138,10 +138,12 @@ impl Job {
             return false;
         }
         let told = || (self.half_files(), self.unsure_files());
+        // From the first time on, the page may say that something is left, while this is still waiting. So whatever comes
+        // of it is new.
+        let first = !self.swept.swap(true, Ordering::SeqCst);
         let before = told();
-        self.swept.store(true, Ordering::SeqCst);
         if BUSY.swap(true, Ordering::SeqCst) {
-            return before != told();
+            return first || before != told();
         }
         let _over = Over;
         let _reads = reading();
@@ -156,7 +158,7 @@ impl Job {
             }
             self.cleaned(&h, end);
         }
-        before != told()
+        first || before != told()
     }
 
     fn cleaned(&self, h: &Half, end: Swept) {
