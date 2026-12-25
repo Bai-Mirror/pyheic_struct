@@ -140,7 +140,7 @@ impl Job {
             if turf.is_none() {
                 return Stop::Paused;
             }
-            self.tidy();
+            let tidy = self.tidy();
             let resumed = lock(&self.inner).entries.iter().any(|e| {
                 e.state == State::Done && e.dest == d && !e.cleared
                     || e.begun.as_ref().is_some_and(|b| b.1 == d)
@@ -160,6 +160,10 @@ impl Job {
                     Fault::Missing | Fault::Silent => gone(),
                     _ => Stop::DestDenied,
                 };
+            }
+            // The disk was away for a moment, and is there now. Once the work is finished, nobody would look any more.
+            if !tidy {
+                self.tidy();
             }
             // the others are not asked now: the user may have gone elsewhere because they do not answer
             lock(&self.gone).remove(&to);

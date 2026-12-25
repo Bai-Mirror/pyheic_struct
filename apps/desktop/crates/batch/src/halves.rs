@@ -98,10 +98,11 @@ impl Inner {
 
 impl Job {
     /// Remove what a killed run left behind where new files go now. Only looks into folders of its own where work
-    /// had begun and was not finished. Nothing is locked while the disk is asked.
-    pub fn tidy(&self) {
+    /// had begun and was not finished. Nothing is locked while the disk is asked. False if something may still be there
+    /// that nobody has noted, because the disk was away.
+    pub fn tidy(&self) -> bool {
         let Ok(_pen) = crate::pen() else {
-            return;
+            return false;
         };
         let (now, old) = {
             let g = lock(&self.inner);
@@ -112,8 +113,9 @@ impl Job {
         let _work = self.at_work(None);
         let mut seen = BTreeSet::new();
         let mut kept = Vec::new();
+        let mut all = true;
         for h in &now {
-            clean(h, &mut seen, true, &mut kept);
+            all &= !matches!(clean(h, &mut seen, true, &mut kept), Swept::Not);
         }
         // the work goes on here, and once it is finished, nobody would look for these any more
         let _ = self.parts(kept, vec![]);
@@ -122,6 +124,7 @@ impl Job {
             let end = clean(&h, &mut seen, false, &mut Vec::new());
             self.cleaned(&h, end);
         }
+        all
     }
 
     /// The same where new files do not go any more, or not yet again. That disk may never answer, so this runs beside everything else,
@@ -299,7 +302,7 @@ fn clean(h: &Half, seen: &mut BTreeSet<PathBuf>, movies: bool, kept: &mut Vec<Pa
         // asked first, because whoever has a pen cannot be told to end
         let temporary = || -> std::io::Result<Vec<PathBuf>> {
             let list = match reach::list(folder) {
-                Err(_) if reach::gone(folder) => return Ok(vec![]),
+                Err(_) if reach::absent(folder) => return Ok(vec![]),
                 l => l?,
             };
             let mut all: Vec<_> = list.into_iter().map(|e| e.name).collect();

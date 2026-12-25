@@ -751,6 +751,43 @@ fn after_a_pause_no_other_folder_is_asked() {
     assert!(c.stopped() && shelf.names().is_empty());
 }
 
+/// The disk is away for a moment when the work begins again, just when what was left there is to be cleaned, and back
+/// for the rest of it. After that nobody would look for it.
+#[test]
+fn what_was_left_is_cleaned_once_the_disk_is_back() {
+    let mut at = 0;
+    loop {
+        at += 1;
+        // more of them would look there more than once
+        let p = Place::new("back-at-once");
+        let _apart = Apart::new(&p);
+        p.put("a.heic", &samsung(1));
+        let j = p.job(Plan::default());
+        assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+        drop(j);
+        let log = p.state().join("batch.jsonl");
+        let text = fs::read_to_string(&log).unwrap();
+        let open = |l: &&str| !l.contains("\"t\":\"done\"") && !l.contains("\"t\":\"ran\"");
+        let text: Vec<&str> = text.lines().filter(open).collect();
+        fs::write(&log, text.join("\n") + "\n").unwrap();
+        let part = p.out().join(".stillmoves-1-1.part");
+        fs::write(&part, "x").unwrap();
+        let j = Job::open(&p.state()).unwrap().unwrap();
+        let d = Disk::new(&p.out(), at, false, false, Kind::Good);
+        j.run(&Control::default(), &mut |_| {});
+        let what = d.what();
+        drop(d);
+        if j.tally().pending > 0 {
+            j.run(&Control::default(), &mut |_| {});
+        }
+        assert!(!part.exists() || !j.part_files().is_empty(), "{at}: {what}");
+        if what.is_empty() {
+            break;
+        }
+    }
+    assert!(at > 20, "{at}");
+}
+
 /// The same content is in two new folders, and the one that is asked later knows that Photos has it, or cannot say it.
 #[test]
 fn every_folder_with_a_copy_is_asked_what_photos_has() {
