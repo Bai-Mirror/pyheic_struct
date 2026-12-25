@@ -329,6 +329,18 @@ fn cleared(s: &Stage) -> Option<Stage> {
     (!still).then(|| Stage::Stopped(j.clone(), Stop::Paused))
 }
 
+/// All is converted, and the page offers to add it to Photos, which may have some. On the way to Photos that was asked
+/// already. True if there is something new to show.
+pub fn in_photos(job: &Job, stop: Stop) -> bool {
+    let folder = job.plan().place != Where::Library;
+    if !cfg!(target_os = "macos") || !folder || stop != Stop::Finished {
+        return false;
+    }
+    let _reads = reading();
+    let _quiet = quietly();
+    job.look_around() && !stale()
+}
+
 /// The user may have put back what was missing. Looks and reads while nothing is locked, and says what is new only if
 /// the batch still rests: if it goes on, that is because of what the user has seen, and that must not change what it
 /// moves. True if the window has something new to show.
@@ -1248,14 +1260,8 @@ impl App {
             if stop != Stop::Paused {
                 me.call_user(now, &job);
             }
-            // the page offers to add these to Photos, which may have some; on the way to Photos that was asked already
-            let folder = job.plan().place != Where::Library;
-            if cfg!(target_os = "macos") && folder && stop == Stop::Finished {
-                let _reads = reading();
-                let _quiet = quietly();
-                if job.look_around() && !stale() {
-                    me.told();
-                }
+            if in_photos(&job, stop) {
+                me.told();
             }
         });
     }
@@ -1425,6 +1431,13 @@ impl App {
                 self.say(
                     "放新文件的地方现在看不了。打开照样看看怎么接着来。",
                     "The place of the new files cannot be reached now. Open Still Moves to go on.",
+                ),
+            ),
+            (Stop::BookUnread, _) => (
+                self.say("先停下了", "Stopped for now"),
+                self.say(
+                    "记着哪些已放进“照片”的文件读不了，先不往里放。打开照样看看怎么接着来。",
+                    "The file that notes what is in Photos cannot be read, so nothing more was added. Open Still Moves to go on.",
                 ),
             ),
             _ => (

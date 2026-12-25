@@ -531,8 +531,8 @@ fn whoever_looks_waits_once() {
     );
 }
 
-/// What Photos has got is noted in the program's own book and in the new folder. The first one is lost here.
-fn some_in_photos(name: &str) -> (Place, Apart) {
+/// What Photos has got is noted in the program's own book and in the new folder. The first one may be lost.
+fn some_in_photos(name: &str, lost: bool) -> (Place, Apart) {
     let plan = Plan {
         trash: true,
         ..library()
@@ -543,7 +543,9 @@ fn some_in_photos(name: &str) -> (Place, Apart) {
     j.importing(&a).unwrap();
     j.import_ended(&a, true).unwrap();
     drop(j);
-    fs::remove_file(p.state().join("imported.txt")).unwrap();
+    if lost {
+        fs::remove_file(p.state().join("imported.txt")).unwrap();
+    }
     (p, apart)
 }
 const BOOK: &str = ".stillmoves-imported";
@@ -555,7 +557,7 @@ fn a_book_that_cannot_be_read_is_not_an_empty_one() {
     for step in ["open", "read"] {
         for long in [false, true] {
             let say = format!("{step}, {long}");
-            let (p, _apart) = some_in_photos("mute-book");
+            let (p, _apart) = some_in_photos("mute-book", true);
             let n = Arc::new(AtomicUsize::new(0));
             let hook = {
                 let n = n.clone();
@@ -570,9 +572,9 @@ fn a_book_that_cannot_be_read_is_not_an_empty_one() {
             let (shelf, bin) = (Shelf::default(), Bin::new(&p));
             let j = Job::open(&p.state()).unwrap().unwrap();
             assert_eq!(n.load(Ordering::SeqCst), 0, "{say}");
-            assert_eq!(work(&j, &shelf, &bin), Stop::DestUnread, "{say}");
+            assert_eq!(work(&j, &shelf, &bin), Stop::BookUnread, "{say}");
             assert_eq!(n.load(Ordering::SeqCst), 1, "{say}");
-            assert_eq!(j.shut(), Some(p.out()), "{say}");
+            assert_eq!(j.shut(), Some(p.out().join(BOOK)), "{say}");
             assert!(shelf.names().is_empty() && bin.names().is_empty(), "{say}");
             drop(hook);
             assert_eq!(work(&j, &shelf, &bin), Stop::Finished, "{say}");
@@ -580,6 +582,173 @@ fn a_book_that_cannot_be_read_is_not_an_empty_one() {
             assert_eq!(j.tally().imported, 3, "{say}");
         }
     }
+}
+
+/// The disk is fine, and only the book in the new folder cannot be read. The page names that file, and what it says
+/// one can do works: repair it, or take it away. Then what Photos has may only be added again if the program's own book
+/// is lost, too.
+#[test]
+fn a_book_that_is_repaired_or_taken_away() {
+    let mut ways = vec!["a folder"];
+    if cfg!(unix) {
+        ways.extend(["not read", "only written"]);
+    }
+    for way in ways {
+        for lost in [true, false] {
+            for repair in [true, false] {
+                let say = format!("{way}, lost {lost}, repaired {repair}");
+                let (p, _apart) = some_in_photos("bad-book", lost);
+                let (book, aside) = (p.out().join(BOOK), p.top.join("aside"));
+                let mode = |_m: u32| {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        fs::set_permissions(&book, fs::Permissions::from_mode(_m)).unwrap();
+                    }
+                };
+                match way {
+                    "a folder" => {
+                        fs::rename(&book, &aside).unwrap();
+                        fs::create_dir(&book).unwrap();
+                    }
+                    "not read" => mode(0),
+                    _ => mode(0o200),
+                }
+                let (shelf, bin) = (Shelf::default(), Bin::new(&p));
+                let j = Job::open(&p.state()).unwrap().unwrap();
+                for _ in 0..2 {
+                    assert_eq!(work(&j, &shelf, &bin), Stop::BookUnread, "{say}");
+                    assert_eq!(j.shut(), Some(book.clone()), "{say}");
+                }
+                assert!(shelf.names().is_empty() && bin.names().is_empty(), "{say}");
+                match (way, repair) {
+                    ("a folder", true) => {
+                        fs::remove_dir(&book).unwrap();
+                        fs::rename(&aside, &book).unwrap();
+                    }
+                    (_, true) => mode(0o644),
+                    (_, false) => fs::rename(&book, p.top.join("taken away")).unwrap(),
+                }
+                assert_eq!(work(&j, &shelf, &bin), Stop::Finished, "{say}");
+                let all = ["a.HEIC", "b.HEIC", "c.HEIC"];
+                let twice = lost && !repair;
+                assert_eq!(shelf.names(), all[usize::from(!twice)..], "{say}");
+                // the first one was not asked for by this batch
+                assert!(
+                    bin.names().ends_with(&["b.heic".into(), "c.heic".into()]),
+                    "{say}"
+                );
+            }
+        }
+    }
+}
+
+/// What was made for Photos stays in the folder after all: that needs no book.
+#[test]
+fn without_photos_nobody_needs_the_book() {
+    let (p, _apart) = some_in_photos("keeps", true);
+    let book = p.out().join(BOOK);
+    fs::remove_file(&book).unwrap();
+    fs::create_dir(&book).unwrap();
+    let (shelf, bin) = (Shelf::default(), Bin::new(&p));
+    let j = Job::open(&p.state()).unwrap().unwrap();
+    assert_eq!(work(&j, &shelf, &bin), Stop::BookUnread);
+    j.keep_in_folder().unwrap();
+    assert_eq!(work(&j, &shelf, &bin), Stop::Finished);
+    assert!(shelf.names().is_empty() && p.out().join("a.HEIC").exists());
+    // and adding them later says the same
+    let h = j.hand_over(&Control::default(), &shelf, &mut |_| {});
+    assert_eq!(h.error.as_deref(), Some("book"));
+    assert_eq!(j.shut(), Some(book));
+}
+
+/// Photos took the first one, and it was cleared from its folder; the batch went elsewhere, and a copy of it is there.
+/// The program's own book is lost, but the notes of the batch know it, whatever has become of the first folder.
+#[test]
+fn what_was_cleared_is_in_photos() {
+    let p = Place::new("cleared-copy");
+    let _apart = Apart::new(&p);
+    let d = samsung(1);
+    p.put("a.heic", &d);
+    p.put("copy.heic", &d[..d.len() * 2 / 3]);
+    let j = p.job(library());
+    let (shelf, bin) = (Shelf::default(), Bin::new(&p));
+    assert_eq!(work(&j, &shelf, &bin), Stop::Finished);
+    assert_eq!((shelf.names().len(), p.out().exists()), (1, false));
+    drop(j);
+    fs::remove_file(p.state().join("imported.txt")).unwrap();
+    p.put("copy.heic", &d);
+    let j = Job::open(&p.state()).unwrap().unwrap();
+    j.set_dest(&p.top.join("elsewhere")).unwrap();
+    assert_eq!(j.retry(&all(), &Control::default()).unwrap(), 1);
+    assert_eq!(work(&j, &shelf, &bin), Stop::Finished);
+    assert_eq!(shelf.names(), ["a.HEIC"]);
+}
+
+/// The batch was in another folder before, and only that knows, from another batch, that Photos has this one. If it is
+/// on the same disk, it is asked first; if it cannot say it, nothing waits. On another disk that does not answer, it is
+/// not asked at all then, but it is when the batch is opened.
+#[test]
+fn a_folder_without_a_copy_is_asked_as_well() {
+    for (bad, one) in [("", true), ("book", true), ("disk", false), ("", false)] {
+        let say = format!("{bad:?}, one disk: {one}");
+        let p = Place::new("old-book");
+        p.put("a.heic", &samsung(1));
+        let to = p.top.join("elsewhere");
+        let _apart = Apart::new(&p);
+        if one {
+            apart(vec![p.src.clone()]);
+        }
+        let j = p.job(library());
+        j.set_dest(&to).unwrap();
+        let c = Control::default();
+        assert_eq!(j.run(&c, &mut |_| {}), Stop::Finished);
+        let id = j.to_import()[0].pair.clone();
+        fs::create_dir(p.out()).unwrap();
+        fs::write(p.out().join(".stillmoves-folder"), "{}").unwrap();
+        fs::write(p.out().join(BOOK), format!("+{id}\n")).unwrap();
+        let old = p.out().join(BOOK);
+        if bad == "book" {
+            fs::remove_file(&old).unwrap();
+            fs::create_dir(&old).unwrap();
+        }
+        let shelf = Shelf::default();
+        if !one && bad.is_empty() {
+            assert!(j.look_around(), "{say}");
+        }
+        let disk = (bad == "disk").then(|| Disk::new(&p.out(), 1, false, true, Kind::Good));
+        let h = j.hand_over(&c, &shelf, &mut |_| {});
+        if let Some(d) = disk {
+            assert_eq!(d.what(), "", "{say}");
+        }
+        assert_eq!(h.error, None, "{say}");
+        assert_eq!(shelf.names().len(), usize::from(!bad.is_empty()), "{say}");
+    }
+}
+
+/// Whoever pauses while one folder is asked does not wait for the next one.
+#[test]
+fn after_a_pause_no_other_folder_is_asked() {
+    let (p, _apart) = some_in_photos("pause-books", true);
+    apart(vec![p.src.clone()]);
+    let j = Job::open(&p.state()).unwrap().unwrap();
+    j.set_dest(&p.top.join("elsewhere")).unwrap();
+    fs::create_dir(p.top.join("elsewhere")).unwrap();
+    let c = Arc::new(Control::default());
+    let hook = {
+        let c = c.clone();
+        play(move |_, f, _| {
+            assert!(!(c.stopped() && f.ends_with("elsewhere")));
+            if name(f) == BOOK {
+                c.stop();
+            }
+            Play::Go
+        })
+    };
+    let shelf = Shelf::default();
+    j.hand_over(&c, &shelf, &mut |_| {});
+    drop(hook);
+    assert!(c.stopped() && shelf.names().is_empty());
 }
 
 /// The same content is in two new folders, and the one that is asked later knows that Photos has it, or cannot say it.
@@ -619,7 +788,7 @@ fn every_folder_with_a_copy_is_asked_what_photos_has() {
         assert_eq!(
             end,
             if mute {
-                Stop::DestUnread
+                Stop::BookUnread
             } else {
                 Stop::Finished
             }

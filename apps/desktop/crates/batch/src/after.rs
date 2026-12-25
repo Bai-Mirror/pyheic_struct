@@ -4,6 +4,7 @@
 //! Every step is written down before it is taken and again when it is over, so that a program that was killed in
 //! between finds out what happened instead of doing it twice. Nothing in here deletes an original: the only way
 //! an original leaves its place is [`Trash::put`].
+use crate::ask::same_disk;
 use crate::books::{self, Again};
 use crate::disk::{Fault, Stamp, fault};
 use crate::job::{Entry, Fate, Job, Line, State};
@@ -267,7 +268,28 @@ struct Seen {
     now: Line,
 }
 
+/// Has a new folder said what Photos has?
+#[derive(Clone, Copy, PartialEq)]
+enum Known {
+    Told,
+    /// The folder is there, but its book cannot be read.
+    Book,
+    Away,
+}
+
 impl Job {
+    /// The folder itself comes first: if its disk does not answer, that is the only question that waits.
+    fn ask(&self, folder: &Path) -> Known {
+        let beside = folder.as_os_str().is_empty();
+        if beside || reach::is_dir(folder) && self.learn(folder) {
+            return Known::Told;
+        }
+        match dest::is_marked(folder) {
+            true => Known::Book,
+            false => Known::Away,
+        }
+    }
+
     /// Everything the user chose, from converting to the last original. Can be stopped and called again; it goes
     /// on where it was.
     pub fn work(
@@ -306,6 +328,7 @@ impl Job {
                 Some("denied") => Some(Stop::PhotosDenied),
                 Some("notes") => Some(Stop::Journal),
                 Some("unread") => Some(Stop::DestUnread),
+                Some("book") => Some(Stop::BookUnread),
                 _ if control.stopped() => Some(Stop::Paused),
                 _ => None,
             };
@@ -367,13 +390,16 @@ impl Job {
         let mut in_a_row = 0;
         // new folders that do not answer, and how many in each could not be read in a row
         let mut silent: HashMap<&Path, u32> = HashMap::new();
-        // which of them have said what they know, or cannot
-        let mut learned: HashMap<&Path, bool> = HashMap::new();
+        // all new folders of this batch, and those that were asked what Photos has
+        let dests = lock(&self.inner).dests.clone();
+        let mut learned: HashMap<&Path, Known> = HashMap::new();
+        // the first book that cannot be read although its folder is there
+        let mut book = None;
         let mut seen: HashSet<&str> = HashSet::new();
         // what is still to come, because it could not be read
         let mut open: HashSet<&str> = HashSet::new();
         *lock(&self.shut) = None;
-        for x in &list {
+        'all: for x in &list {
             if control.stopped() {
                 break;
             }
@@ -383,23 +409,37 @@ impl Job {
                 }
                 continue;
             }
-            // The program's own book may have been lost, and then only these folders know what Photos has. All are
-            // asked, also if the first one cannot say it.
+            // The program's own book may have been lost, and then only the new folders know what Photos has. All with
+            // this photo are asked, also if the first one cannot say it. The others may know it from another batch, but
+            // nothing waits for them: those on another disk are only asked by [`Job::look_around`].
+            let mine = places.get(&*x.pair).map_or(&[][..], Vec::as_slice);
+            let others = dests.iter().map(PathBuf::as_path);
+            let others = others.filter(|d| !mine.contains(d) && same_disk(d, x.root()));
             let mut mute = None;
-            for r in places.get(&*x.pair).into_iter().flatten() {
-                if !*learned.entry(r).or_insert_with(|| self.learn(r)) {
-                    mute = mute.or(Some(*r));
+            for (n, r) in mine.iter().copied().chain(others).enumerate() {
+                if !learned.contains_key(r) {
+                    if control.stopped() {
+                        break 'all;
+                    }
+                    learned.insert(r, self.ask(r));
                 }
+                let known = learned
+                    .get(r)
+                    .filter(|k| n < mine.len() && **k != Known::Told);
+                mute = mute.or(known.map(|k| (r, *k)));
             }
             let known = seen.contains(&*x.pair) || lock(&self.imported).knows(&x.pair);
             if known {
                 open.remove(&*x.pair);
             }
             // Photos may have it already, and nobody can tell now
-            if !known && let Some(r) = mute {
-                let mut first = lock(&self.shut);
-                *first = first.take().or(Some(r.into()));
-                drop(first);
+            if !known && let Some((r, why)) = mute {
+                if why == Known::Book {
+                    book = book.or_else(|| Some(r.join(books::IMPORTED)));
+                } else {
+                    let mut first = lock(&self.shut);
+                    *first = first.take().or(Some(r.into()));
+                }
                 lock(&self.unread).insert(x.i);
                 open.insert(&x.pair);
                 continue;
@@ -468,7 +508,11 @@ impl Job {
         // the others were not held up by it, but it is not over
         let noted = h.error.as_deref() != Some("notes");
         if !open.is_empty() && noted && !control.stopped() {
-            h.error = Some("unread".into());
+            // a folder that is away comes first: then nobody knows about the rest of it
+            let mut shut = lock(&self.shut);
+            let only = shut.is_none() && book.is_some();
+            *shut = shut.take().or(book);
+            h.error = Some(if only { "book" } else { "unread" }.into());
         }
         if !h.running {
             return h;

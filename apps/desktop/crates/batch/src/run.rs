@@ -39,6 +39,9 @@ pub enum Stop {
     /// The new files are to be compared once more before their originals move, and nobody can read them now. That
     /// says nothing about them.
     DestUnread,
+    /// The folder is there, but not the file in it that says what Photos has. Without that, Photos might get things
+    /// twice.
+    BookUnread,
     /// The user does not let this program into Photos.
     PhotosDenied,
     /// An original is not where it was, and it cannot be confirmed that it is in the trash. Nothing more is moved.

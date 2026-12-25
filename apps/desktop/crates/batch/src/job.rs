@@ -746,6 +746,12 @@ impl Job {
             .filter(|e| !e.stem.is_empty())
             .map(|e| inner.key_of(e, &e.stem))
             .collect();
+        // Only what Photos has is cleared from a folder, so the notes know that as well, if the book was lost.
+        let mut imported = Imported::load(state.join(BOOK));
+        let cleared = inner.entries.iter().filter(|e| e.cleared);
+        let mut gone = Imported::default();
+        gone.done.extend(cleared.filter_map(|e| e.pair.clone()));
+        imported.learn(&gone);
         // No disk but the one with the notes is asked here: the window shows nothing before this is over, and a server
         // that does not answer may take many minutes. See [`Job::look_around`].
         Ok(Some(Self {
@@ -757,7 +763,7 @@ impl Job {
                 room: usize::MAX,
             }),
             path,
-            imported: Mutex::new(Imported::load(state.join(BOOK))),
+            imported: Mutex::new(imported),
             shut: Mutex::default(),
             unread: Mutex::default(),
             gone: Mutex::default(),
@@ -770,25 +776,23 @@ impl Job {
         }))
     }
 
-    /// Every new folder also remembers what Photos got from it, in case the program's own book was lost. Asks those
-    /// with something that Photos has not got as far as is known, and whether the folders on the way to Photos are
+    /// Every new folder also remembers what Photos got from it, in case the program's own book was lost. Asks them if
+    /// there is something that Photos has not got as far as is known, and whether the folders on the way to Photos are
     /// there. May take long. Only a Mac has Photos: elsewhere nobody needs this. True if anything is new.
     pub fn look_around(&self) -> bool {
         let _work = self.at_work(None);
-        let mut roots: Vec<PathBuf> = Vec::new();
-        for x in self.imports() {
-            if !roots.contains(&x.root) {
-                roots.push(x.root);
-            }
+        let mut roots = lock(&self.inner).dests.clone();
+        if self.imports().is_empty() {
+            roots.clear();
         }
         let known = || {
             let books = lock(&self.imported);
             (books.done.len(), books.unsure.len(), self.dests())
         };
         let before = known();
-        for r in roots {
+        for r in roots.iter().rev() {
             // if it cannot be read, that is found out again before Photos is asked
-            self.learn(&r);
+            let _ = reach::is_dir(r) && self.learn(r);
         }
         self.see_gone();
         before != known()

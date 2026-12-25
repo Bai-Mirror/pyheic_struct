@@ -134,7 +134,7 @@ async function look(sessionId, { name, state, lists, truth, then, again, goes, t
   };
   const st = { ...state, zh, os: win ? 'win' : 'mac' };
   // one folder among several; which one the engine names is tried in crates/batch/tests/flow.rs
-  if (st.shut) st.shut += '/only this one';
+  if (st.shut && !/\.stillmoves-imported$/.test(st.shut)) st.shut += '/only this one';
   const { identifier } = await s('Page.addScriptToEvaluateOnNewDocument', { source: `(${program})(${JSON.stringify({ state: st, lists: Object.fromEntries(Object.entries(lists).map(([k, rows]) => [k, { rows }])), os: st.os, zh, me })})` });
   await s('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/index.html` });
   for (let i = 0; !await run(`window.__ready === ${me}`).catch(() => false); i++) {
@@ -229,6 +229,18 @@ async function look(sessionId, { name, state, lists, truth, then, again, goes, t
   // that they cannot be read is not said to be damage, and there is a way to go on
   if (state.stop === 'dest_gone' && !(zh ? /网络断了/ : /the network down/).test(text)) wrong('does not say that it may be the network');
   if (state.stop === 'dest_unread') { seen.dest_unread = 1; if (!(zh ? /现在看不了/ : /cannot be read now/).test(text) || !(zh ? /不是说新文件坏了/ : /does not mean that the files are damaged/).test(text) || (zh ? /核对不上|放新文件的地方不见了/ : /not confirmed|folder is gone/).test(text) || !['start', 'here'].every(a => p.acts.includes(a))) wrong('does not say that the new files cannot be read, or no way to go on'); if (!text.includes(st.shut)) wrong(`does not say where: ${st.shut}`); }
+  // only the book cannot be read: not the disk, not the new files; which file, what to do, what that may cost, and a way without it
+  if (state.stop === 'book_unread' || state.import.error === 'book' && !win) {
+    const stopped = state.stop === 'book_unread';
+    seen[stopped ? 'book_unread' : 'finished, book'] = 1;
+    if (!/\.stillmoves-imported$/.test(st.shut) || !text.includes(st.shut)) wrong(`does not say which file: ${st.shut}`);
+    if (!(zh ? /记着哪些已放进“照片”的文件读不了/ : /file that notes what is in Photos cannot be read/).test(text) || !(zh ? /不是新文件坏了/ : /new files are not the problem/).test(text) || !(zh ? /移走的话，以前放过的可能会再放一遍/ : /what was added before may be added again/).test(text)) wrong('does not say what is wrong with the book, or what to do');
+    if ((zh ? /新文件现在看不了|网络断开|网络断了/ : /new files cannot be read|network/).test(text)) wrong('blames the disk or the new files for the book');
+    if (!(stopped ? ['start', 'keep', 'here'] : ['import']).every(a => p.acts.includes(a))) wrong('no way on, or no way without Photos');
+    const still = (zh ? /能移的原片还是会/ : /can be moved still go to/).test(text);
+    if (stopped && still !== (state.plan.trash && !state.ended && T.to_move > 0)) wrong('what it says of the originals if the files stay in the folder is not so');
+    if (still) seen['book_unread, originals still go'] = 1;
+  }
   if (state.stop === 'source_denied') { seen.source_denied = 1; if (!(zh ? /看不了/ : /cannot be looked at/).test(text) || (zh ? /拔掉|不见了/ : /unplugged|are gone/).test(text) || !p.acts.includes('here')) wrong('does not say that the originals cannot be looked at, or no way out'); if (!text.includes(st.shut ?? st.source)) wrong(`does not say where: ${st.shut}`); if (st.shut) seen['source_denied, which folder'] = 1; }
   // what is said before starting, and what then happened
   if (then) {
@@ -624,7 +636,7 @@ async function grammar(sessionId, zh) {
     if (stage === 'review') shapes.push({ ...T, movable: 0 }, { ...T, total: 0 });
     if (stage === 'finished') shapes.push({ ...T, done: 0, failed: n || 1, left: 0 }, { ...T, total: n, before: 0, before_by: {}, failed: 0, failed_by: {}, left: 0, not_in_photos: 0, vanished: 0, cut: 0, stay_by: {}, to_move: 0 });
     if (/stopped|resume/.test(stage)) shapes.push({ ...T, total: 2 * n }, { ...T, total: 2 * n, not_in_photos: 0 });
-    for (const t of shapes) for (const stop of stage === 'stopped' ? ['paused', 'disk_full', 'source_gone', 'source_denied', 'journal', 'unnoted', 'dest_gone', 'dest_denied', 'dest_unread', 'photos_denied', 'vanished'] : [null]) for (const which of stage === 'review' ? ['both', 'iphone', 'samsung'] : ['both']) for (const ended of trash && /working|stopped|resume/.test(stage) ? [false, true] : [false]) {
+    for (const t of shapes) for (const stop of stage === 'stopped' ? ['paused', 'disk_full', 'source_gone', 'source_denied', 'journal', 'unnoted', 'dest_gone', 'dest_denied', 'dest_unread', 'book_unread', 'photos_denied', 'vanished'] : [null]) for (const which of stage === 'review' ? ['both', 'iphone', 'samsung'] : ['both']) for (const ended of trash && /working|stopped|resume/.test(stage) ? [false, true] : [false]) {
       todo.push({ ...b, stop, ended, live: set(b.live, n), zh, os: place === 'library' || todo.length % 2 ? 'mac' : 'win', first: [], tally: t, counts: set(b.counts, n), place, plan: { ...b.plan, trash, which, place, album: 'Still Moves' }, dests: ['/x/in (converted)'], import: { ...b.import, running: false, error: null, spoiled: n, refused: n } });
       want[stage]++;
     }
@@ -679,6 +691,6 @@ try {
 }
 
 // what has to have been tried, or the checks above mean nothing
-for (const need of ['source_denied', 'dest_unread', 'finished, half files', 'finished, temporary files', 'stopped, temporary files', 'stopped, half files', 'finished, movies left', 'source_denied, which folder', 'before, some with a problem', 'names in the other language', 'places', 'refused, single', 'path_long, single', 'gone, single', 'resume says back', 'stopped says back', 'finished says back', 'resume says unclear', 'finished says unclear', 'resume, one is cut off', 'stopped, one is cut off', 'only the one that is cut off', 'swapped', 'finished says vanished', 'resume says vanished', 'finished says altered', 'resume says altered', 'finished says unseen', 'stopped says altered', 'stopped says unseen', 'altered, and its movie went', 'unseen, and its movie went', 'before', 'stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal', 'finished, tried again: moves', 'finished, tried again: stays', 'finished, tried again: others', 'stopped, tried again: others', 'stopped after converting', 'resume after converting', 'stopped, stopped here', 'resume, stopped here', 'working convert, stopped here', 'working import, stopped here', 'stopped, moves', 'resume, moves', 'working convert, moves', 'working import, moves', 'working move, moves', 'stopped, moves nothing', 'resume, moves nothing', 'stopped, some wait', 'resume, some wait', 'losses, stopped here', 'unnoted', 'unnoted, stopped here before', 'unnoted, one is lost', 'Photos first, others left']) if (!seen[need]) bad.push(`never tried: ${need}`);
+for (const need of ['source_denied', 'dest_unread', 'book_unread', 'book_unread, originals still go', 'finished, book', 'finished, half files', 'finished, temporary files', 'stopped, temporary files', 'stopped, half files', 'finished, movies left', 'source_denied, which folder', 'before, some with a problem', 'names in the other language', 'places', 'refused, single', 'path_long, single', 'gone, single', 'resume says back', 'stopped says back', 'finished says back', 'resume says unclear', 'finished says unclear', 'resume, one is cut off', 'stopped, one is cut off', 'only the one that is cut off', 'swapped', 'finished says vanished', 'resume says vanished', 'finished says altered', 'resume says altered', 'finished says unseen', 'stopped says altered', 'stopped says unseen', 'altered, and its movie went', 'unseen, and its movie went', 'before', 'stopped stays:vanished', 'finished stays:vanished', 'resume stays:vanished', 'finished stays:split', 'stopped stays:split', 'resume stays:split', 'resume problems', 'finished new', 'finished reveal', 'finished, tried again: moves', 'finished, tried again: stays', 'finished, tried again: others', 'stopped, tried again: others', 'stopped after converting', 'resume after converting', 'stopped, stopped here', 'resume, stopped here', 'working convert, stopped here', 'working import, stopped here', 'stopped, moves', 'resume, moves', 'working convert, moves', 'working import, moves', 'working move, moves', 'stopped, moves nothing', 'resume, moves nothing', 'stopped, some wait', 'resume, some wait', 'losses, stopped here', 'unnoted', 'unnoted, stopped here before', 'unnoted, one is lost', 'Photos first, others left']) if (!seen[need]) bad.push(`never tried: ${need}`);
 console.log(`${pages.length} endings, ${count} pages, ${tags} labels measured, ${words} texts with numbers, lists opened: ${Object.entries(seen).map(x => x.join(' ')).join(', ')}`);
 if (bad.length) { console.error(bad.join('\n')); process.exit(1); }

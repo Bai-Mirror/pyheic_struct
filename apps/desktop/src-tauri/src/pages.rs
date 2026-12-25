@@ -80,6 +80,60 @@ fn fill(p: &Place) {
     p.put("broken.heic", &s[..s.len() * 2 / 3]);
 }
 
+/// Who may read and write it. These pages are only made on a Mac.
+fn allow(_f: &std::path::Path, _mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(_f, fs::Permissions::from_mode(_mode)).unwrap();
+    }
+}
+
+/// The file that notes what is in Photos is there, but cannot be read.
+fn break_book(p: &Place, way: &str) {
+    let book = p.out().join(".stillmoves-imported");
+    match way {
+        "a folder" => fs::create_dir(&book).unwrap(),
+        _ => {
+            fs::write(&book, "").unwrap();
+            let mode = if way == "not read" { 0 } else { 0o200 };
+            allow(&book, mode);
+        }
+    }
+}
+/// The user does what the page says.
+fn repair_book(p: &Place) {
+    let book = p.out().join(".stillmoves-imported");
+    match fs::metadata(&book) {
+        Ok(m) if m.is_dir() => fs::remove_dir(&book).unwrap(),
+        Ok(_) => allow(&book, 0o644),
+        Err(_) => {}
+    }
+}
+const BOOK_WAYS: [&str; 3] = ["not read", "only written", "a folder"];
+
+/// The same for a batch that went into a folder, when the user clicks “Import to Photos”.
+fn added_later() -> Vec<Value> {
+    let one = |way: &&str| {
+        let p = Place::new("book-later");
+        fill(&p);
+        let before = p.originals();
+        let j = p.job(folder(false));
+        assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+        break_book(&p, way);
+        let h = j.hand_over(&Control::default(), &Shelf::default(), &mut |_| {});
+        assert_eq!(h.error.as_deref(), Some("book"));
+        let r = Run::new(p, before, End::Killed(PathBuf::new()), None);
+        let title = format!("the book cannot be read, {way} / added later");
+        let stage = Stage::Finished(Arc::new(j));
+        let mut now = page(&title, &r, &stage);
+        now["state"]["import"] = json!(h);
+        now["again"] = tried_again(&r, &stage);
+        now
+    };
+    BOOK_WAYS.iter().map(one).collect()
+}
+
 type Make = Box<dyn Fn(&str) -> Run + Sync + Send>;
 
 fn ran(p: Place, plan: Plan, shelf: &Shelf, bin: Bin) -> Run {
@@ -804,6 +858,25 @@ fn runs() -> Vec<(String, Make)> {
             }),
         );
     }
+    for way in BOOK_WAYS {
+        for trash in [false, true] {
+            add(
+                &format!("the book cannot be read, {way}, {trash}"),
+                Box::new(move |n| {
+                    let p = Place::new(n);
+                    fill(&p);
+                    let before = p.originals();
+                    let j = p.job(Plan { trash, ..library() });
+                    assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+                    break_book(&p, way);
+                    let bin = Bin::new(&p);
+                    let stop = work(&j, &Shelf::default(), &bin);
+                    assert_eq!(stop, Stop::BookUnread);
+                    Run::new(p, before, End::Ran(j, stop), Some(bin))
+                }),
+            );
+        }
+    }
     for paused in [false, true] {
         add(
             &format!("a temporary file stays, paused {paused}"),
@@ -975,9 +1048,9 @@ fn opening_asks_no_disk() {
             let shown = matches!(&*stage.lock().unwrap(), Stage::Resume(_));
             assert_eq!(shown, !over, "{say}");
             let asked = asked.lock().unwrap();
-            let book = asked.iter().filter(|a| a.contains("-imported")).count();
-            assert_eq!(book, usize::from(library && !over), "{say}: {asked:?}");
-            assert!(library && !over || asked.is_empty(), "{say}: {asked:?}");
+            // the folder comes first, and its file is not asked for if that does not answer
+            assert!(!asked.iter().any(|a| a.contains("-imported")), "{asked:?}");
+            assert_eq!(!asked.is_empty(), library && !over, "{say}: {asked:?}");
         }
     }
 }
@@ -1005,6 +1078,54 @@ fn what_photos_has_is_seen_after_opening() {
         seen.lock().unwrap().push(j.unwrap().tally().imported);
     });
     assert_eq!(*seen.lock().unwrap(), [0, 1]);
+}
+
+/// Once all is converted into a folder, the page offers to add it to Photos. If the program's own book is lost, the new
+/// folder is asked what Photos has. On the way to Photos, or before the end, nothing is asked.
+#[test]
+fn what_photos_has_is_seen_after_converting() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for (library, stop) in [
+        (false, Stop::Finished),
+        (false, Stop::Paused),
+        (true, Stop::Finished),
+    ] {
+        let p = Place::new("after-converting");
+        p.put("a.heic", &samsung(1));
+        p.put("b.heic", &samsung(2));
+        let j = p.job(Plan {
+            place: if library {
+                Where::Library
+            } else {
+                Where::Folder
+            },
+            ..folder(false)
+        });
+        j.run(&Control::default(), &mut |_| {});
+        let x = j.to_import().remove(0);
+        j.importing(&x).unwrap();
+        j.import_ended(&x, true).unwrap();
+        drop(j);
+        fs::remove_file(p.state().join("imported.txt")).unwrap();
+        let j = Job::open(&p.state()).unwrap().unwrap();
+        let (n, out) = (Arc::new(AtomicUsize::new(0)), p.out());
+        let asked = n.clone();
+        hook(move |_, f| {
+            asked.fetch_add(usize::from(f.starts_with(&out)), Ordering::SeqCst);
+            Play::Go
+        });
+        let new = crate::app::in_photos(&j, stop);
+        unhook();
+        let looks = !library && stop == Stop::Finished;
+        assert_eq!((new, n.load(Ordering::SeqCst) > 0), (looks, looks));
+        assert_eq!(j.tally().imported, u64::from(looks));
+        assert!(!looks || !crate::app::in_photos(&j, stop), "nothing new");
+    }
+    // and that is done when the work has ended
+    let app = include_str!("app.rs");
+    let work = app.split("    fn work(self: &Arc<Self>").nth(1).unwrap();
+    let work = work.split("\n    }\n").next().unwrap();
+    assert!(work.contains("if in_photos(&job, stop) {"), "{work}");
 }
 
 /// Killed right after this one had gone; nobody has looked how that ended.
@@ -1182,6 +1303,7 @@ fn gone_on(title: &str, r: &Run, stage: &Stage) -> (Vec<Value>, [usize; 2]) {
     if away.is_dir() {
         fs::rename(away, r.p.out()).unwrap();
     }
+    repair_book(&r.p);
     let j = stage.job().unwrap();
     let ended = j.ended();
     // what the program itself does then
@@ -1529,6 +1651,7 @@ fn the_window_is_told_what_happened() {
     }
     println!("{} pages: {stages:?}", pages.len());
     pages.extend(reviews());
+    pages.extend(added_later());
     if let Some(to) = std::env::var_os("STILLMOVES_PAGES") {
         fs::write(to, serde_json::to_vec(&pages).unwrap()).unwrap();
     }

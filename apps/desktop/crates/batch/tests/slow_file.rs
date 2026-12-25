@@ -321,7 +321,7 @@ fn all_of(case: Case) {
             && bad.iter().any(|b| ["meta", "open"].contains(&&*b.0));
         let rest = match mute {
             true => {
-                last == Stop::DestUnread && (done, pending, moved, imported) == (N.into(), 0, 0, 0)
+                last == Stop::BookUnread && (done, pending, moved, imported) == (N.into(), 0, 0, 0)
             }
             false => rest,
         };

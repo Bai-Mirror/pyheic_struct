@@ -315,3 +315,26 @@ pub(crate) fn also(folder: &Path, mark: char, id: &str) {
         let _ = append(&folder.join(IMPORTED), &format!("{mark}{id}"), false);
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// Not there, in a folder that is: an empty book. If the folder is not there either, its disk may only be away,
+    /// and then nobody knows.
+    #[test]
+    fn a_folder_that_is_away_has_no_empty_book() {
+        // the samples and their folders are not there on Windows
+        let top = std::env::temp_dir().join(format!("stillmoves-no-book-{}", std::process::id()));
+        let folder = top.join("out");
+        assert!(Imported::inside(&folder).is_err());
+        std::fs::create_dir_all(&folder).unwrap();
+        assert!(Imported::inside(&folder).unwrap().done.is_empty());
+        let id = "01234567-89ab-8def-8123-456789abcdef";
+        also(&folder, '+', id);
+        assert!(Imported::inside(&folder).unwrap().knows(id));
+        assert!(Imported::inside(Path::new("")).unwrap().done.is_empty());
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+}

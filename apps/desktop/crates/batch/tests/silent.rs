@@ -268,6 +268,7 @@ fn undone(p: &Place, stems: &[&str]) -> Job {
 fn photos_does_not_wait_for_the_place_of_before() {
     let _alone = alone();
     let p = Place::new("silent-before");
+    apart(vec![p.out()]);
     p.put("a.heic", &samsung(1));
     p.put("b.heic", &samsung(2));
     p.put("c.heic", &samsung(3));
@@ -304,6 +305,7 @@ fn photos_does_not_wait_for_the_place_of_before() {
         dead.answer();
         assert_eq!(all.join().unwrap(), Stop::Finished);
     });
+    apart(vec![]);
     assert_eq!(shelf.names(), ["a.HEIC", "b.HEIC", "c.HEIC"]);
     assert!(p.originals().is_empty());
 }

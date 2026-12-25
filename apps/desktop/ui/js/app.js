@@ -428,6 +428,12 @@
     if (why === 'dest_unread') {
       return stage(kicker(stop) + h1(t('新文件现在看不了', 'The new files cannot be read now')) + reached('danger', text) + banner('danger', t('可能是盘或网络断开了，也可能没有权限', 'The disk or the network may be disconnected, or access denied'), t('移原片、放进“照片”以前，都要把新文件从头读一遍。现在读不了，不是说新文件坏了。' + O + '等那里能打开了，再接着来：读过、对得上的，才往下做。', 'Before originals move or anything goes into Photos, each new file is read once more. Right now that is not possible, which does not mean that the files are damaged. ' + O + ' Once that place can be opened again, go on: only what was read and is right is used.'), 'alert') + well(t('看不了的是这里', 'This cannot be read'), S.shut || dst) + actions(btn('primary', t('能打开了，接着来', 'It Opens Again, Go On'), act('start'), 'play'), here), side);
     }
+    /* 文件夹好好的，只有记着“哪些已经放进照片”的那个文件读不了：不是新文件的事，也不是盘的事 */
+    if (why === 'book_unread') {
+      return stage(kicker(stop) + h1(t('先不往“照片”里放了', 'Stopped adding to Photos')) + reached('danger', text) + banner('danger', t('记着哪些已放进“照片”的文件读不了', 'The file that notes what is in Photos cannot be read'), bookText() + O, 'alert') + well(t('读不了的是这个文件', 'This file cannot be read'), S.shut) +
+        (S.plan.trash && !S.ended && T.to_move ? '<p class="rn-caption">' + t('这一批选了移走原片：留在文件夹里的话，核对过、能移的原片还是会' + W.toTrash + '。', 'This batch moves originals: if you leave the new files in the folder, originals that are checked and can be moved still go to the ' + W.trash + '.') + '</p>' : '') +
+        actions(btn('primary', t('弄好了，接着放', 'It Is Fixed, Go On'), act('start'), 'play'), btn('outline', t('留在文件夹里', 'Leave Them in the Folder'), act('keep')), here), side);
+    }
     if (why === 'vanished') {
       return stage(kicker(stop) + h1(S.tally.stay_by.vanished ? t('有原片下落不明，已经停下', 'Stopped: an original is not accounted for') : S.tally.stay_by.altered ? t('有原片变了样，已经停下', 'Stopped: an original is not the same any more') : t('有原片看不到还在不在，已经停下', 'Stopped: an original could not be looked at')) + lostBanner() + actions(btn('primary', t('看是哪几张', 'See Which'), act('stays:' + doubts()[0])), btn('outline', t('打开' + W.trash, 'Open the ' + W.trash), act('trash')), here), side);
     }
@@ -467,6 +473,9 @@
     if (left <= T.unsure) { return btn('outline', T.unsure ? t('能导的都导入了', 'Everything else is in Photos') : t('都导入“照片”了', 'All in Photos'), 'disabled', 'ok'); }
     return btn(primary ? 'primary' : 'outline', T.imported ? t('接着导入“照片”', 'Import the Rest to Photos') : t('导入“照片”', 'Import to Photos'), act('import'));
   }
+  function bookText() {
+    return t('不是新文件坏了。不知道哪些已经放过，再放可能会重复，所以先停下。可能是没有读取权限，也可能是有个同名的文件夹占了位置。把它改到能读，或者移到别处，就能接着放；移走的话，以前放过的可能会再放一遍。它是隐藏的，在访达里按 ⌘⇧. 才看得到。', 'The new files are not the problem. It is not known what was added before, and adding it again could store it twice, so this stopped. Perhaps there is no permission to read the file, or a folder with the same name is in its place. Make it readable, or move it somewhere else, and then go on. If you move it away, what was added before may be added again. It is hidden: press ⌘⇧. in Finder to see it. ');
+  }
   /* 导入以后要说的话：和账本上记的一致 */
   function importNote() {
     var m = S.import, T = S.tally, drag = t('在访达里显示，把照片和 MOV 两个文件一起选中，拖进“照片”。', 'Show the files in Finder, select photo and MOV together, and drag them into Photos.');
@@ -475,6 +484,7 @@
     if (m.error === 'denied') { out += banner('warning', t('系统没让照样往“照片”里放', 'Photos did not let Still Moves in'), t('在“系统设置 → 隐私与安全性 → 照片”里打开照样，再点一次。也可以', 'Allow it in System Settings → Privacy & Security → Photos and try again. Or: ') + drag, 'alert'); }
     else if (m.error === 'notes') { out += banner('danger', t('记不了账，先停下了', 'Cannot keep notes, so it stopped'), t('导过哪几张要先记下来，免得存两遍。这台电脑的盘可能满了，腾出一点地方再点一次。', 'What was imported has to be noted first, so that nothing is stored twice. This computer’s disk may be full. Free some space and try again.'), 'alert'); }
     else if (m.error === 'unread') { out += banner('danger', t('新文件现在看不了，先停下了', 'The new files cannot be read now, so it stopped'), t('可能是盘或网络断开了，也可能没有权限。不是说新文件坏了。等能打开了，再点一次，导过的不会再导一遍。', 'The disk or the network may be disconnected, or access denied. That does not mean that the files are damaged. Once they can be opened again, try again; what is in Photos already is not added twice.'), 'alert'); }
+    else if (m.error === 'book') { out += banner('danger', t('记着哪些已放进“照片”的文件读不了，先停下了', 'The file that notes what is in Photos cannot be read, so it stopped'), bookText() + t('弄好了再点一次。也可以就留在文件夹里，自己来：', 'Then try again. Or leave the new files in the folder and do it yourself: ') + drag + (S.shut ? path(S.shut) : ''), 'alert'); }
     else if (m.refused) { out += banner('danger', t('“照片”没收下 ' + photos(m.refused), 'Photos did not take ' + photos(m.refused)), t('收下的都记着，不会再导一遍。可以再点一次，只导没收下的。也可以', 'What it took is noted and not added again. Try again for the others. Or: ') + drag + ' <span class="rn-caption">' + esc(m.error || '') + '</span>', 'alert'); }
     if (m.spoiled) { out += banner('danger', t('有 ' + photos(m.spoiled) + '的新文件坏了，没导入', photos(m.spoiled) + ' not imported: ' + plural(m.spoiled, 'the new file is damaged', 'the new files are damaged')), t('转好以后内容又变了，可能是盘有问题。' + (m.spoiled === 1 ? '它' : '它们') + '的原片没有移走。把原来的文件夹再拖进来转一次，会另存一份好的。', 'The content changed after ' + plural(m.spoiled, 'it was', 'they were') + ' made; the disk may be failing. ' + plural(m.spoiled, 'The original was', 'The originals were') + ' not moved. Drop the original folder again and ' + plural(m.spoiled, 'a good one', 'good ones') + ' will be made.'), 'alert'); }
     if (T.unsure) { out += banner('warning', t('有 ' + photos(T.unsure) + '说不准进没进“照片”', photos(T.unsure) + ' may or may not be in Photos'), t('导到一半程序断了。为了不存两遍，没有再导：', 'The program ended in the middle. To avoid storing it twice, it was not added again: ') + '<span class="rn-numeric">' + named(T.unsure_name || '') + '</span>' + t('。到“照片”里看一眼，没有就自己拖进去。', '. Have a look in Photos, and drag it in if it is missing.')); }
