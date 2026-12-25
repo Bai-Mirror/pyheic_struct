@@ -1200,6 +1200,30 @@ fn a_pause_counts_before_the_next_folder_is_asked() {
     }
 }
 
+/// Whether a folder has results of this program in it cannot be read. So nothing in it is taken for an original, no
+/// matter how long that took, and it is shown.
+#[test]
+fn a_folder_whose_mark_is_bad_is_not_searched() {
+    for long in [false, true] {
+        let p = Place::new("bad-mark");
+        let _apart = one_disk(&p);
+        p.put("a.heic", &samsung(1));
+        p.put("old/b.heic", &samsung(2));
+        p.put("old/.stillmoves-folder", b"");
+        p.put("then/c.heic", &samsung(3));
+        let hook = play(move |_, f, _| match name(f) == ".stillmoves-folder" {
+            true if f.parent().is_some_and(|d| name(d) == "old") => {
+                Play::Fails { done: false, long }
+            }
+            _ => Play::Go,
+        });
+        let found = p.look();
+        drop(hook);
+        assert_eq!(found.tally().total, 2, "{long}");
+        assert_eq!(found.problems(&all(), 0, 9).rows.len(), 1, "{long}");
+    }
+}
+
 /// A whole folder goes bad after everything was found, or after everything was converted. The rest is done all the same,
 /// also what comes later on the list.
 #[test]

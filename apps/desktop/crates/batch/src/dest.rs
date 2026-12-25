@@ -24,6 +24,15 @@ pub fn is_marked(folder: &Path) -> bool {
     reach::meta(&folder.join(MARKER)).is_ok_and(|m| m.is_file())
 }
 
+/// The same for whoever has to know it for certain. A folder that may not be looked into says so itself.
+pub(crate) fn marked(folder: &Path) -> std::io::Result<bool> {
+    match reach::meta(&folder.join(MARKER)) {
+        Ok(m) => Ok(m.is_file()),
+        Err(e) if matches!(fault(&e), Fault::Other | Fault::Silent) => Err(e),
+        Err(_) => Ok(false),
+    }
+}
+
 /// Can `folder` hold the results for `source`: free, empty, or already used for the same originals?
 fn usable(folder: &Path, source: &Path) -> bool {
     match reach::meta(folder) {

@@ -503,17 +503,23 @@ fn walk(starts: Vec<Start>, control: &Control, say: &dyn Fn(Said), work: &dyn Fn
                 Ok(t) if t.is_symlink() => say(Said::Link),
                 Ok(t) if t.is_dir() => {
                     let p = path.join(&name);
-                    let asked = Instant::now();
-                    let ours = || reach::fair(root, control, || dest::is_marked(&p));
+                    let mark = || reach::fair(root, control, || dest::marked(&p));
+                    let mark = match skip(&name) || barred(&p) {
+                        true => Ok(false),
+                        false => mark(),
+                    };
                     if skip(&name) {
                         say(Said::Hidden);
-                    } else if !barred(&p) && ours() {
-                        say(Said::Ours);
-                    } else if let Some((_, why)) = reach::given_up(asked) {
-                        // its files may be results of this program
-                        shut(&mut open, &p, &rel.join(&name), Code::Other, why);
                     } else {
-                        below.push((p, rel.join(&name)));
+                        match mark {
+                            Ok(true) => say(Said::Ours),
+                            Ok(false) => below.push((p, rel.join(&name))),
+                            // its files may be results of this program
+                            Err(e) => {
+                                let why = e.to_string();
+                                shut(&mut open, &p, &rel.join(&name), Code::Other, why);
+                            }
+                        }
                     }
                 }
                 // only when met in a folder: a file the user chose by itself is meant
