@@ -225,6 +225,55 @@ fn photos_gets_all_that_can_be_read() {
     }
 }
 
+/// What was skipped because its folder does not answer is still to come, also if all that was tried there went to
+/// Photos from another folder.
+#[cfg(unix)]
+#[test]
+fn what_was_skipped_is_not_done() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Place::new("photos-skipped");
+    for k in 0..7 {
+        p.put(&format!("{k}.heic"), &samsung(k));
+    }
+    let j = p.job(library());
+    assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+    let of: Vec<String> = j.to_import().into_iter().map(|x| x.pair).collect();
+    drop(j);
+    // 0 to 3 are converted once more, elsewhere; 4 to 6 count as other copies of 0 to 2
+    let log = p.state().join("batch.jsonl");
+    let mut text = String::new();
+    for l in fs::read_to_string(&log).unwrap().lines() {
+        let id = |k: usize| l.contains(&format!("\"i\":{k},"));
+        let done = l.contains("\"t\":\"done\"");
+        if l.contains("\"t\":\"ran\"") || done && (0..4).any(id) {
+            continue;
+        }
+        let mut l = l.to_string();
+        for k in 0..3 {
+            l = l.replace(&of[k + 4], &of[k]);
+        }
+        text += &(l + "\n");
+    }
+    fs::write(&log, text).unwrap();
+    let j = Job::open(&p.state()).unwrap().unwrap();
+    let to = p.top.join("elsewhere");
+    j.set_dest(&to).unwrap();
+    assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+    let shut = |mode| {
+        for k in 0..3 {
+            let f = to.join(format!("{k}.MOV"));
+            fs::set_permissions(f, fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    shut(0);
+    let (shelf, bin) = (Shelf::default(), Bin::new(&p));
+    assert_eq!(work(&j, &shelf, &bin), Stop::DestUnread);
+    assert_eq!(shelf.names(), ["4.HEIC", "5.HEIC", "6.HEIC"]);
+    shut(0o644);
+    assert_eq!(work(&j, &shelf, &bin), Stop::Finished);
+    assert_eq!(shelf.names(), ["3.HEIC", "4.HEIC", "5.HEIC", "6.HEIC"]);
+}
+
 /// Converted halfway, and what an interrupted conversion leaves: a temporary file, and a movie without its photo.
 fn half_done(p: &Place) -> Job {
     for (k, n) in ["a", "b"].into_iter().enumerate() {
@@ -323,38 +372,93 @@ fn a_copy_of_a_result_is_not_cleaned() {
     assert!(copy.is_file());
 }
 
-/// While the photo is still to be converted, there is no result that anybody could have copied. Even then a movie
-/// stays that has its photo, or that was there before.
+/// A movie in a place that the batch has left is never deleted: it may be the only one of its kind. Here the user has
+/// put one there from an earlier batch, of another photo with the same name.
 #[test]
-fn only_what_was_begun_there_is_cleaned() {
+fn no_movie_is_deleted_where_the_batch_went_away() {
     let _alone = alone();
-    for (name, photo, fresh) in [
-        ("begun", false, true),
-        ("begun-pair", true, true),
-        ("begun-old", false, false),
-    ] {
-        let p = Place::new(name);
-        let mut j = half_done(&p);
-        if photo {
-            p.put("other", b"a photo");
-            fs::rename(p.src.join("other"), p.out().join("a.HEIC")).unwrap();
+    // a complete result of something else
+    let e = Place::new("earlier");
+    e.put("a.heic", &samsung(77));
+    let j = e.job(Plan::default());
+    assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+    let other = fs::read(e.out().join("a.MOV")).unwrap();
+    let pair = fs::read(e.out().join("a.HEIC")).unwrap();
+    for back in [false, true] {
+        for photo in [false, true] {
+            for done in [false, true] {
+                let name = format!("theirs-{back}-{photo}-{done}");
+                let p = Place::new(&name);
+                let j = half_done(&p);
+                let (movie, to) = (p.out().join("a.MOV"), p.top.join("elsewhere"));
+                assert_ne!(fs::read(&movie).unwrap(), other);
+                j.set_dest(&to).unwrap();
+                if done {
+                    assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+                }
+                fs::write(&movie, &other).unwrap();
+                if photo {
+                    fs::write(p.out().join("a.HEIC"), &pair).unwrap();
+                }
+                if back {
+                    // the batch returns to that place
+                    j.set_dest(&p.out()).unwrap();
+                    j.tidy();
+                } else {
+                    assert!(j.sweep() || photo, "{name}");
+                }
+                assert!(!p.out().join(".stillmoves-1-1.part").exists(), "{name}");
+                let listed: &[_] = if photo {
+                    &[]
+                } else {
+                    std::slice::from_ref(&movie)
+                };
+                assert_eq!(j.unsure_files(), listed, "{name}");
+                assert!(j.half_files().is_empty(), "{name}");
+                // whatever comes next
+                assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
+                j.sweep();
+                assert!(j.let_go(&Bin::new(&p)).is_some());
+                assert_eq!(fs::read(&movie).unwrap(), other, "{name}");
+                if photo {
+                    assert_eq!(fs::read(p.out().join("a.HEIC")).unwrap(), pair, "{name}");
+                } else {
+                    // the user has seen to it: nothing is said any more
+                    fs::remove_file(&movie).unwrap();
+                    assert!(j.sweep() && j.unsure_files().is_empty(), "{name}");
+                }
+            }
         }
-        if !fresh {
-            drop(j);
-            let log = p.state().join("batch.jsonl");
-            let text = fs::read_to_string(&log).unwrap();
-            let old = text.replace("\"fresh\":true", "\"fresh\":false");
-            assert_ne!(old, text);
-            fs::write(&log, old).unwrap();
-            j = Job::open(&p.state()).unwrap().unwrap();
-        }
-        j.set_dest(&p.top.join("elsewhere")).unwrap();
-        j.sweep();
-        assert!(j.half_files().is_empty() && j.unsure_files().is_empty());
-        assert!(!p.out().join(".stillmoves-1-1.part").exists());
-        let stays = photo || !fresh;
-        assert_eq!(p.out().join("a.MOV").exists(), stays, "{name}");
     }
+}
+
+/// What was not begun there is not spoken of.
+#[test]
+fn a_movie_that_was_there_before_is_not_listed() {
+    let _alone = alone();
+    let p = Place::new("before");
+    drop(half_done(&p));
+    let log = p.state().join("batch.jsonl");
+    let text = fs::read_to_string(&log).unwrap();
+    let old = text.replace("\"fresh\":true", "\"fresh\":false");
+    assert_ne!(old, text);
+    fs::write(&log, old).unwrap();
+    let j = Job::open(&p.state()).unwrap().unwrap();
+    j.set_dest(&p.top.join("elsewhere")).unwrap();
+    j.sweep();
+    assert!(j.half_files().is_empty() && j.unsure_files().is_empty());
+    assert!(p.out().join("a.MOV").exists());
+}
+
+/// Where the batch has been all the time, half a result goes, as it always did.
+#[test]
+fn half_a_movie_goes_where_the_batch_stayed() {
+    let p = Place::new("stayed");
+    let j = half_done(&p);
+    j.tidy();
+    assert!(!p.out().join("a.MOV").exists());
+    assert!(!p.out().join(".stillmoves-1-1.part").exists());
+    assert!(j.unsure_files().is_empty());
 }
 
 /// Back in the first place, a complete result has the name that the half one had. It is not half any more.
@@ -368,6 +472,7 @@ fn what_became_whole_is_not_cleaned() {
     let c = Control::default();
     c.stop();
     assert_eq!(j.run(&c, &mut |_| {}), Stop::Paused);
+    fs::remove_file(p.out().join("a.MOV")).unwrap();
     j.set_dest(&p.out()).unwrap();
     assert_eq!(j.run(&Control::default(), &mut |_| {}), Stop::Finished);
     assert!(p.out().join("a.HEIC").is_file());
@@ -389,7 +494,8 @@ fn leaving_a_batch_cleans_the_old_place() {
     let j = half_done(&p);
     j.set_dest(&p.top.join("elsewhere")).unwrap();
     assert_eq!(j.let_go(&Bin::new(&p)), Some(true));
-    assert!(!p.out().join("a.MOV").exists());
+    assert!(!p.out().join(".stillmoves-1-1.part").exists());
+    assert!(p.out().join("a.MOV").exists());
 }
 
 /// The window asks for the new folders all the time, so nothing is asked of a disk then: what is gone is known from

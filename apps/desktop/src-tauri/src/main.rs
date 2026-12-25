@@ -640,6 +640,9 @@ mod tests {
         // and what could not be cleaned
         let left = "ifn.is_multiple_of(5)&&letSome(job)=left_over(&me.stage){me.sweep(&job);}";
         assert!(watch.contains(left), "{watch}");
+        let sweep = between(include_str!("app.rs"), "    fn sweep(", "\n    }\n");
+        let told = "ifjob.sweep()&&!stale(){me.told();}";
+        assert!(sweep.contains(told), "{sweep}");
     }
 
     /// Every way out makes room for the next program, and that one never ends without a word.

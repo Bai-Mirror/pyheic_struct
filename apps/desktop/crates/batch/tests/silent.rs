@@ -398,7 +398,28 @@ fn cleaning_ends_with_the_window_and_is_tried_again() {
     assert_eq!(j.half_files(), [p.out()]);
     // now it answers
     assert!(j.sweep() && j.half_files().is_empty());
-    assert!(!part.exists() && !p.out().join("a.MOV").exists());
+    assert!(!part.exists() && p.out().join("a.MOV").exists());
+}
+
+/// What that thread finds out later does not count either, not even that the place is gone.
+#[test]
+fn a_late_look_at_the_old_place_does_not_count() {
+    let _alone = alone();
+    let p = Place::new("silent-late-sweep");
+    let (j, _) = left(&p);
+    let dead = Dead::new(&p.out());
+    std::thread::scope(|s| {
+        let _free = Free(&dead);
+        let old = s.spawn(|| j.sweep());
+        dead.asked.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(put_down(Duration::ZERO));
+        pick_up();
+        fs::remove_dir_all(p.out()).unwrap();
+        dead.answer();
+        old.join().unwrap();
+    });
+    assert_eq!(j.half_files(), [p.out()]);
+    assert!(j.sweep() && j.half_files().is_empty());
 }
 
 /// A temporary file of somebody who is at work there looks like one that was left.

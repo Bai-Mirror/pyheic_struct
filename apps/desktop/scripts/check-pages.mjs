@@ -216,6 +216,8 @@ async function look(sessionId, { name, state, lists, truth, then, again, goes, t
     const kept = (zh ? /旁边没有照片，照样没动/ : /next to (it|them) and (was|were) left alone/).test(text);
     if (kept !== state.unsure.length > 0 || !state.unsure.every(h => text.includes(h))) wrong('what it says of movies that were left is not so');
     if (kept) { seen[`${state.stage}, movies left`] = 1; if ((zh ? /没有留下半截/ : /no half-written files are left/i).test(text)) wrong('says that nothing half is left, and that a movie is'); }
+    // nobody knows whose it is, so nothing is said of another copy
+    if (kept && (!(zh ? /分不清，所以都留着/ : /That cannot be told, so nothing was deleted/).test(text) || (zh ? /另外转好/ : /converted elsewhere/).test(text))) wrong('promises that there is another copy of a movie that was left');
     // the folder may have movies of the user: nobody is told to delete by the looks
     if (half && (zh ? /MOV、没有同名|没有同名照片的/ : /any MOV without/).test(text)) wrong('tells the user to delete movies by their looks');
     if (half !== state.halves.length > 0 || !state.halves.every(h => text.includes(h))) wrong('what it says of half files is not so');

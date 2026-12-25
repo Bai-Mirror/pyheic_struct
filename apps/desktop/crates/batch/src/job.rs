@@ -1424,7 +1424,7 @@ impl Inner {
             "waiting"
         })
     }
-    pub(crate) fn done(&self) -> impl Iterator<Item = &Entry> {
+    fn done(&self) -> impl Iterator<Item = &Entry> {
         self.entries.iter().filter(|e| e.state == State::Done)
     }
 
